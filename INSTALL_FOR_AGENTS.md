@@ -82,7 +82,7 @@ command -v tg
 
 Check the output:
 
-- `tg --version` prints a version number such as `6.0.0`.
+- `tg --version` prints a version number such as `7.0.0`.
 - `command -v tg` prints the path in `uv tool dir --bin`, usually
   `~/.local/bin/tg`. If it prints another path, an older `tg` comes first.
   Find out which program it belongs to with `ls -l` on that path. Remove that
@@ -103,11 +103,11 @@ If the output has `"ok": true` and a `user` for the account, skip to step 6.
 Otherwise, tell the person in one sentence what is about to happen. For
 example:
 
-> Сейчас в браузере откроется страница tgcli. Сделайте шаги на ней: создайте
+> Сейчас в браузере откроется страница Telex. Сделайте шаги на ней: создайте
 > свои ключи Telegram на my.telegram.org и отсканируйте QR-код в Telegram на
 > телефоне.
 
-> A tgcli page is opening in your browser. Follow its steps: create your own
+> A Telex page is opening in your browser. Follow its steps: create your own
 > Telegram keys on my.telegram.org, then scan the QR code with Telegram on
 > your phone.
 
@@ -166,17 +166,19 @@ elif [ -d "$claude_dir" ]; then
   echo "claude code: skill $claude_dir/skills/tgcli"
 fi
 if command -v codex >/dev/null 2>&1; then
-  codex plugin marketplace add speech115/telex \
+  (codex plugin marketplace add speech115/telex \
     && codex plugin marketplace upgrade tgcli \
     && codex plugin add tgcli@tgcli \
-    && echo "codex: plugin tgcli@tgcli"
+    && echo "codex: plugin tgcli@tgcli") \
+    || echo "codex: using skill $HOME/.agents/skills/tgcli"
 fi
 if command -v agy >/dev/null 2>&1; then
   sha=$(curl -fsSL -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/speech115/telex/commits/main) || sha=main
   src=$(mktemp -d)
-  curl -fsSL "https://github.com/speech115/telex/archive/$sha.tar.gz" | tar -xz -C "$src" \
+  (curl -fsSL "https://github.com/speech115/telex/archive/$sha.tar.gz" | tar -xz -C "$src" \
     && agy plugin install "$src"/telex-*/plugins/tgcli \
-    && echo "antigravity: plugin tgcli"
+    && echo "antigravity: plugin tgcli") \
+    || echo "antigravity: will use skill fallback"
   rm -rf "$src"
 fi
 ```
@@ -184,19 +186,20 @@ fi
 The next block sets up the other agents. It acts only on agents whose folders
 exist:
 
-- `~/.agents/skills/tgcli`, written in step 4, is the skill for Codex and
-  Gemini CLI. Antigravity without the plugin gets a copy in
-  `~/.gemini/config/skills/tgcli`; with the plugin, that copy is removed.
+- `~/.agents/skills/tgcli`, written in step 4, is the skill for Codex,
+  Gemini CLI, Cursor, and other Agent Skills–compatible tools. Antigravity
+  without the plugin gets a copy in `~/.gemini/config/skills/tgcli`; with the
+  plugin, that copy is removed.
 - A short instructions block, between `tgcli:begin` and `tgcli:end` markers,
   goes into each global instructions file: `~/.claude/CLAUDE.md`, Codex's
   `~/.codex/AGENTS.md` (or a non-empty `AGENTS.override.md`), and
   `~/.gemini/GEMINI.md`, which Gemini CLI and Antigravity both read. A rerun
   replaces the block.
-- Codex gets `~/.codex/rules/tgcli.rules`, which lets `tg` run outside the
-  sandbox without a prompt, except `send`, `edit`, `delete` and `forward`:
-  Codex asks the human before each of those. In `~/.codex/config.toml` it gets a
-  `[sandbox_workspace_write]` table that allows the network and writes to
-  `~/.config/tgcli` and `~/.local/state/tgcli`. The block saves a backup of
+- Codex gets `~/.codex/rules/tgcli.rules`, which lets `tg` and `telex` run
+  outside the sandbox without a prompt, except `send`, `edit`, `delete` and
+  `forward`: Codex asks the human before each of those. In `~/.codex/config.toml`
+  it gets a `[sandbox_workspace_write]` table that allows the network and writes
+  to `~/.config/tgcli` and `~/.local/state/tgcli`. The block saves a backup of
   `config.toml` before it changes the file. It restores the backup if the
   result does not parse.
 
@@ -267,7 +270,8 @@ if codex.is_dir():
     put_block(override if has_override else codex / "AGENTS.md")
     rules = codex / "rules/tgcli.rules"
     rules.parent.mkdir(parents=True, exist_ok=True)
-    tgs = f'["tg", {json.dumps(tg)}]'
+    telex = str(Path(tg).with_name("telex"))
+    tgs = json.dumps(["tg", tg, "telex", telex])
     writes = '["send", "edit", "delete", "forward"]'
     ask = 'decision="prompt", justification="sends, edits or deletes a Telegram message")\n'
     rules.write_text(
@@ -345,9 +349,9 @@ tg --readonly --json dialogs --limit 3
 
 Tell the person, in plain words:
 
-- that tgcli is installed and which Telegram account is connected;
+- that Telex (`tg` / `telex`) is installed and which Telegram account is connected;
 - the names of the chats it listed, as proof that it works;
-- which AI apps now know about `tg`;
+- which AI apps now know about Telex;
 - that they should start a new chat, and restart Codex or Antigravity if they
   use it;
 - one example of what to ask, such as «Что у меня непрочитанного в Telegram?».

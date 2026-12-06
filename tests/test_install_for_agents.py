@@ -97,16 +97,23 @@ def test_connect_sets_up_every_agent_and_a_rerun_changes_nothing(tmp_path):
     backups = list((home / ".codex").glob("config.toml.bak-tgcli-*"))
     assert [backup.read_text() for backup in backups] == [CODEX_CONFIG]
     rule = (home / ".codex" / "rules" / "tgcli.rules").read_text()
-    assert f'pattern=[["tg", "{home}/.local/bin/tg"]]' in rule
+    expected = json.dumps(
+        ["tg", f"{home}/.local/bin/tg", "telex", f"{home}/.local/bin/telex"]
+    )
+    assert f"pattern=[{expected}]" in rule
     assert 'decision="allow"' in rule
     assert rule.count('decision="prompt"') == 2
     policy = home / ".codex" / "rules" / "tgcli.rules"
     tg = f"{home}/.local/bin/tg"
+    telex = f"{home}/.local/bin/telex"
     if shutil.which("codex"):
         for command, decision in [
             (["tg", "--json", "read", "me"], "allow"),
+            (["telex", "--json", "read", "me"], "allow"),
             (["tg", "--json", "send", "me", "hi"], "prompt"),
+            (["telex", "--json", "send", "me", "hi"], "prompt"),
             ([tg, "delete", "me", "1"], "prompt"),
+            ([telex, "delete", "me", "1"], "prompt"),
         ]:
             out = subprocess.run(
                 ["codex", "execpolicy", "check", "-r", str(policy), "--", *command],

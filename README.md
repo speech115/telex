@@ -94,7 +94,7 @@ Telex has no command that ends other sessions. Telegram occasionally resets a se
 
 ## For developers
 
-`telex` and `tg` invoke the same `<5 ms` native C shim in front of Python/`tg-serve` (`cryptg` + `uvloop`). Pass `--json` for structured stdout and exit codes (`0` ok, `1` error, `2` blocked or bad argument, `3` auth or config, `4` not found, `5` rate limit with `retry_after`).
+`telex` and `tg` share the kept `tg-serve` connection (`cryptg` + `uvloop`), with an optional `<5 ms` native C shim (`scripts/build-shim.sh`). Pass `--json` for structured stdout and exit codes (`0` ok, `1` error, `2` blocked or bad argument, `3` auth or config, `4` not found, `5` rate limit with `retry_after`).
 
 ```sh
 telex --json dialogs --unread-only --limit 20

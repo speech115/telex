@@ -6,7 +6,7 @@ privately first.
 
 ## Supported versions
 
-Only the [latest release](https://github.com/speech115/tgcli/releases/latest)
+Only the [latest release](https://github.com/speech115/telex/releases/latest)
 and `main` are supported. Fixes land on `main` and ship in the next release;
 there are no backports.
 
@@ -42,9 +42,9 @@ In scope — anything that lets a local process or a crafted server response:
 
 - read or exfiltrate session material, config credentials, or the audit log;
 - bypass the safety gates: `--readonly` / `TGCLI_READONLY`, `TGCLI_NO_SEND`,
-  the preview → commit two-step, the `tg run` write gate and auth/account denial;
-- send, edit, delete, or forward a message that the user never committed;
-- cause a committed preview to be silently replayed or duplicated;
+  the hardcoded `777000` login-code block, `[safety].deny_chats` peer
+  blacklisting, or webhook SSRF / redirect blocking;
+- send, edit, delete, or forward a message without recording it in `audit.jsonl`;
 - write outside `~/.config/tgcli/` and `~/.local/state/tgcli/`, or leave those
   paths more permissive than mode `0700`.
 
@@ -61,8 +61,8 @@ Out of scope:
 ## Operational note
 
 `tgcli` runs no standing daemon by default. Short reads share a keeper process
-that exits after five idle minutes, and `tg-serve --listen` is an optional
-per-account listener; revoking a session in Telegram (Settings → Devices)
+that exits after five idle minutes, and `tg-serve --listen` / `tg-serve --daemon`
+are optional background listeners; revoking a session in Telegram (Settings → Devices)
 immediately and completely cuts this tool off from the account.
 
 Named session roles (ADR-0062) are additional authorized Telegram devices:
