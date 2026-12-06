@@ -1,23 +1,23 @@
-# Contributing to tgcli
+# Contributing to Telex (tgcli)
 
-Thanks for helping. tgcli signs in as a real Telegram account, so changes are
+Thanks for helping. Telex (`tgcli`) signs in as a real Telegram account, so changes are
 small, tested, and reviewed one at a time.
 
 ## Before you start
 
-- **Bugs:** open an issue with the [bug form](https://github.com/speech115/tgcli/issues/new?template=bug_report.yml).
+- **Bugs:** open an issue with the [bug form](https://github.com/speech115/telex/issues/new?template=bug_report.yml).
   Include `tg --version` and the exact command. Never paste session files,
   `api_id` / `api_hash`, phone numbers or real message text.
-- **New features:** open a [feature request](https://github.com/speech115/tgcli/issues/new?template=feature_request.yml)
+- **New features:** open a [feature request](https://github.com/speech115/telex/issues/new?template=feature_request.yml)
   first. New user-facing behavior, dependencies and subsystems are agreed
   before any code.
 - **Security problems:** report privately, as [SECURITY.md](SECURITY.md) explains.
-- **Questions:** use [Discussions](https://github.com/speech115/tgcli/discussions).
+- **Questions:** use [Discussions](https://github.com/speech115/telex/discussions).
 
 ## Development
 
 ```sh
-git clone https://github.com/speech115/tgcli && cd tgcli
+git clone https://github.com/speech115/telex && cd telex
 uv sync
 ./scripts/gate.sh          # ruff, project checks, ty, pytest
 ./scripts/gate.sh --static # the fast checks only

@@ -37,8 +37,7 @@ pass `--live` to force Telegram. Every flag of a command is in
   with a tool timeout of at least 15 minutes. Exit 2 means they cancelled.
 - Exit 3 `needs reauthentication` means the session is dead: log it in again
   (`accounts login ALIAS --phone PHONE`, then `--continue LOGIN_ID --code …`).
-- Never open a `.session` file with bare `python3`; use `tg` or this
-  checkout's `.venv/bin/python`.
+- Never open a `.session` file directly with `python3`; use `tg` / `telex`.
 - `--readonly`, `TGCLI_READONLY=1` and `TGCLI_NO_SEND=1` block every write
   with exit 2 before any request.
 - Telegram service notifications (`777000`, login codes) and any chat listed in
@@ -50,7 +49,7 @@ pass `--live` to force Telegram. Every flag of a command is in
   dialog id from `tg dialogs` for a group/channel. A different peer resolved
   from the cache is refused with `NOT_FOUND` (exit 4), never read.
 - For message history searches, query the local archive first
-  (`tg --json archive search ...` or GBrain — zero Telegram RPCs); reserve live
+  (`tg --json archive search ...` — zero Telegram RPCs); reserve live
   `tg search` for unarchived chats or recent messages, and never burst `search`
   or `read` in tight loops.
 

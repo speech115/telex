@@ -1,11 +1,11 @@
 {
   "name": "tgcli",
-  "description": "The tgcli skill, a session-start check that tells the agent when tg is missing or not logged in, and a hook that asks the owner to approve each Telegram commit in Claude Code's permission prompt, showing the message.",
+  "description": "The Telex (tgcli) skill for reading, searching, archiving, and sending Telegram messages, plus a session-start check that tells the agent when tg is missing or not logged in.",
   "author": {
     "name": "speech115",
     "url": "https://github.com/speech115"
   },
-  "homepage": "https://github.com/speech115/tgcli",
-  "repository": "https://github.com/speech115/tgcli",
+  "homepage": "https://github.com/speech115/telex",
+  "repository": "https://github.com/speech115/telex",
   "license": "MIT"
 }
