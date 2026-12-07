@@ -291,3 +291,38 @@ def test_clone_sync_flattens_forum_reply_header_for_nonforum_clone(
     sync = json.loads(capsys.readouterr().out)["sync"]
     assert sync["copied"] == 1
     assert sync["reply_flattened"] == 1
+
+
+def test_clone_sync_passes_topic_services_it_has_nothing_to_do_for(
+    config_env, monkeypatch, capsys
+):
+    """A topic create already mapped and an edit of an unmapped topic send
+    nothing and count nothing, yet the cursor passes both."""
+    clone_state = seed_clone(kind="forum", title="Forum chat")
+    clone_state.record_topic(2, 7)
+    state.save(clone_state)
+    client = CloneForumClient(
+        [
+            topic_create(2, "News"),
+            message(
+                3,
+                message=None,
+                action=types.MessageActionTopicEdit(title="Renamed"),
+                reply_to=types.MessageReplyHeader(reply_to_msg_id=5, forum_topic=True),
+            ),
+        ]
+    )
+    client.destination_last_id = 7
+    client.destination_actions = {
+        7: types.MessageActionTopicCreate(title="News", icon_color=0)
+    }
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "sync", "@source", "--json"]) == 0
+
+    sync = json.loads(capsys.readouterr().out)["sync"]
+    assert client.requests == []
+    assert sync["topics_created"] == 0
+    assert sync["topics_edited"] == 0
+    assert sync["skipped_service"] == 0
+    assert state.load(clone_state.clone_id).cursor == 3

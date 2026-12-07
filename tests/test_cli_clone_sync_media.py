@@ -656,3 +656,94 @@ def test_clone_sync_declines_a_proven_original_whose_keyboard_differs(
         }
     ]
     assert "source message 2" in captured.err
+
+
+def test_clone_sync_sends_a_reply_album_by_reference_in_source_order(
+    config_env, monkeypatch, capsys
+):
+    """An unprotected album that must keep its reply goes by reference: one
+    SendMultiMedia of the source photos, captions kept, nothing downloaded."""
+    clone_state = seed_clone()
+    clone_state.record_mapping(1, 1001)
+    clone_state.cursor = 1
+    state.save(clone_state)
+    reply = types.MessageReplyHeader(reply_to_msg_id=1)
+    client = CloneReuploadClient(
+        [
+            message(2, media=real_photo(70), grouped_id=9, message="a", reply_to=reply),
+            message(3, media=real_photo(71), grouped_id=9, message="b", reply_to=reply),
+        ]
+    )
+    client.destination_last_id = 1001
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "sync", "@source", "--json"]) == 0
+
+    capsys.readouterr()
+    [multi] = client.requests
+    assert isinstance(multi, functions.messages.SendMultiMediaRequest)
+    assert [item.media.id.id for item in multi.multi_media] == [70, 71]
+    assert [item.message for item in multi.multi_media] == ["a", "b"]
+    assert multi.reply_to.reply_to_msg_id == 1001
+    assert client.downloads == []
+    saved = state.load(clone_state.clone_id)
+    assert [saved.dest_for(2), saved.dest_for(3)] == [1002, 1003]
+
+
+def test_clone_sync_album_download_failure_reports_the_first_error(
+    config_env, monkeypatch, capsys
+):
+    """Parallel album downloads surface the failure itself, as one download
+    would, and leave the album retryable."""
+    clone_state = seed_clone()
+
+    class DownloadFailureClient(CloneReuploadClient):
+        async def download_media(self, message, file=None):
+            return None
+
+    client = DownloadFailureClient(
+        [
+            message(
+                2,
+                media=types.MessageMediaPhoto(photo=types.PhotoEmpty(id=7)),
+                grouped_id=5,
+            ),
+            message(
+                3,
+                media=types.MessageMediaPhoto(photo=types.PhotoEmpty(id=8)),
+                grouped_id=5,
+            ),
+        ],
+        protected=True,
+    )
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "sync", "@source", "--json"]) == 2
+
+    assert "media download failed" in capsys.readouterr().err
+    saved = state.load(clone_state.clone_id)
+    assert saved.cursor == 0 and saved.id_map == {}
+    assert client.requests == []
+
+
+def test_clone_sync_refuses_an_album_item_without_media(
+    config_env, monkeypatch, capsys
+):
+    clone_state = seed_clone()
+    clone_state.record_mapping(1, 1001)
+    clone_state.cursor = 1
+    state.save(clone_state)
+    reply = types.MessageReplyHeader(reply_to_msg_id=1)
+    client = CloneReuploadClient(
+        [
+            message(2, media=real_photo(70), grouped_id=9, reply_to=reply),
+            message(3, grouped_id=9, message="text only", reply_to=reply),
+        ]
+    )
+    client.destination_last_id = 1001
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "sync", "@source", "--json"]) == 2
+
+    assert "clone album item is not reconstructable: 3" in capsys.readouterr().err
+    assert client.requests == []
