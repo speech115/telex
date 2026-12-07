@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from telethon.tl import types
 
-from tgcli import cli, keep, serve
+from tgcli import cli, events as events_mod, keep, serve
 from tgcli.errors import ConfigError
 
 CONFIG = """
@@ -249,6 +249,31 @@ def test_on_update_queues_channel_edits_for_cloned_source():
     assert listener.clone_dirty is True
     assert listener.clone_dirty_sources == {"@src"}
     assert listener.clone_pending_edits == {"@src": [message]}
+
+
+def test_on_update_reads_denied_chats_once(env, monkeypatch):
+    monkeypatch.delenv("TGCLI_READONLY", raising=False)
+    real = serve.safety.denied_peers
+    loads: list[int] = []
+
+    def counting(deny_chats=None):
+        if deny_chats is None:
+            loads.append(1)
+        return real(deny_chats)
+
+    monkeypatch.setattr(serve.safety, "denied_peers", counting)
+    store = events_mod.EventStore()
+    listener = serve.Listener(
+        "main", ["--account", "main"], event_bus=events_mod.EventBus(store)
+    )
+    for msg_id in (10, 11):
+        update = types.UpdateShortMessage(
+            id=msg_id, user_id=7, message="hi", pts=msg_id, pts_count=1, date=None
+        )
+        asyncio.run(listener.on_update(update))
+
+    assert loads == [1]
+    assert store.latest_seq() == 2
 
 
 def run_keep_loop(server, shutdown):

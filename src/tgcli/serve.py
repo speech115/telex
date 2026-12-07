@@ -484,7 +484,7 @@ class _Keeper:
                     if timeout is None:
                         break
                     ready, _, _ = select.select([server, self.wake_r], [], [], timeout)
-                    if self.wake_r in ready or self._stopped():
+                    if self._stopped():
                         break
                     if server in ready and not self._admit(server, executor):
                         break
