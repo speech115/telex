@@ -107,9 +107,6 @@ def _start[T](
 
 
 async def _drain(started: list[asyncio.Task[Any]]) -> None:
-    for task in started:
-        if not task.done():
-            task.cancel()
     if started:
         await asyncio.wait(started)
 
