@@ -44,11 +44,14 @@ target-version = "py312"
 extend-exclude = ["**/*.md"]
 
 [tool.ruff.lint]
-select = ["E", "W", "F", "I", "UP", "C4", "B", "T20"]
+select = ["E", "W", "F", "I", "UP", "C4", "B", "T20", "C90"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 20
 
 [tool.ruff.lint.per-file-ignores]
 "scripts/**" = ["T20"]
-"tests/**" = ["T20"]
+"tests/**" = ["T20", "C901"]
 
 [tool.ruff.lint.isort]
 combine-as-imports = true
