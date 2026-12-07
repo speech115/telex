@@ -652,3 +652,268 @@ async def test_upload_parts_uses_multi_conn_sender_pool_and_transfer_pool_reuses
         assert sum(len(s.puts) for s in opened) == handle.parts
 
     assert all(s.disconnected for s in opened)
+
+
+def _pool_document(total_size: int) -> types.MessageMediaDocument:
+    return types.MessageMediaDocument(
+        document=types.Document(
+            id=303,
+            access_hash=88,
+            file_reference=b"ref",
+            date=None,
+            mime_type="video/mp4",
+            size=total_size,
+            dc_id=2,
+            attributes=[],
+        )
+    )
+
+
+class _ChunkSender:
+    def __init__(self, fail: BaseException | None = None):
+        self.fail = fail
+        self.disconnected = False
+
+    async def send(self, request):
+        if self.fail is not None:
+            raise self.fail
+        return types.upload.File(
+            type=types.storage.FileMp4(),
+            mtime=0,
+            bytes=bytes([65 + request.offset // transfer.CHUNK_SIZE])
+            * transfer.CHUNK_SIZE,
+        )
+
+    async def disconnect(self):
+        self.disconnected = True
+
+
+def _expected_bytes(total_chunks: int) -> bytes:
+    return b"".join(
+        bytes([65 + idx]) * transfer.CHUNK_SIZE for idx in range(total_chunks)
+    )
+
+
+def _patch_pool(monkeypatch, open_sender) -> None:
+    monkeypatch.setattr(transfer, "MULTI_CONN_THRESHOLD", 2 * transfer.CHUNK_SIZE)
+    monkeypatch.setattr(transfer, "_supports_multi_conn", lambda _tg: True)
+    monkeypatch.setattr(transfer, "_open_dc_sender", open_sender)
+
+
+@pytest.mark.asyncio
+async def test_windowed_download_partial_sender_open_failure_falls_back(
+    tmp_path, monkeypatch
+):
+    opened: list[_ChunkSender] = []
+    calls = 0
+
+    async def flaky_open(tg, dc_id):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("connect refused")
+        sender = _ChunkSender()
+        opened.append(sender)
+        return sender
+
+    _patch_pool(monkeypatch, flaky_open)
+    total = 4 * transfer.CHUNK_SIZE
+    part = tmp_path / "partial.part"
+    client = FakeStrideTelegram()
+    written = await transfer.download_resumable_windowed(
+        client,
+        _pool_document(total),
+        part,
+        offset=0,
+        size=total,
+        parallel=4,
+        checkpoint=lambda _: None,
+    )
+    assert written == total
+    assert client.calls
+    assert opened and all(s.disconnected for s in opened)
+    assert part.read_bytes() == _expected_bytes(4)
+
+
+@pytest.mark.asyncio
+async def test_windowed_download_aborting_error_while_opening_senders_raises(
+    tmp_path, monkeypatch
+):
+    opened: list[_ChunkSender] = []
+
+    async def dead_open(tg, dc_id):
+        if opened:
+            raise telethon_errors.AuthKeyUnregisteredError(request=None)
+        sender = _ChunkSender()
+        opened.append(sender)
+        return sender
+
+    _patch_pool(monkeypatch, dead_open)
+    total = 4 * transfer.CHUNK_SIZE
+    with pytest.raises(telethon_errors.UnauthorizedError):
+        await transfer.download_resumable_windowed(
+            FakeStrideTelegram(),
+            _pool_document(total),
+            tmp_path / "dead.part",
+            offset=0,
+            size=total,
+            parallel=2,
+            checkpoint=lambda _: None,
+        )
+    assert all(s.disconnected for s in opened)
+
+
+@pytest.mark.asyncio
+async def test_windowed_download_file_migrate_closes_senders_and_falls_back(
+    tmp_path, monkeypatch
+):
+    opened: list[_ChunkSender] = []
+
+    async def migrating_open(tg, dc_id):
+        sender = _ChunkSender(telethon_errors.FileMigrateError(request=None, capture=4))
+        opened.append(sender)
+        return sender
+
+    _patch_pool(monkeypatch, migrating_open)
+    total = 4 * transfer.CHUNK_SIZE
+    part = tmp_path / "migrate.part"
+    tg = FakeStrideTelegram()
+    async with transfer.transfer_pool(tg):
+        written = await transfer.download_resumable_windowed(
+            tg,
+            _pool_document(total),
+            part,
+            offset=0,
+            size=total,
+            parallel=4,
+            checkpoint=lambda _: None,
+        )
+        assert len(opened) == 4
+        assert all(s.disconnected for s in opened)
+    assert written == total
+    assert part.read_bytes() == _expected_bytes(4)
+
+
+@pytest.mark.asyncio
+async def test_pooled_senders_stay_open_after_a_premium_flood(tmp_path, monkeypatch):
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(transfer.asyncio, "sleep", fake_sleep)
+    opened: list[_ChunkSender] = []
+
+    async def flooding_open(tg, dc_id):
+        sender = _ChunkSender(
+            telethon_errors.FloodPremiumWaitError(request=None, capture=1)
+        )
+        opened.append(sender)
+        return sender
+
+    _patch_pool(monkeypatch, flooding_open)
+    total = 4 * transfer.CHUNK_SIZE
+    part = tmp_path / "flood.part"
+    tg = FakeSerialTelegram(total)
+    async with transfer.transfer_pool(tg):
+        written = await transfer.download_resumable_windowed(
+            tg,
+            _pool_document(total),
+            part,
+            offset=0,
+            size=total,
+            parallel=2,
+            checkpoint=lambda _: None,
+        )
+        assert len(opened) == 2
+        assert not any(s.disconnected for s in opened)
+    assert written == total
+    assert sleeps == [1]
+    assert part.read_bytes() == b"N" * total
+    assert all(s.disconnected for s in opened)
+
+
+def test_best_photo_size_ignores_inline_previews():
+    photo = types.Photo(
+        id=1,
+        access_hash=2,
+        file_reference=b"ref",
+        date=None,
+        sizes=[types.PhotoStrippedSize(type="i", bytes=b"\x01\x02")],
+        dc_id=2,
+    )
+    assert transfer.best_photo_size(photo) is None
+    assert transfer.photo_best_byte_size(photo) is None
+
+
+def test_largest_size_moves_last_and_keeps_every_other_size():
+    small = types.PhotoSize(type="x", w=10, h=10, size=500)
+    large = types.PhotoSize(type="y", w=100, h=100, size=400)
+    medium = types.PhotoSize(type="m", w=50, h=50, size=300)
+    media_obj = types.MessageMediaPhoto(
+        photo=types.Photo(
+            id=1,
+            access_hash=2,
+            file_reference=b"ref",
+            date=None,
+            sizes=[small, large, medium],
+            dc_id=2,
+        )
+    )
+    reordered = transfer._photo_with_largest_size_last(media_obj)
+    assert reordered.photo.sizes == [small, medium, large]
+
+
+@pytest.mark.asyncio
+async def test_premium_flood_longer_than_the_runtime_budget_is_raised(
+    tmp_path, monkeypatch
+):
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(transfer.asyncio, "sleep", fake_sleep)
+    path = tmp_path / "medium.bin"
+    path.write_bytes(b"z" * (2 * 1024 * 1024))
+
+    class FloodingUpload:
+        async def __call__(self, request):
+            raise telethon_errors.FloodPremiumWaitError(request=None, capture=20)
+
+    transfer.pace.reset(5)
+    try:
+        with pytest.raises(telethon_errors.FloodPremiumWaitError):
+            await transfer.upload_parts(FloodingUpload(), path, parallel=4)
+    finally:
+        transfer.pace.reset(None)
+    assert sleeps == []
+
+
+@pytest.mark.asyncio
+async def test_file_reference_refreshes_stop_after_the_limit(tmp_path):
+    refreshes = 0
+
+    class AlwaysExpired:
+        async def iter_download(self, media, **kwargs):
+            raise telethon_errors.FileReferenceExpiredError(request=None)
+            yield b""
+
+    async def refresh():
+        nonlocal refreshes
+        refreshes += 1
+        if refreshes > transfer.MAX_FILE_REF_REFRESHES:
+            raise AssertionError("refreshed past the limit")
+        return object()
+
+    with pytest.raises(telethon_errors.FileReferenceExpiredError):
+        await transfer.download_resumable(
+            AlwaysExpired(),
+            object(),
+            tmp_path / "expired.part",
+            offset=0,
+            size=None,
+            checkpoint=lambda _: None,
+            refresh_media=refresh,
+        )
+    assert refreshes == transfer.MAX_FILE_REF_REFRESHES
