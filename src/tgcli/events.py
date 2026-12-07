@@ -49,15 +49,6 @@ MAX_STORED_EVENTS = 50_000
 SUBSCRIBER_QUEUE_MAX = 256
 DEFAULT_WEBHOOK_TIMEOUT = 10.0
 
-EVENT_NAMES = (
-    "telegram.message_new",
-    "telegram.message_edit",
-    "telegram.message_delete",
-    "telegram.read_inbox",
-    "telegram.reactions",
-    "telegram.pinned",
-)
-
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -733,12 +724,7 @@ def deliver_webhook(
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
         with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
-            status = int(resp.status)
-            if 200 <= status < 300:
-                return status
-            raise PolicyError(f"webhook returned HTTP {status}")
-    except PolicyError:
-        raise
+            return int(resp.status)
     except urllib.error.HTTPError as exc:
         raise PolicyError(f"webhook returned HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
