@@ -517,3 +517,26 @@ def test_apply_events_edit_without_change_still_counts_an_edit(media_queue):
         "updated": 1,
         "edits": 2,
     }
+
+
+def test_a_message_in_a_new_private_chat_records_it_as_a_user(media_queue):
+    conn, _ = media_queue
+    message = {"id": 5, "date": "2026-01-01T00:00:00+00:00", "text": "hi"}
+    sync_mod.apply_events(
+        conn, [{"type": "message_new", "peer": 7, "message": message}]
+    )
+    state = store_mod.get_sync_state(conn, 7)
+    assert state is not None
+    assert (state["kind"], state["chat_ref"], state["more"]) == ("user", "7", 1)
+    assert (state["oldest_id"], state["newest_id"]) == (5, 5)
+
+
+def test_only_an_unchanged_edit_counts_as_an_edit(media_queue):
+    conn, _ = media_queue
+    message = {"id": 1, "date": "2026-01-01T00:00:00+00:00", "text": "a"}
+    sync_mod.apply_events(
+        conn, [{"type": "message_new", "peer": 7, "message": message}]
+    )
+    for etype, edits in (("message_edit", 1), ("message_new", 0)):
+        event = {"type": etype, "peer": 7, "message": message}
+        assert sync_mod.apply_events(conn, [event])["edits"] == edits

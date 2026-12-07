@@ -118,3 +118,33 @@ async def test_poll_channel_shapes_each_answer():
     assert (new["type"], new["message"]["id"]) == ("message_new", 11)
     assert new["message"]["permalink"] == "https://t.me/news/11"
     assert deleted == {"type": "message_delete", "peer": -1000000001234, "ids": [4]}
+
+
+@pytest.mark.parametrize(
+    "center",
+    [{"around_id": 2}, {"around_date": datetime(2026, 1, 2, tzinfo=UTC)}],
+    ids=["around-id", "around-date"],
+)
+def test_a_centered_read_orders_messages_by_date(tmp_path, center):
+    conn = store_mod.connect(tmp_path / "archive.db")
+    try:
+        with conn:
+            store_mod.ensure_meta(conn, account_user_id=42, account_alias="main")
+            store_mod.upsert_sync_state(
+                conn, 7, oldest_id=1, newest_id=3, more=False, chat_ref="7"
+            )
+            for message_id, day in ((1, 3), (2, 1), (3, 2)):
+                store_mod.upsert_message(
+                    conn,
+                    7,
+                    {
+                        "id": message_id,
+                        "date": f"2026-01-{day:02d}T00:00:00+00:00",
+                        "text": "m",
+                        "from": {"id": 7},
+                    },
+                )
+        page = explore.read(conn, "7", limit=4, **center)
+        assert [m["id"] for m in page["messages"]] == [2, 3, 1]
+    finally:
+        conn.close()
