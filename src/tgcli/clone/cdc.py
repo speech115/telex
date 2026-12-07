@@ -165,7 +165,7 @@ async def apply_edit(
             run.tg, source, message, run.me, run.author_cache
         )
     random_ids = [confirm.random_id()]
-    overflow: list = []
+    overflow: list[clone_send.CaptionRest] = []
     journal.begin(run.clone_state, leg, "edit", [message.id], random_ids=random_ids)
     run.audit("clone-sync-edit-reply", [message.id], reply_to_dest_id=orig_dest_id)
     response = await clone_send.reupload_batch(

@@ -75,14 +75,6 @@ class _ForwardChunk:
     message_ids: set[int] = field(default_factory=set)
     cursor_end: int = 0
 
-    @property
-    def top_key(self) -> int | None:
-        return (
-            None
-            if self.topic_dest in (None, topics.GENERAL_TOPIC_ID)
-            else self.topic_dest
-        )
-
     def accepts(
         self,
         leg: legs.AnyLeg,
@@ -92,11 +84,11 @@ class _ForwardChunk:
         *,
         max_batch: int = clone_send.FORWARD_BATCH_MAX,
     ) -> bool:
-        top_key = None if topic_dest in (None, topics.GENERAL_TOPIC_ID) else topic_dest
         return (
             self.leg.kind == leg.kind
             and self.drop_author == drop_author
-            and self.top_key == top_key
+            and clone_send.top_msg_id(self.topic_dest)
+            == clone_send.top_msg_id(topic_dest)
             and len(self.messages) + count <= max_batch
         )
 
@@ -823,7 +815,7 @@ class _Run:
         dest,
         *,
         topic_dest=None,
-        cursor_end: int | None = None,
+        cursor_end: int = 0,
     ) -> None:
         if leg.kind == "posts":
             self._dirty_posts_cursor = False

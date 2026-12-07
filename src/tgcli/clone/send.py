@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from collections.abc import Coroutine, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -96,12 +97,33 @@ class SendRun:
         )
 
 
-def _body_text(message, author, plan) -> tuple[str, list | None]:
-    return quote_fallback.apply_body(message, author, plan)
-
-
 FORWARD_BATCH_MAX = 100
 ALBUM_MEDIA_CONCURRENCY = 3
+
+
+@dataclass(frozen=True)
+class CaptionRest:
+    """What did not fit a post's caption or text, sent after it."""
+
+    message: Any
+    text: str
+    entities: list | None
+    limit: int
+
+
+def top_msg_id(topic_dest: int | None) -> int | None:
+    """The ``top_msg_id`` a send into ``topic_dest`` names: none for General."""
+    return None if topic_dest in (None, topics.GENERAL_TOPIC_ID) else topic_dest
+
+
+async def _all[T](coros: Iterable[Coroutine[Any, Any, T]]) -> list[T]:
+    """Run ``coros`` concurrently; the first failure is raised as itself."""
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(coro) for coro in coros]
+    except ExceptionGroup as eg:
+        raise eg.exceptions[0] from eg
+    return [task.result() for task in tasks]
 
 
 def drops_author(leg: AnyLeg, messages) -> bool:
@@ -150,52 +172,7 @@ async def reupload_batch(
                 f"warning: clone media by reference refused ({exc}); reuploading "
                 f"source message(s) {source_ids}"
             )
-    transfer_messages = [message for message in messages if _needs_transfer(message)]
-    for message in transfer_messages:
-        size = media_byte_size(message)
-        if size is not None and size > run.capabilities.max_file_bytes:
-            raise PolicyError(
-                f"clone source message {message.id} media ({size} bytes) exceeds "
-                f"account upload limit ({run.capabilities.max_file_bytes} bytes)"
-            )
-    downloads: dict[int, Any] = {}
-    if transfer_messages:
-        cache = reupload.ensure_cache_dir(run.clone_state)
-
-        async def fetch_one(
-            message, semaphore: asyncio.Semaphore | None = None
-        ) -> None:
-            if run.prefetcher is not None:
-                prefetched = await run.prefetcher.wait_for(message.id)
-                if prefetched is not None:
-                    downloads[message.id] = prefetched
-                    return
-            if (cached := reupload.cached_download(message, cache)) is not None:
-                downloads[message.id] = cached
-                return
-            if semaphore is None:
-                await run.paces.media.wait()
-                downloads[message.id] = await reupload.download_for_reupload(
-                    tg, message, cache, run.progress, source=source
-                )
-                return
-            async with semaphore:
-                await run.paces.media.wait()
-                downloads[message.id] = await reupload.download_for_reupload(
-                    tg, message, cache, run.progress, source=source
-                )
-
-        if len(transfer_messages) <= 1:
-            for message in transfer_messages:
-                await fetch_one(message)
-        else:
-            semaphore = asyncio.Semaphore(ALBUM_MEDIA_CONCURRENCY)
-            try:
-                async with asyncio.TaskGroup() as group:
-                    for message in transfer_messages:
-                        group.create_task(fetch_one(message, semaphore))
-            except ExceptionGroup as eg:
-                raise eg.exceptions[0] from eg
+    downloads = await _download(run, messages, source)
     if not by_reference:
         run.audit("clone-sync-reupload", source_ids)
 
@@ -227,6 +204,43 @@ async def reupload_batch(
         overflow,
         parallel_album=True,
     )
+
+
+async def _download(run: SendRun, messages, source) -> dict[int, Any]:
+    """Each message's media file for a reupload, by message id: prefetched,
+    cached or downloaded, at most ``ALBUM_MEDIA_CONCURRENCY`` at a time.
+    Refused before any download if one exceeds the account's upload limit."""
+    transfer_messages = [message for message in messages if _needs_transfer(message)]
+    for message in transfer_messages:
+        size = media_byte_size(message)
+        if size is not None and size > run.capabilities.max_file_bytes:
+            raise PolicyError(
+                f"clone source message {message.id} media ({size} bytes) exceeds "
+                f"account upload limit ({run.capabilities.max_file_bytes} bytes)"
+            )
+    if not transfer_messages:
+        return {}
+    cache = reupload.ensure_cache_dir(run.clone_state)
+    semaphore = asyncio.Semaphore(ALBUM_MEDIA_CONCURRENCY)
+
+    async def fetch(message):
+        if run.prefetcher is not None:
+            prefetched = await run.prefetcher.wait_for(message.id)
+            if prefetched is not None:
+                return prefetched
+        if (cached := reupload.cached_download(message, cache)) is not None:
+            return cached
+        async with semaphore:
+            await run.paces.media.wait()
+            return await reupload.download_for_reupload(
+                run.tg, message, cache, run.progress, source=source
+            )
+
+    fetches = [fetch(message) for message in transfer_messages]
+    files = [await fetches[0]] if len(fetches) == 1 else await _all(fetches)
+    return {
+        message.id: file for message, file in zip(transfer_messages, files, strict=True)
+    }
 
 
 def _needs_transfer(message) -> bool:
@@ -313,7 +327,7 @@ async def _send(
     if len(messages) == 1:
         message = messages[0]
         media = getattr(message, "media", None)
-        text, entities = _body_text(message, author, plan)
+        text, entities = quote_fallback.apply_body(message, author, plan)
         entities = await _prepare_entities(run, entities)
         invert_media = True if getattr(message, "invert_media", False) else None
         effect = getattr(message, "effect", None)
@@ -343,46 +357,25 @@ async def _send(
     for message in messages:
         if not _has_media(message):
             raise PolicyError(f"clone album item is not reconstructable: {message.id}")
+    semaphore = asyncio.Semaphore(ALBUM_MEDIA_CONCURRENCY)
+
+    async def item(index: int) -> types.InputSingleMedia:
+        message = messages[index]
+        text, entities = quote_fallback.apply_body(
+            message, author if index == 0 else None, plan
+        )
+        entities = await _prepare_entities(run, entities)
+        async with semaphore:
+            media = await media_for(message, True)
+        return types.InputSingleMedia(
+            media=media, random_id=random_ids[index], message=text, entities=entities
+        )
+
+    indexes = range(len(messages))
     if parallel_album:
-        prepared: list[types.InputSingleMedia | None] = [None] * len(messages)
-        semaphore = asyncio.Semaphore(ALBUM_MEDIA_CONCURRENCY)
-
-        async def build_item(index: int, message, random_id: int) -> None:
-            text, entities = _body_text(message, author if index == 0 else None, plan)
-            entities = await _prepare_entities(run, entities)
-            async with semaphore:
-                media = await media_for(message, True)
-            prepared[index] = types.InputSingleMedia(
-                media=media,
-                random_id=random_id,
-                message=text,
-                entities=entities,
-            )
-
-        try:
-            async with asyncio.TaskGroup() as group:
-                for index, (message, random_id) in enumerate(
-                    zip(messages, random_ids, strict=True)
-                ):
-                    group.create_task(build_item(index, message, random_id))
-        except ExceptionGroup as eg:
-            raise eg.exceptions[0] from eg
-        multi_media = [item for item in prepared if item is not None]
+        multi_media = await _all(item(index) for index in indexes)
     else:
-        multi_media = []
-        for index, (message, random_id) in enumerate(
-            zip(messages, random_ids, strict=True)
-        ):
-            text, entities = _body_text(message, author if index == 0 else None, plan)
-            entities = await _prepare_entities(run, entities)
-            multi_media.append(
-                types.InputSingleMedia(
-                    media=await media_for(message, True),
-                    random_id=random_id,
-                    message=text,
-                    entities=entities,
-                )
-            )
+        multi_media = [await item(index) for index in indexes]
     invert_media = (
         True if any(getattr(m, "invert_media", False) for m in messages) else None
     )
@@ -441,14 +434,14 @@ async def _send_fitting_text(
         )
         response = await _send_without_unavailable_emoji(run, request, [message])
     if rest:
-        overflow.append((message, rest, rest_entities, limit))
+        overflow.append(CaptionRest(message, rest, rest_entities, limit))
     return response
 
 
 async def _send_fitting_captions(run: SendRun, request, messages, overflow):
     """Send ``request``; on MEDIA_CAPTION_TOO_LONG split every caption past
     the account's caption limit, keep the head as the caption, retry once, and
-    append ``(message, rest, entities, limit)`` to ``overflow``."""
+    append a ``CaptionRest`` for each to ``overflow``."""
     bodies = getattr(request, "multi_media", None) or [request]
     limit = run.capabilities.caption_limit
     try:
@@ -475,7 +468,7 @@ async def _send_fitting_captions(run: SendRun, request, messages, overflow):
             body.message, body.entities, limit=limit
         )
         if rest:
-            rests.append((message, rest, rest_entities, limit))
+            rests.append(CaptionRest(message, rest, rest_entities, limit))
     response = await _send_without_unavailable_emoji(run, request, messages)
     overflow.extend(rests)
     return response
@@ -528,17 +521,22 @@ def split_caption(
 
 
 async def send_caption_rests(
-    run: SendRun, destination, leg: AnyLeg, overflow, destination_of, threaded
+    run: SendRun,
+    destination,
+    leg: AnyLeg,
+    overflow: list[CaptionRest],
+    destination_of,
+    threaded,
 ):
     """Send each overflow continuation right after its post, splitting further
     if a continuation still exceeds the account's message text limit."""
     if not overflow:
         return
-    run.audit("clone-sync-caption-rest", [item[0].id for item in overflow])
+    run.audit("clone-sync-caption-rest", [item.message.id for item in overflow])
     text_limit = run.capabilities.message_limit
     for item in overflow:
-        message, remaining, remaining_entities = item[0], item[1], item[2]
-        origin_limit = item[3] if len(item) > 3 else CAPTION_LIMIT
+        message, remaining, remaining_entities = item.message, item.text, item.entities
+        origin_limit = item.limit
         destination_id = destination_of[message.id]
         while remaining:
             chunk = remaining
@@ -687,6 +685,15 @@ def _settle(run: SendRun, leg: AnyLeg, response, random_ids, what, record):
     return destination_ids
 
 
+async def _author_of(run: SendRun, source, leg: AnyLeg, message):
+    forwarded = getattr(message, "fwd_from", None) is not None
+    if leg.source_kind == "broadcast" and forwarded:
+        return await attribution.forwarded_author_of(run.tg, message, run.author_cache)
+    return await attribution.author_of(
+        run.tg, source, message, run.me, run.author_cache
+    )
+
+
 async def forward_batch(
     run: SendRun,
     source,
@@ -696,7 +703,7 @@ async def forward_batch(
     plan,
     *,
     topic_dest=None,
-    cursor_end: int | None = None,
+    cursor_end: int = 0,
 ):
     """Copy one batch, by the transport ``plan`` chose, and record it."""
     tg = run.tg
@@ -706,7 +713,6 @@ async def forward_batch(
     reply_to = plan.reply_to
     if topic_dest is not None:
         reply_to = topics.place(reply_to, topic_dest)
-    top_msg_id = None if topic_dest in (None, topics.GENERAL_TOPIC_ID) else topic_dest
 
     proven = None
     if run.reforward_cache is not None and reforward.eligible(leg, messages, plan):
@@ -715,19 +721,9 @@ async def forward_batch(
         )
     author = None
     if plan.needs_author and proven is None:
-        if (
-            leg.source_kind == "broadcast"
-            and getattr(messages[0], "fwd_from", None) is not None
-        ):
-            author = await attribution.forwarded_author_of(
-                tg, messages[0], run.author_cache
-            )
-        else:
-            author = await attribution.author_of(
-                tg, source, messages[0], run.me, run.author_cache
-            )
+        author = await _author_of(run, source, leg, messages[0])
     mode = plan.mode
-    overflow = []
+    overflow: list[CaptionRest] = []
     journal.begin(clone_state, leg, "batch", source_ids, random_ids=random_ids)
     if proven is not None:
         group, group_message_id = proven
@@ -743,7 +739,7 @@ async def forward_batch(
                     random_id=random_ids,
                     to_peer=destination,
                     drop_author=False,
-                    top_msg_id=top_msg_id,
+                    top_msg_id=top_msg_id(topic_dest),
                 ),
             ),
             weight=len(source_ids),
@@ -783,7 +779,7 @@ async def forward_batch(
             random_id=random_ids,
             to_peer=destination,
             drop_author=drops_author(leg, messages),
-            top_msg_id=top_msg_id,
+            top_msg_id=top_msg_id(topic_dest),
         )
         response = await run.paces.forward.call(
             lambda: tg(request), weight=len(source_ids)
@@ -803,9 +799,7 @@ async def forward_batch(
             overflow=overflow,
         )
 
-    final_cursor = (
-        max(source_ids[-1], cursor_end) if cursor_end is not None else source_ids[-1]
-    )
+    final_cursor = max(source_ids[-1], cursor_end)
 
     def record(destination_ids):
         for source_id, destination_id in zip(source_ids, destination_ids, strict=True):
