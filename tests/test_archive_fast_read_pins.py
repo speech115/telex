@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from tests.fakes.archive import seed_search_corpus
+from tests.fakes.archive import block_telegram_session, seed_search_corpus
 from tgcli.archive import dialogs_cache, fast_read, store as store_mod
+from tgcli.cli import main
 from tgcli.commands import archive as archive_cmd
 
 CONFIG = """
@@ -282,3 +285,63 @@ def test_a_broken_archive_query_falls_back(archive, monkeypatch):
     monkeypatch.setattr(fast_read, "_resolve_peer", broken)
     assert _read("7") is None
     assert _search("7") is None
+
+
+def _cli(argv: list[str], monkeypatch, capsys) -> dict | None:
+    opened = block_telegram_session(monkeypatch)
+    capsys.readouterr()
+    with contextlib.suppress(AssertionError):
+        code = main(["--json", *argv])
+        if opened["n"] == 0:
+            assert code == 0
+            return json.loads(capsys.readouterr().out)
+    assert opened["n"] == 1
+    return None
+
+
+@pytest.mark.parametrize(
+    ("argv", "served"),
+    [
+        (["read", "-55", "--limit", "2"], [6, 5]),
+        (["read", "-55", "--limit", "10"], None),
+        (["read", "-55", "--limit", "10", "--after-id", "4"], [6, 5]),
+        (["read", "-55", "--limit", "10", "--after-id", "2"], None),
+        (["read", "-55", "--limit", "1", "--before-id", "5"], [4]),
+        (["read", "-55", "--limit", "10", "--since", "2026-01-05"], [6, 5]),
+        (["read", "Twins", "--limit", "1"], None),
+        (["read", "7", "--limit", "5", "--live"], None),
+        (["search", "7", "хакатоны"], [2]),
+        (["search", "-55", "group"], None),
+    ],
+)
+def test_the_cli_answers_from_the_archive_or_opens_telegram(
+    archive, monkeypatch, capsys, argv, served
+):
+    payload = _cli(argv, monkeypatch, capsys)
+    if served is None:
+        assert payload is None
+    else:
+        assert payload is not None
+        assert payload["source"] == "archive"
+        assert [m["id"] for m in payload["messages"]] == served
+
+
+@pytest.mark.parametrize(
+    ("gap", "pending"), [('[{"scope": "common"}]', None), (None, "[7]")]
+)
+def test_the_cli_opens_telegram_while_the_archive_is_incomplete(
+    archive, monkeypatch, capsys, gap, pending
+):
+    with archive:
+        _set_sync(archive, _now(5), gap, pending)
+    assert _cli(["read", "7", "--limit", "5"], monkeypatch, capsys) is None
+
+
+def test_the_cli_serves_dialogs_only_within_the_cached_limit(
+    archive, monkeypatch, capsys
+):
+    _cache(archive, has_more=True, fetched_limit=3)
+    payload = _cli(["dialogs", "--limit", "3"], monkeypatch, capsys)
+    assert payload is not None
+    assert ([d["id"] for d in payload["dialogs"]], payload["more"]) == ([7, -55], True)
+    assert _cli(["dialogs", "--limit", "4"], monkeypatch, capsys) is None
