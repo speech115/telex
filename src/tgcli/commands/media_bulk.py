@@ -236,7 +236,7 @@ async def download_media_bulk(
         ):
             if await flush():
                 break
-    if batch.hard_error is None and wave:
+    if batch.hard_error is None:
         await flush()
 
     data = {
