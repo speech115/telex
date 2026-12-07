@@ -1,0 +1,96 @@
+"""Characterization pins for archive read validation and channel polling."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+from telethon.tl.types import Message, PeerChannel, UpdateDeleteMessages
+from telethon.tl.types.updates import (
+    ChannelDifference,
+    ChannelDifferenceEmpty,
+    ChannelDifferenceTooLong,
+)
+
+from tgcli.archive import changes, explore, store as store_mod
+from tgcli.errors import PolicyError
+
+
+@pytest.mark.parametrize(
+    ("chat", "kw", "message"),
+    [
+        ("  ", {}, "archive read CHAT must be non-empty"),
+        ("7", {"around_id": 0}, "archive read --around-id must be positive"),
+        (
+            "7",
+            {"around_id": 1, "around_date": datetime(2026, 1, 1, tzinfo=UTC)},
+            "archive read accepts only one of --around-id or --around-date",
+        ),
+    ],
+)
+def test_archive_read_rejects_bad_centers(tmp_path, chat, kw, message):
+    conn = store_mod.connect(tmp_path / "archive.db")
+    try:
+        with pytest.raises(PolicyError) as raised:
+            explore.read(conn, chat, **kw)
+        assert str(raised.value) == message
+    finally:
+        conn.close()
+
+
+class Answer:
+    def __init__(self, result):
+        self.result = result
+
+    async def __call__(self, _request):
+        return self.result
+
+
+def _message(message_id: int) -> Message:
+    return Message(
+        id=message_id,
+        peer_id=PeerChannel(1234),
+        message="m",
+        date=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+
+async def _poll(result):
+    return await changes.poll_channel(Answer(result), object(), 40, limit=5)
+
+
+@pytest.mark.asyncio
+async def test_poll_channel_shapes_each_answer():
+    assert await _poll(ChannelDifferenceEmpty(pts=41)) == {
+        "events": [],
+        "pts": 41,
+        "final": True,
+        "too_long": False,
+    }
+    assert await _poll(SimpleNamespace()) == {
+        "events": [],
+        "pts": 40,
+        "final": True,
+        "too_long": False,
+    }
+    assert await _poll(
+        ChannelDifferenceTooLong(
+            dialog=SimpleNamespace(pts=None), messages=[], chats=[], users=[]
+        )
+    ) == {"events": [], "pts": None, "final": False, "too_long": True}
+    page = await _poll(
+        ChannelDifference(
+            pts=44,
+            new_messages=[_message(11)],
+            other_updates=[UpdateDeleteMessages(messages=[3], pts=1, pts_count=1)],
+            chats=[],
+            users=[],
+            final=False,
+        )
+    )
+    assert page["pts"] == 44
+    assert page["final"] is False
+    assert [(e["type"], e["message"]["id"]) for e in page["events"]] == [
+        ("message_new", 11)
+    ]

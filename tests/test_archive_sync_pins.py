@@ -1,0 +1,519 @@
+"""Characterization pins for archive sync catch-ups and the media queue."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from telethon import errors as telethon_errors, utils
+from telethon.tl.functions.channels import GetFullChannelRequest
+from telethon.tl.functions.updates import (
+    GetChannelDifferenceRequest,
+    GetDifferenceRequest,
+)
+from telethon.tl.types import (
+    Channel,
+    ChatPhotoEmpty,
+    Message,
+    PeerChannel,
+    UpdateChannelTooLong,
+)
+from telethon.tl.types.updates import Difference, State
+
+from tests.conftest import FakeClient, make_session_fake
+from tests.fakes.archive import archive_me
+from tgcli.archive import (
+    changes_cursor,
+    media as media_mod,
+    store as store_mod,
+    sync as sync_mod,
+)
+from tgcli.archive.changes_cursor import ChangesCursor
+from tgcli.cli import main
+from tgcli.commands import archive as archive_cmd
+from tgcli.errors import PolicyError, RateLimitError
+from tgcli.transfer import DownloadBusyError
+
+SAMPLE = """
+default_account = "main"
+
+[accounts.main]
+api_id = 12345
+api_hash = "abcdef0123456789"
+session = "main"
+"""
+
+CHANNEL = Channel(
+    id=1234,
+    title="News",
+    photo=ChatPhotoEmpty(),
+    date=datetime(2026, 1, 1, tzinfo=UTC),
+    access_hash=99,
+    megagroup=False,
+    username="news",
+)
+PEER = utils.get_peer_id(CHANNEL)
+
+
+@pytest.fixture
+def config_env(tmp_path, monkeypatch):
+    path = tmp_path / "config.toml"
+    path.write_text(SAMPLE)
+    monkeypatch.setenv("TGCLI_CONFIG", str(path))
+    state = tmp_path / "state"
+    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    (state / "sessions").mkdir(parents=True, exist_ok=True)
+    (state / "sessions" / "main.session").write_bytes(b"x")
+    return state
+
+
+def _flood(seconds: int = 30):
+    exc = telethon_errors.FloodWaitError(request=None)
+    exc.seconds = seconds
+    return exc
+
+
+class ChannelClient(FakeClient):
+    def __init__(self, *, channel_diff, get_entity_error=None, full_channel=None, **kw):
+        super().__init__(**kw)
+        self._channel_diff = channel_diff
+        self._get_entity_error = get_entity_error
+        self._full_channel = full_channel
+
+    async def get_entity(self, key):
+        if self._get_entity_error is not None:
+            raise self._get_entity_error
+        return await super().get_entity(key)
+
+    async def get_input_entity(self, key):
+        if isinstance(self._channel_diff, ValueError):
+            raise self._channel_diff
+        return key
+
+    async def __call__(self, request):
+        self.call_requests.append(request)
+        if isinstance(request, GetDifferenceRequest):
+            return Difference(
+                new_messages=[],
+                new_encrypted_messages=[],
+                other_updates=[UpdateChannelTooLong(channel_id=1234, pts=None)],
+                chats=[CHANNEL],
+                users=[],
+                state=State(
+                    pts=6,
+                    qts=1,
+                    date=datetime(2026, 1, 1, tzinfo=UTC),
+                    seq=2,
+                    unread_count=0,
+                ),
+            )
+        if isinstance(request, GetChannelDifferenceRequest):
+            raise self._channel_diff
+        if isinstance(request, GetFullChannelRequest):
+            if isinstance(self._full_channel, BaseException):
+                raise self._full_channel
+            return self._full_channel
+        raise AssertionError(request)
+
+
+def _run_channel_sync(
+    monkeypatch, capsys, client, *, channel_pts: int | None = 40
+) -> tuple[int, dict, dict]:
+    make_session_fake(monkeypatch, client)
+    assert main(["archive", "init", "--json"]) == 0
+    capsys.readouterr()
+    path = archive_cmd.db_path("main")
+    conn = store_mod.connect(path)
+    try:
+        store_mod.add_scope(
+            conn,
+            peer_id=PEER,
+            kind="channel",
+            title="News",
+            username="news",
+            chat_ref="@news",
+        )
+        store_mod.upsert_sync_state(
+            conn,
+            PEER,
+            oldest_id=1,
+            newest_id=5,
+            more=False,
+            kind="channel",
+            title="News",
+            username="news",
+            chat_ref="@news",
+            channel_pts=channel_pts,
+        )
+        cursor = ChangesCursor(pts=5, qts=1, date=1_735_689_600, seq=1)
+        store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
+        conn.commit()
+    finally:
+        conn.close()
+    code = main(["archive", "sync", "--json"])
+    captured = capsys.readouterr()
+    data = json.loads(captured.out) if code == 0 else json.loads(captured.err or "{}")
+    conn = store_mod.connect(path)
+    try:
+        state = store_mod.get_sync_state(conn, PEER)
+        assert state is not None
+    finally:
+        conn.close()
+    return code, data, state
+
+
+def _history(message_id: int = 12) -> list[Message]:
+    return [
+        Message(
+            id=message_id,
+            peer_id=PeerChannel(1234),
+            message="history catchup",
+            date=datetime(2026, 1, 5, tzinfo=UTC),
+        )
+    ]
+
+
+def test_channel_difference_flood_records_the_wait_and_exits_rate_limited(
+    config_env, monkeypatch, capsys
+):
+    client = ChannelClient(
+        channel_diff=_flood(30), me=archive_me(), entities={PEER: CHANNEL}
+    )
+    code, _, state = _run_channel_sync(monkeypatch, capsys, client)
+    assert code == 5
+    assert state["last_error"] == "FLOOD_WAIT:30"
+    assert state["newest_id"] == 5
+    assert state["more"] == 0
+    assert client.iter_messages_calls == []
+
+
+def test_channel_difference_on_a_lost_channel_reports_it_unavailable(
+    config_env, monkeypatch, capsys
+):
+    client = ChannelClient(
+        channel_diff=telethon_errors.ChannelPrivateError(request=None),
+        me=archive_me(),
+        entities={PEER: CHANNEL},
+    )
+    code, data, state = _run_channel_sync(monkeypatch, capsys, client)
+    assert code == 0
+    assert data["catchups"] == [
+        {"peer_id": PEER, "stored": 0, "error": "channelUnavailable"}
+    ]
+    assert data["remaining"] is False
+    assert state["last_error"] == "channelUnavailable"
+    assert client.iter_messages_calls == []
+
+
+def test_channel_difference_unresolvable_input_falls_back_to_history(
+    config_env, monkeypatch, capsys
+):
+    client = ChannelClient(
+        channel_diff=ValueError("no input entity"),
+        full_channel=RuntimeError("no full channel"),
+        me=archive_me(),
+        entities={PEER: CHANNEL},
+        messages=_history(),
+        message_total=1,
+    )
+    code, data, state = _run_channel_sync(monkeypatch, capsys, client)
+    assert code == 0
+    assert data["catchups"] == [{"peer_id": PEER, "stored": 1, "more": False}]
+    assert state["newest_id"] == 12
+    assert state["channel_pts"] == 40
+
+
+def test_history_catch_up_seeds_channel_pts_from_the_full_channel(
+    config_env, monkeypatch, capsys
+):
+    from types import SimpleNamespace
+
+    client = ChannelClient(
+        channel_diff=AssertionError("no channel difference without pts"),
+        full_channel=SimpleNamespace(full_chat=SimpleNamespace(pts=77)),
+        me=archive_me(),
+        entities={PEER: CHANNEL},
+        messages=_history(),
+        message_total=1,
+    )
+    code, data, state = _run_channel_sync(monkeypatch, capsys, client, channel_pts=None)
+    assert code == 0
+    assert data["catchups"] == [{"peer_id": PEER, "stored": 1, "more": False}]
+    assert state["channel_pts"] == 77
+
+
+def test_history_catch_up_without_full_channel_keeps_no_pts(
+    config_env, monkeypatch, capsys
+):
+    client = ChannelClient(
+        channel_diff=AssertionError("no channel difference without pts"),
+        full_channel=RuntimeError("no full channel"),
+        me=archive_me(),
+        entities={PEER: CHANNEL},
+        messages=_history(),
+        message_total=1,
+    )
+    code, _, state = _run_channel_sync(monkeypatch, capsys, client, channel_pts=None)
+    assert code == 0
+    assert state["channel_pts"] is None
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (ValueError("no entity"), "unresolvable"),
+        (telethon_errors.ChannelPrivateError(request=None), "channelUnavailable"),
+    ],
+    ids=["unresolvable", "channel-lost"],
+)
+def test_catch_up_of_a_chat_that_cannot_be_resolved(
+    config_env, monkeypatch, capsys, error, expected
+):
+    client = ChannelClient(
+        channel_diff=AssertionError("never asked"),
+        get_entity_error=error,
+        me=archive_me(),
+        entities={PEER: CHANNEL},
+    )
+    code, data, state = _run_channel_sync(monkeypatch, capsys, client)
+    assert code == 0
+    assert data["catchups"] == [{"peer_id": PEER, "stored": 0, "error": expected}]
+    assert data["remaining"] is False
+    assert state["last_error"] is None
+
+
+def _payload(message_id: int) -> dict:
+    return {
+        "id": message_id,
+        "date": f"2026-01-{message_id:02d}T00:00:00+00:00",
+        "from": {"id": 7},
+        "text": "caption",
+        "media": "MessageMediaDocument",
+        "media_info": {"mime": "audio/ogg", "size": 10},
+        "media_kind": "voice",
+    }
+
+
+@pytest.fixture
+def media_queue(tmp_path):
+    conn = store_mod.connect(tmp_path / "archive.db")
+    store_mod.ensure_meta(conn, account_user_id=42, account_alias="main")
+    account_dir = tmp_path / "account"
+    account_dir.mkdir()
+    yield conn, account_dir
+    conn.close()
+
+
+def _queue(conn, *message_ids: int) -> None:
+    for message_id in message_ids:
+        store_mod.upsert_message(conn, 7, _payload(message_id))
+    conn.commit()
+
+
+def _downloader(monkeypatch, behavior):
+    asked: list[int] = []
+
+    async def fake_download(_tg, source, _alias, *, output, parallel):
+        asked.append(source.message_id)
+        outcome = behavior.get(source.message_id, "write")
+        if outcome == "write":
+            target = Path(output)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"voice")
+            return {"path": output}
+        if outcome == "nothing":
+            return {"path": output}
+        raise outcome
+
+    monkeypatch.setattr(sync_mod.media_cmd, "download_media", fake_download)
+    return asked
+
+
+async def _fetch(conn, account_dir, *, limit=10, should_stop=None):
+    return await sync_mod.fetch_media(
+        object(),
+        conn,
+        account_alias="main",
+        account_user_id=42,
+        account_dir=account_dir,
+        limit=limit,
+        should_stop=should_stop,
+    )
+
+
+def _media_row(conn, message_id: int) -> dict:
+    row = store_mod.transcript_row(conn, 7, message_id)
+    assert row is not None
+    return row
+
+
+@pytest.mark.asyncio
+async def test_a_flood_in_a_chunk_still_records_the_rest_of_the_chunk(
+    media_queue, monkeypatch
+):
+    conn, account_dir = media_queue
+    _queue(conn, 1, 2, 3, 4)
+    asked = _downloader(monkeypatch, {3: _flood(17), 2: RuntimeError("gone")})
+    with pytest.raises(RateLimitError) as raised:
+        await _fetch(conn, account_dir)
+    assert raised.value.details == {"retry_after": 17}
+    assert "archive media fetch of 3" in str(raised.value)
+    assert sorted(asked) == [2, 3, 4]
+    assert _media_row(conn, 4)["media_path"] == "media/7/4.ogg"
+    assert _media_row(conn, 2)["media_attempts"] == 1
+    assert _media_row(conn, 3)["media_attempts"] == 0
+
+
+@pytest.mark.asyncio
+async def test_an_aborting_error_beats_a_flood_in_the_same_chunk(
+    media_queue, monkeypatch
+):
+    conn, account_dir = media_queue
+    _queue(conn, 1, 2, 3)
+    _downloader(monkeypatch, {3: _flood(17), 2: ConnectionError("lost")})
+    with pytest.raises(ConnectionError):
+        await _fetch(conn, account_dir)
+    assert _media_row(conn, 1)["media_path"] == "media/7/1.ogg"
+
+
+@pytest.mark.asyncio
+async def test_a_transient_error_ends_the_pass_after_its_chunk(
+    media_queue, monkeypatch, capsys
+):
+    conn, account_dir = media_queue
+    _queue(conn, 1, 2, 3, 4)
+    server = telethon_errors.ServerError(request=None, message="INTERNAL", code=500)
+    asked = _downloader(monkeypatch, {4: server})
+    result = await _fetch(conn, account_dir)
+    assert sorted(asked) == [2, 3, 4]
+    assert result["downloaded"] == 2
+    assert result["skipped"] == 0
+    assert result["failed"] == []
+    assert result["remaining"] is True
+    assert "media pass stopped at 7/4: ServerError" in capsys.readouterr().err
+    assert _media_row(conn, 4)["media_attempts"] == 0
+
+
+@pytest.mark.asyncio
+async def test_busy_and_already_present_media_count_as_skipped(
+    media_queue, monkeypatch
+):
+    conn, account_dir = media_queue
+    _queue(conn, 1, 2)
+    present = account_dir / "media/7/2.ogg"
+    present.parent.mkdir(parents=True)
+    present.write_bytes(b"voice")
+    asked = _downloader(monkeypatch, {1: DownloadBusyError("busy")})
+    result = await _fetch(conn, account_dir)
+    assert asked == [1]
+    assert result["downloaded"] == 0
+    assert result["skipped"] == 2
+    assert result["failed"] == []
+    assert _media_row(conn, 2)["media_path"] == "media/7/2.ogg"
+    assert _media_row(conn, 1)["media_attempts"] == 0
+
+
+@pytest.mark.asyncio
+async def test_unpublished_and_escaping_media_are_failures(media_queue, monkeypatch):
+    conn, account_dir = media_queue
+    _queue(conn, 1, 2)
+    media_mod.set_media_path(conn, 7, 2, path="../escape.ogg", media_kind="voice")
+    conn.commit()
+    asked = _downloader(monkeypatch, {1: "nothing"})
+    result = await _fetch(conn, account_dir)
+    assert asked == [1]
+    assert result["failed"] == [
+        {
+            "peer_id": 7,
+            "message_id": 1,
+            "error": "RuntimeError:media downloader returned without publishing a file",
+        },
+        {
+            "peer_id": 7,
+            "message_id": 2,
+            "error": "PolicyError:archive media path escapes the account store",
+        },
+    ]
+    assert issubclass(PolicyError, Exception)
+
+
+@pytest.mark.asyncio
+async def test_should_stop_before_the_first_chunk_downloads_nothing(
+    media_queue, monkeypatch
+):
+    conn, account_dir = media_queue
+    _queue(conn, 1, 2)
+    asked = _downloader(monkeypatch, {})
+    result = await _fetch(conn, account_dir, should_stop=lambda: True)
+    assert asked == []
+    assert result == {
+        "limit": 10,
+        "queued": 2,
+        "downloaded": 0,
+        "skipped": 0,
+        "failed": [],
+        "remaining": True,
+    }
+
+
+def test_apply_events_counts_unknown_events_but_not_malformed_messages(media_queue):
+    conn, _ = media_queue
+    store_mod.add_scope(
+        conn,
+        peer_id=PEER,
+        kind="channel",
+        title="News",
+        username=None,
+        chat_ref="@news",
+    )
+    applied = sync_mod.apply_events(
+        conn,
+        [
+            {"type": "message_new", "peer": None, "message": {"id": 1}},
+            {"type": "message_new", "peer": 7, "message": "not a dict"},
+            {"type": "message_edit", "peer": 7, "message": {}},
+            {"type": "message_new", "peer": -5, "message": {"id": 1}},
+            {"type": "message_delete", "peer": -5, "ids": [1]},
+            {"type": "message_delete", "peer": 7, "ids": [1, 2]},
+            {"type": "message_delete", "peer": None, "ids": None},
+            {"type": "channel_activity", "peer": PEER},
+            {"type": "channel_activity", "peer": -5},
+            {"type": "channel_activity", "peer": None},
+            {"type": "something_else"},
+            {"no": "type"},
+        ],
+    )
+    assert applied == {
+        "events": 9,
+        "inserted": 0,
+        "updated": 0,
+        "edits": 0,
+        "tombstones": 0,
+        "skipped_out_of_scope": 5,
+        "channel_activity": 1,
+        "activity_peers": [PEER],
+    }
+
+
+def test_apply_events_edit_without_change_still_counts_an_edit(media_queue):
+    conn, _ = media_queue
+    message = {"id": 1, "date": "2026-01-01T00:00:00+00:00", "text": "a"}
+    sync_mod.apply_events(
+        conn, [{"type": "message_new", "peer": 7, "message": message}]
+    )
+    applied = sync_mod.apply_events(
+        conn,
+        [
+            {"type": "message_edit", "peer": 7, "message": message},
+            {"type": "message_new", "peer": 7, "message": message},
+            {"type": "message_new", "peer": 7, "message": {**message, "text": "b"}},
+        ],
+    )
+    assert {k: applied[k] for k in ("events", "inserted", "updated", "edits")} == {
+        "events": 3,
+        "inserted": 0,
+        "updated": 1,
+        "edits": 2,
+    }
