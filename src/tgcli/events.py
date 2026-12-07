@@ -559,12 +559,11 @@ class EventBus:
     ) -> None:
         sub = _Subscriber(filt)
         self._subscribers.add(sub)
-        eof: asyncio.Task[bytes] | None = None
+        eof = asyncio.create_task(reader.read(1))
         try:
             last_sent = since_seq
             if since_seq >= 0:
                 last_sent = await self._replay(writer, filt, since_seq)
-            eof = asyncio.create_task(reader.read(1))
             while (event := await _next_event(sub, eof)) is not None:
                 if sub.dropped:
                     dropped, sub.dropped = sub.dropped, 0
@@ -573,10 +572,8 @@ class EventBus:
                     await _write_ndjson(writer, event)
                     last_sent = int(event["seq"])
         finally:
-            if eof is not None and not eof.done():
-                eof.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await eof
+            eof.cancel()
+            await asyncio.gather(eof, return_exceptions=True)
             self._subscribers.discard(sub)
 
     async def _replay(
