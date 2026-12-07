@@ -144,9 +144,7 @@ async def test_a_catchup_flood_keeps_a_finished_backfill_finished(conn):
             raise telethon_errors.FloodWaitError(request=None, capture=30)
 
     with pytest.raises(RateLimitError):
-        await sync_mod._catch_up_peer(
-            Tg(), conn, peer, account_user_id=42, message_budget=50
-        )
+        await sync_mod._catch_up_peer(Tg(), conn, peer, message_budget=50)
 
     row = store_mod.get_sync_state(conn, peer)
     assert row["newest_id"] == 51
