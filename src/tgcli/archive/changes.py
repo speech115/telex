@@ -11,6 +11,7 @@ the chats that moved through a dialog poll.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -141,12 +142,12 @@ def _map_difference_events(
     skipped: dict,
     private_deletes: bool = False,
 ) -> list[dict]:
-    chats = list(result.chats or ())
+    chats = list(getattr(result, "chats", None) or ())
     events = [
         _message_event("message_new", message, chats=chats)
-        for message in result.new_messages or ()
+        for message in getattr(result, "new_messages", None) or ()
     ]
-    for update in result.other_updates or ():
+    for update in getattr(result, "other_updates", None) or ():
         events.extend(
             _map_update(
                 update,
@@ -170,90 +171,6 @@ def _extract_users(result) -> dict[int, dict[str, Any]]:
     return extracted
 
 
-async def _poll_common(
-    tg, cursor: ChangesCursor, *, skipped: dict, private_deletes: bool = False
-) -> tuple[
-    list[dict],
-    dict[int, dict[str, Any]],
-    ChangesCursor,
-    bool,
-    list,
-    BaseException | None,
-]:
-    """Read the difference slice by slice.
-
-    A flood or a lost connection after the first slice ends the pass with the
-    slices read so far and the cursor at the last of them, so the caller can
-    keep them; one on the first request propagates.
-    """
-    events: list[dict] = []
-    users: dict[int, dict[str, Any]] = {}
-    too_long = False
-    requests: list = []
-    interrupted: BaseException | None = None
-    pts, qts, date, seq = cursor.pts, cursor.qts, cursor.date, cursor.seq
-    while True:
-        request = GetDifferenceRequest(
-            pts=pts,
-            date=datetime.fromtimestamp(date, tz=UTC),
-            qts=qts,
-            pts_total_limit=PTS_TOTAL_LIMIT,
-        )
-        requests.append(request)
-        try:
-            result = await tg(request)
-        except RUN_ABORTING_ERRORS as exc:
-            if len(requests) == 1:
-                raise
-            interrupted = exc
-            break
-        if isinstance(result, DifferenceEmpty):
-            date = _unix(result.date)
-            seq = int(result.seq)
-            break
-        if isinstance(result, DifferenceTooLong):
-            too_long = True
-            state_req = GetStateRequest()
-            requests.append(state_req)
-            state = await tg(state_req)
-            pts, qts, date, seq = (
-                int(state.pts),
-                int(state.qts),
-                _unix(state.date),
-                int(state.seq),
-            )
-            break
-        if isinstance(result, (Difference, DifferenceSlice)):
-            users.update(_extract_users(result))
-            events.extend(
-                _map_difference_events(
-                    result,
-                    skipped=skipped,
-                    private_deletes=private_deletes,
-                )
-            )
-            common_state = (
-                result.state
-                if isinstance(result, Difference)
-                else result.intermediate_state
-            )
-            updated = _from_state(common_state)
-            pts, qts, date, seq = updated.pts, updated.qts, updated.date, updated.seq
-            if isinstance(result, Difference):
-                break
-            continue
-        _bump_skipped(skipped, type(result).__name__)
-        break
-    return (
-        events,
-        users,
-        ChangesCursor(pts=pts, qts=qts, date=date, seq=seq),
-        too_long,
-        requests,
-        interrupted,
-    )
-
-
 CHANNEL_LOST_ERRORS = (
     telethon_errors.ChannelPrivateError,
     telethon_errors.ChannelInvalidError,
@@ -273,9 +190,48 @@ async def once(
     slice; the events and cursor then cover the slices read before it.
     """
     skipped: dict[str, int] = {}
-    events, users, cursor, too_long, requests, interrupted = await _poll_common(
-        tg, cursor, skipped=skipped, private_deletes=private_deletes
-    )
+    events: list[dict] = []
+    users: dict[int, dict[str, Any]] = {}
+    too_long = False
+    requests: list = []
+    interrupted: BaseException | None = None
+    while True:
+        request = GetDifferenceRequest(
+            pts=cursor.pts,
+            date=datetime.fromtimestamp(cursor.date, tz=UTC),
+            qts=cursor.qts,
+            pts_total_limit=PTS_TOTAL_LIMIT,
+        )
+        requests.append(request)
+        try:
+            result = await tg(request)
+        except RUN_ABORTING_ERRORS as exc:
+            if len(requests) == 1:
+                raise
+            interrupted = exc
+            break
+        if isinstance(result, DifferenceEmpty):
+            cursor = replace(cursor, date=_unix(result.date), seq=int(result.seq))
+            break
+        if isinstance(result, DifferenceTooLong):
+            too_long = True
+            state_req = GetStateRequest()
+            requests.append(state_req)
+            cursor = _from_state(await tg(state_req))
+            break
+        if not isinstance(result, (Difference, DifferenceSlice)):
+            _bump_skipped(skipped, type(result).__name__)
+            break
+        users.update(_extract_users(result))
+        events.extend(
+            _map_difference_events(
+                result, skipped=skipped, private_deletes=private_deletes
+            )
+        )
+        if isinstance(result, Difference):
+            cursor = _from_state(result.state)
+            break
+        cursor = _from_state(result.intermediate_state)
     return (
         {
             "events": events,
@@ -287,6 +243,12 @@ async def once(
         cursor,
         requests,
     )
+
+
+def _channel_page(
+    events: list[dict[str, Any]], pts: int | None, *, final: bool, too_long: bool
+) -> dict[str, Any]:
+    return {"events": events, "pts": pts, "final": final, "too_long": too_long}
 
 
 async def poll_channel(
@@ -312,44 +274,20 @@ async def poll_channel(
     )
     result = await tg(request)
     if isinstance(result, ChannelDifferenceEmpty):
-        return {
-            "events": [],
-            "pts": int(result.pts),
-            "final": True,
-            "too_long": False,
-        }
+        return _channel_page([], int(result.pts), final=True, too_long=False)
     if isinstance(result, ChannelDifference):
-        skipped: dict[str, int] = {}
-        chats = getattr(result, "chats", None) or ()
-        events: list[dict[str, Any]] = [
-            _message_event("message_new", message, chats=chats)
-            for message in getattr(result, "new_messages", None) or ()
-        ]
-        for update in getattr(result, "other_updates", None) or ():
-            events.extend(
-                _map_update(update, chats=chats, skipped=skipped, private_deletes=False)
-            )
-        return {
-            "events": events,
-            "pts": int(result.pts),
-            "final": bool(getattr(result, "final", True)),
-            "too_long": False,
-        }
+        return _channel_page(
+            _map_difference_events(result, skipped={}),
+            int(result.pts),
+            final=bool(getattr(result, "final", True)),
+            too_long=False,
+        )
     if isinstance(result, ChannelDifferenceTooLong):
-        dialog = getattr(result, "dialog", None)
-        pts = getattr(dialog, "pts", None)
-        return {
-            "events": [],
-            "pts": int(pts) if isinstance(pts, int) else None,
-            "final": False,
-            "too_long": True,
-        }
-    return {
-        "events": [],
-        "pts": channel_pts,
-        "final": True,
-        "too_long": False,
-    }
+        pts = getattr(getattr(result, "dialog", None), "pts", None)
+        return _channel_page(
+            [], int(pts) if isinstance(pts, int) else None, final=False, too_long=True
+        )
+    return _channel_page([], channel_pts, final=True, too_long=False)
 
 
 async def init_changes(tg) -> ChangesCursor:
