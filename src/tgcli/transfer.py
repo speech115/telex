@@ -98,8 +98,8 @@ def _photo_with_largest_size_last(media):
     if photo is media:
         return new_photo
     return types.MessageMediaPhoto(
-        spoiler=media.spoiler or None,
-        live_photo=getattr(media, "live_photo", None) or None,
+        spoiler=media.spoiler,
+        live_photo=getattr(media, "live_photo", None),
         photo=new_photo,
         ttl_seconds=media.ttl_seconds,
         video=getattr(media, "video", None),

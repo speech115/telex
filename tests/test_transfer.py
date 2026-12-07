@@ -831,3 +831,89 @@ async def test_pooled_senders_stay_open_after_a_premium_flood(tmp_path, monkeypa
     assert sleeps == [1]
     assert part.read_bytes() == b"N" * total
     assert all(s.disconnected for s in opened)
+
+
+def test_best_photo_size_ignores_inline_previews():
+    photo = types.Photo(
+        id=1,
+        access_hash=2,
+        file_reference=b"ref",
+        date=None,
+        sizes=[types.PhotoStrippedSize(type="i", bytes=b"\x01\x02")],
+        dc_id=2,
+    )
+    assert transfer.best_photo_size(photo) is None
+    assert transfer.photo_best_byte_size(photo) is None
+
+
+def test_largest_size_moves_last_and_keeps_every_other_size():
+    small = types.PhotoSize(type="x", w=10, h=10, size=500)
+    large = types.PhotoSize(type="y", w=100, h=100, size=400)
+    medium = types.PhotoSize(type="m", w=50, h=50, size=300)
+    media_obj = types.MessageMediaPhoto(
+        photo=types.Photo(
+            id=1,
+            access_hash=2,
+            file_reference=b"ref",
+            date=None,
+            sizes=[small, large, medium],
+            dc_id=2,
+        )
+    )
+    reordered = transfer._photo_with_largest_size_last(media_obj)
+    assert reordered.photo.sizes == [small, medium, large]
+
+
+@pytest.mark.asyncio
+async def test_premium_flood_longer_than_the_runtime_budget_is_raised(
+    tmp_path, monkeypatch
+):
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(transfer.asyncio, "sleep", fake_sleep)
+    path = tmp_path / "medium.bin"
+    path.write_bytes(b"z" * (2 * 1024 * 1024))
+
+    class FloodingUpload:
+        async def __call__(self, request):
+            raise telethon_errors.FloodPremiumWaitError(request=None, capture=20)
+
+    transfer.pace.reset(5)
+    try:
+        with pytest.raises(telethon_errors.FloodPremiumWaitError):
+            await transfer.upload_parts(FloodingUpload(), path, parallel=4)
+    finally:
+        transfer.pace.reset(None)
+    assert sleeps == []
+
+
+@pytest.mark.asyncio
+async def test_file_reference_refreshes_stop_after_the_limit(tmp_path):
+    refreshes = 0
+
+    class AlwaysExpired:
+        async def iter_download(self, media, **kwargs):
+            raise telethon_errors.FileReferenceExpiredError(request=None)
+            yield b""
+
+    async def refresh():
+        nonlocal refreshes
+        refreshes += 1
+        if refreshes > transfer.MAX_FILE_REF_REFRESHES:
+            raise AssertionError("refreshed past the limit")
+        return object()
+
+    with pytest.raises(telethon_errors.FileReferenceExpiredError):
+        await transfer.download_resumable(
+            AlwaysExpired(),
+            object(),
+            tmp_path / "expired.part",
+            offset=0,
+            size=None,
+            checkpoint=lambda _: None,
+            refresh_media=refresh,
+        )
+    assert refreshes == transfer.MAX_FILE_REF_REFRESHES

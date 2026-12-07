@@ -361,7 +361,7 @@ async def _candidates(
         if preloaded_messages is not None
         else await tg.get_messages(entity, ids=list(message_ids))
     )
-    by_id = {m.id: m for m in fetched or () if m is not None and hasattr(m, "id")}
+    by_id = {m.id: m for m in fetched or () if m is not None}
     missing = (
         "message" if kind is not None or since is not None else "downloadable media"
     )
