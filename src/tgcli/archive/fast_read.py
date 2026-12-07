@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -45,6 +47,23 @@ def _archive_db(alias: str, config: Config | None = None) -> Path:
     return root / alias / "archive.db"
 
 
+def _parse_iso(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
+
+
+def _fresh(stamp: str | None, max_age: int) -> bool:
+    stamped = _parse_iso(stamp)
+    if stamped is None:
+        return False
+    return 0 <= (datetime.now(UTC) - stamped).total_seconds() <= max_age
+
+
 def _open_fresh(
     alias: str, config: Config | None = None, *, listener_live: bool = False
 ) -> sqlite3.Connection | None:
@@ -62,28 +81,34 @@ def _open_fresh(
             "FROM account_sync WHERE id = 1"
         ).fetchone()
     except sqlite3.Error:
-        conn.close()
-        return None
-    if row is None or not row["last_sync_at"] or row["gap_json"]:
-        conn.close()
-        return None
-    pending_raw = row["pending_catchups_json"]
-    if pending_raw and pending_raw not in ("[]", "null"):
-        conn.close()
-        return None
-    try:
-        synced = datetime.fromisoformat(row["last_sync_at"])
-    except ValueError:
-        conn.close()
-        return None
-    if synced.tzinfo is None:
-        synced = synced.replace(tzinfo=UTC)
-    age = (datetime.now(UTC) - synced).total_seconds()
+        row = None
     max_age = LISTENER_FRESH_SECONDS if listener_live else ARCHIVE_FRESH_SECONDS
-    if age < 0 or age > max_age:
+    if (
+        row is None
+        or row["gap_json"]
+        or (row["pending_catchups_json"] or "[]") not in ("[]", "null")
+        or not _fresh(row["last_sync_at"], max_age)
+    ):
         conn.close()
         return None
     return conn
+
+
+def _from_archive(
+    alias: str,
+    config: Config | None,
+    listener_live: bool,
+    answer: Callable[[sqlite3.Connection], dict[str, Any] | None],
+) -> dict[str, Any] | None:
+    conn = _open_fresh(alias, config, listener_live=listener_live)
+    if conn is None:
+        return None
+    try:
+        return answer(conn)
+    except (sqlite3.Error, ValueError, KeyError):
+        return None
+    finally:
+        conn.close()
 
 
 def _resolve_peer(conn: sqlite3.Connection, chat: str) -> sqlite3.Row | None:
@@ -99,30 +124,27 @@ def _resolve_peer(conn: sqlite3.Connection, chat: str) -> sqlite3.Row | None:
             (int(meta["account_user_id"]),),
         ).fetchone()
     if ref.lstrip("-").isdigit():
-        try:
-            peer_id = int(ref)
-        except ValueError:
-            peer_id = None
-        if peer_id is not None:
+        with contextlib.suppress(ValueError):
             row = conn.execute(
-                "SELECT * FROM sync_state WHERE peer_id = ?", (peer_id,)
+                "SELECT * FROM sync_state WHERE peer_id = ?", (int(ref),)
             ).fetchone()
             if row is not None:
                 return row
     bare = ref.lstrip("@").casefold()
-    rows = conn.execute("SELECT * FROM sync_state").fetchall()
-    exact: list[sqlite3.Row] = []
-    for row in rows:
-        username = (row["username"] or "").lstrip("@").casefold()
-        chat_ref = (row["chat_ref"] or "").strip().casefold()
-        title = (row["title"] or "").strip().casefold()
-        if (
-            (username and username == bare)
-            or (chat_ref and chat_ref == ref.casefold())
-            or (title and title == ref.casefold())
-        ):
-            exact.append(row)
+    folded = ref.casefold()
+    exact = [
+        row
+        for row in conn.execute("SELECT * FROM sync_state").fetchall()
+        if _names_match(row, bare, folded)
+    ]
     return exact[0] if len(exact) == 1 else None
+
+
+def _names_match(row: sqlite3.Row, bare: str, folded: str) -> bool:
+    username = (row["username"] or "").lstrip("@").casefold()
+    chat_ref = (row["chat_ref"] or "").strip().casefold()
+    title = (row["title"] or "").strip().casefold()
+    return (username != "" and username == bare) or folded in (chat_ref, title)
 
 
 def _entity_id(peer_id: int, kind: str | None) -> int:
@@ -136,14 +158,69 @@ def _entity_id(peer_id: int, kind: str | None) -> int:
     return peer_id
 
 
-def _parse_iso(raw: str | None) -> datetime | None:
-    if not raw:
+def _dialog(peer: sqlite3.Row, chat: str) -> dict[str, Any]:
+    return {
+        "id": _entity_id(int(peer["peer_id"]), peer["kind"]),
+        "name": peer["title"] or peer["chat_ref"] or chat,
+    }
+
+
+def _read_page(
+    conn: sqlite3.Connection,
+    chat: str,
+    *,
+    limit: int,
+    before_id: int | None,
+    after_id: int | None,
+    since: datetime | None,
+    until: datetime | None,
+) -> dict[str, Any] | None:
+    peer = _resolve_peer(conn, chat)
+    if peer is None:
         return None
-    try:
-        parsed = datetime.fromisoformat(raw)
-    except ValueError:
+    peer_id = int(peer["peer_id"])
+    safety.enforce_peer_allowed(peer_id)
+    clauses = ["peer_id = ?"]
+    params: list[Any] = [peer_id]
+    if before_id is not None:
+        clauses.append("message_id < ?")
+        params.append(before_id)
+    if after_id is not None:
+        clauses.append("message_id > ?")
+        params.append(after_id)
+    rows = conn.execute(
+        f"SELECT message_id, date, payload FROM messages "
+        f"WHERE {' AND '.join(clauses)} ORDER BY message_id DESC",
+        params,
+    )
+    messages: list[dict[str, Any]] = []
+    hit_since = False
+    for row in rows:
+        msg_dt = _parse_iso(row["date"])
+        if until is not None and msg_dt is not None and msg_dt >= until:
+            continue
+        if since is not None and msg_dt is not None and msg_dt < since:
+            hit_since = True
+            break
+        messages.append(json.loads(row["payload"]))
+        if len(messages) >= limit:
+            break
+    if after_id is not None:
+        covered = peer["oldest_id"] is not None and after_id >= int(peer["oldest_id"])
+    else:
+        covered = hit_since or len(messages) >= limit
+    if peer["more"] and not covered:
         return None
-    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed
+    ids = [int(item["id"]) for item in messages]
+    return {
+        "dialog": _dialog(peer, chat),
+        "messages": messages,
+        "page": {
+            "oldest_id": min(ids) if ids else None,
+            "newest_id": max(ids) if ids else None,
+        },
+        "source": "archive",
+    }
 
 
 def try_read(
@@ -162,61 +239,61 @@ def try_read(
     """Serve `tg read` from a fresh local archive.db when coverage is complete."""
     if topic is not None:
         return None
-    conn = _open_fresh(alias, config, listener_live=listener_live)
-    if conn is None:
+    return _from_archive(
+        alias,
+        config,
+        listener_live,
+        lambda conn: _read_page(
+            conn,
+            chat,
+            limit=limit,
+            before_id=before_id,
+            after_id=after_id,
+            since=since,
+            until=until,
+        ),
+    )
+
+
+def _search_chat(
+    conn: sqlite3.Connection,
+    chat: str,
+    query: str,
+    *,
+    limit: int,
+    since: datetime | None,
+) -> dict[str, Any] | None:
+    peer = _resolve_peer(conn, chat)
+    if peer is None or bool(peer["more"]):
         return None
-    try:
-        peer = _resolve_peer(conn, chat)
-        if peer is None:
-            return None
-        peer_id = int(peer["peer_id"])
-        safety.enforce_peer_allowed(peer_id)
-        more = bool(peer["more"])
-        clauses = ["peer_id = ?"]
-        params: list[Any] = [peer_id]
-        if before_id is not None:
-            clauses.append("message_id < ?")
-            params.append(before_id)
-        if after_id is not None:
-            clauses.append("message_id > ?")
-            params.append(after_id)
-        sql = (
-            f"SELECT message_id, date, payload FROM messages "
-            f"WHERE {' AND '.join(clauses)} ORDER BY message_id DESC"
-        )
-        messages: list[dict[str, Any]] = []
-        hit_since = False
-        for row in conn.execute(sql, params):
-            msg_dt = _parse_iso(row["date"])
-            if until is not None and msg_dt is not None and msg_dt >= until:
-                continue
-            if since is not None and msg_dt is not None and msg_dt < since:
-                hit_since = True
-                break
-            messages.append(json.loads(row["payload"]))
-            if len(messages) >= limit:
-                break
-        if more and after_id is not None:
-            oldest = peer["oldest_id"]
-            if oldest is None or after_id < int(oldest):
-                return None
-        if more and len(messages) < limit and not hit_since and after_id is None:
-            return None
-        ids = [int(item["id"]) for item in messages]
-        name = peer["title"] or peer["chat_ref"] or chat
-        return {
-            "dialog": {"id": _entity_id(peer_id, peer["kind"]), "name": name},
-            "messages": messages,
-            "page": {
-                "oldest_id": min(ids) if ids else None,
-                "newest_id": max(ids) if ids else None,
-            },
-            "source": "archive",
-        }
-    except (sqlite3.Error, ValueError, KeyError):
-        return None
-    finally:
-        conn.close()
+    peer_id = int(peer["peer_id"])
+    safety.enforce_peer_allowed(peer_id)
+    cleaned = archive_search_mod.validate_query(query)
+    fts_query, _ = archive_search_mod.build_match(cleaned)
+    rows = conn.execute(
+        "SELECT m.date, m.payload "
+        "FROM messages_fts f "
+        "JOIN messages m "
+        "  ON m.peer_id = f.peer_id AND m.message_id = f.message_id "
+        "WHERE f.peer_id = ? AND messages_fts MATCH ? "
+        "ORDER BY m.message_id DESC",
+        (peer_id, fts_query),
+    ).fetchall()
+    found: list[dict[str, Any]] = []
+    for row in rows:
+        msg_dt = _parse_iso(row["date"])
+        if since is not None and msg_dt is not None and msg_dt < since:
+            continue
+        found.append(json.loads(row["payload"]))
+        if len(found) > limit:
+            break
+    return {
+        "dialog": _dialog(peer, chat),
+        "query": query,
+        "messages": found[:limit],
+        "more": len(found) > limit,
+        "source": "archive",
+    }
 
 
 def try_search(
@@ -233,46 +310,59 @@ def try_search(
     """Serve single-chat `tg search` from a fresh, complete local archive.db."""
     if chat is None or from_user is not None:
         return None
-    conn = _open_fresh(alias, config, listener_live=listener_live)
-    if conn is None:
+    return _from_archive(
+        alias,
+        config,
+        listener_live,
+        lambda conn: _search_chat(conn, chat, query, limit=limit, since=since),
+    )
+
+
+def _cached_dialogs(
+    conn: sqlite3.Connection,
+    *,
+    limit: int,
+    kind: str | None,
+    config: Config | None,
+    listener_live: bool,
+) -> dict[str, Any] | None:
+    meta = conn.execute(
+        "SELECT updated_at, fetched_limit, has_more "
+        "FROM dialogs_cache_meta WHERE id = 1"
+    ).fetchone()
+    max_age = (
+        LISTENER_FRESH_SECONDS
+        if listener_live
+        else dialogs_cache_mod.DIALOGS_CACHE_FRESH_SECONDS
+    )
+    if meta is None or not _fresh(meta["updated_at"], max_age):
         return None
-    try:
-        peer = _resolve_peer(conn, chat)
-        if peer is None or bool(peer["more"]):
-            return None
-        peer_id = int(peer["peer_id"])
-        safety.enforce_peer_allowed(peer_id)
-        cleaned = archive_search_mod.validate_query(query)
-        fts_query, _ = archive_search_mod.build_match(cleaned)
-        rows = conn.execute(
-            "SELECT m.date, m.payload "
-            "FROM messages_fts f "
-            "JOIN messages m "
-            "  ON m.peer_id = f.peer_id AND m.message_id = f.message_id "
-            "WHERE f.peer_id = ? AND messages_fts MATCH ? "
-            "ORDER BY m.message_id DESC",
-            (peer_id, fts_query),
-        ).fetchall()
-        found: list[dict[str, Any]] = []
-        for row in rows:
-            msg_dt = _parse_iso(row["date"])
-            if since is not None and msg_dt is not None and msg_dt < since:
-                continue
-            found.append(json.loads(row["payload"]))
-            if len(found) > limit:
-                break
-        name = peer["title"] or peer["chat_ref"] or chat
-        return {
-            "dialog": {"id": _entity_id(peer_id, peer["kind"]), "name": name},
-            "query": query,
-            "messages": found[:limit],
-            "more": len(found) > limit,
-            "source": "archive",
+    has_more = bool(meta["has_more"])
+    fetched_limit = int(meta["fetched_limit"])
+    if has_more and (kind is not None or limit > fetched_limit):
+        return None
+    denied = safety.denied_peers(config.deny_chats if config else None)
+    rows = conn.execute(
+        "SELECT peer_id, name, kind, username, unread, mentions, "
+        "last_message_at FROM dialogs_cache WHERE (? IS NULL OR kind = ?) "
+        "ORDER BY COALESCE(last_message_at, '') DESC, rank ASC LIMIT ?",
+        (kind, kind, limit + 1 + len(denied)),
+    ).fetchall()
+    dialogs = [
+        {
+            "id": int(row["peer_id"]),
+            "name": str(row["name"]),
+            "kind": str(row["kind"]),
+            "username": row["username"],
+            "unread": int(row["unread"]),
+            "mentions": int(row["mentions"]),
+            "last_message_at": row["last_message_at"],
         }
-    except (sqlite3.Error, ValueError, KeyError):
-        return None
-    finally:
-        conn.close()
+        for row in rows
+        if int(row["peer_id"]) not in denied
+    ]
+    more = len(dialogs) > limit or (has_more and limit >= fetched_limit)
+    return {"dialogs": dialogs[:limit], "more": more, "source": "archive"}
 
 
 def try_dialogs(
@@ -287,70 +377,14 @@ def try_dialogs(
     """Serve `tg dialogs` from a fresh local dialogs_cache in archive.db."""
     if unread_only:
         return None
-    conn = _open_fresh(alias, config, listener_live=listener_live)
-    if conn is None:
-        return None
-    try:
-        meta = conn.execute(
-            "SELECT updated_at, fetched_limit, has_more "
-            "FROM dialogs_cache_meta WHERE id = 1"
-        ).fetchone()
-        if meta is None or not meta["updated_at"]:
-            return None
-        updated = _parse_iso(meta["updated_at"])
-        if updated is None:
-            return None
-        age = (datetime.now(UTC) - updated).total_seconds()
-        max_age = (
-            LISTENER_FRESH_SECONDS
-            if listener_live
-            else dialogs_cache_mod.DIALOGS_CACHE_FRESH_SECONDS
-        )
-        if age < 0 or age > max_age:
-            return None
-        has_more = bool(meta["has_more"])
-        fetched_limit = int(meta["fetched_limit"])
-        if kind is not None and has_more:
-            return None
-        if kind is None and has_more and limit > fetched_limit:
-            return None
-        denied = safety.denied_peers(config.deny_chats if config else None)
-        fetch_n = limit + 1 + len(denied)
-        if kind is not None:
-            rows = conn.execute(
-                "SELECT peer_id, name, kind, username, unread, mentions, "
-                "last_message_at FROM dialogs_cache WHERE kind = ? "
-                "ORDER BY COALESCE(last_message_at, '') DESC, rank ASC LIMIT ?",
-                (kind, fetch_n),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT peer_id, name, kind, username, unread, mentions, "
-                "last_message_at FROM dialogs_cache "
-                "ORDER BY COALESCE(last_message_at, '') DESC, rank ASC LIMIT ?",
-                (fetch_n,),
-            ).fetchall()
-        dialogs = [
-            {
-                "id": int(row["peer_id"]),
-                "name": str(row["name"]),
-                "kind": str(row["kind"]),
-                "username": row["username"],
-                "unread": int(row["unread"]),
-                "mentions": int(row["mentions"]),
-                "last_message_at": row["last_message_at"],
-            }
-            for row in rows
-            if int(row["peer_id"]) not in denied
-        ]
-        more = len(dialogs) > limit or (
-            kind is None and has_more and limit >= fetched_limit
-        )
-        return {"dialogs": dialogs[:limit], "more": more, "source": "archive"}
-    except (sqlite3.Error, ValueError, KeyError):
-        return None
-    finally:
-        conn.close()
+    return _from_archive(
+        alias,
+        config,
+        listener_live,
+        lambda conn: _cached_dialogs(
+            conn, limit=limit, kind=kind, config=config, listener_live=listener_live
+        ),
+    )
 
 
 def try_command(
