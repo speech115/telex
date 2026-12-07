@@ -176,3 +176,44 @@ def test_a_step_cancelled_before_it_starts_never_runs(shared):
             with pytest.raises(KeyboardInterrupt):
                 loop.run(body())
     assert ran == []
+
+
+async def _slow_with_cleanup(started: threading.Event, cleaned: list[str]):
+    try:
+        started.set()
+        await asyncio.sleep(30)
+    finally:
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        cleaned.append("done")
+
+
+def test_a_token_cancel_lets_the_tasks_finally_finish_its_awaits(shared):
+    started = threading.Event()
+    cleaned: list[str] = []
+    with loop.cancellable() as token:
+        threading.Timer(0.0, lambda: started.wait(5) and token.cancel()).start()
+        with pytest.raises(KeyboardInterrupt):
+            loop.run(_slow_with_cleanup(started, cleaned))
+    assert cleaned == ["done"]
+
+
+def test_a_caller_interrupt_lets_the_tasks_finally_finish_its_awaits(
+    shared, monkeypatch
+):
+    started = threading.Event()
+    cleaned: list[str] = []
+    original = concurrent.futures.Future
+    interrupts = [KeyboardInterrupt()]
+
+    class Interrupting(original):
+        def result(self, timeout=None):
+            if interrupts:
+                started.wait(5)
+                raise interrupts.pop()
+            return super().result(timeout)
+
+    monkeypatch.setattr(concurrent.futures, "Future", Interrupting)
+    with pytest.raises(KeyboardInterrupt):
+        loop.run(_slow_with_cleanup(started, cleaned))
+    assert cleaned == ["done"]
