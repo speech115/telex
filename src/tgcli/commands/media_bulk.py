@@ -3,7 +3,9 @@
 import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
+from typing import assert_never
 
 from telethon import errors as telethon_errors
 
@@ -18,11 +20,14 @@ from tgcli.errors import (
 )
 from tgcli.messages import dialog_name, media_kind
 from tgcli.tg_errors import FLOOD_ERRORS
+from tgcli.transfer import Progress
 
 BULK_DOWNLOAD_CAP = 100
 BULK_MEDIA_CONCURRENCY = 3
 ALBUM_NEIGHBOR_WINDOW = 10
 EXISTING_OUTPUT = "output path already exists: "
+
+type Row = dict[str, object]
 
 
 def parse_message_ids(raw: str) -> list[int]:
@@ -47,19 +52,19 @@ def parse_message_ids(raw: str) -> list[int]:
 
 @dataclass(frozen=True)
 class _Downloaded:
-    row: dict
+    row: Row
 
 
 @dataclass(frozen=True)
 class _Skipped:
-    row: dict
+    row: Row
 
 
 @dataclass(frozen=True)
 class _Failed:
     """A failed row; ``cause`` set when the failure must stop the batch."""
 
-    row: dict
+    row: Row
     cause: BaseException | None
 
 
@@ -75,9 +80,9 @@ class _Job:
 
 @dataclass
 class _Batch:
-    items: list[dict] = field(default_factory=list)
-    failed: list[dict] = field(default_factory=list)
-    skipped: list[dict] = field(default_factory=list)
+    items: list[Row] = field(default_factory=list)
+    failed: list[Row] = field(default_factory=list)
+    skipped: list[Row] = field(default_factory=list)
     hard_error: BaseException | None = None
 
     def add(self, outcome: _Outcome) -> None:
@@ -88,11 +93,18 @@ class _Batch:
                 self.skipped.append(row)
             case _Failed(row=row, cause=cause):
                 self.failed.append(row)
-                self.hard_error = self.hard_error or cause
+                if self.hard_error is None:
+                    self.hard_error = cause
+            case _:
+                assert_never(outcome)
 
 
 async def _download_one(
-    tg, job: _Job, account_alias: str, progress, between_files: pace.Pace
+    tg,
+    job: _Job,
+    account_alias: str,
+    progress: Progress | None,
+    between_files: pace.Pace,
 ) -> _Outcome:
     await between_files.wait()
     message_id = job.source.message_id
@@ -144,10 +156,10 @@ async def download_media_bulk(
     *,
     message_ids: list[int] | None = None,
     kind: str | None = None,
-    since=None,
+    since: datetime | None = None,
     limit: int | None = None,
     output: str | None = None,
-    progress=None,
+    progress: Progress | None = None,
     resolved_entity=None,
     preloaded_messages: list | None = None,
     private_channel_id: int | None = None,
@@ -249,7 +261,7 @@ async def download_media_album(
     account_alias: str,
     *,
     output: str | None = None,
-    progress=None,
+    progress: Progress | None = None,
 ) -> dict:
     """Download every media message belonging to ``source``'s Telegram album."""
     if source.message_id is None:
@@ -315,7 +327,7 @@ def _target(message) -> media._DownloadTarget:
     )
 
 
-def _before(message, since) -> bool:
+def _before(message, since: datetime | None) -> bool:
     return since is not None and message.date is not None and message.date < since
 
 
@@ -325,7 +337,7 @@ async def _candidates(
     *,
     message_ids: list[int] | None,
     kind: str | None,
-    since,
+    since: datetime | None,
     preloaded_messages: list | None,
 ) -> AsyncIterator[tuple[int, media._DownloadTarget | NotFoundError]]:
     """Yield ``(message_id, target)``, or a NotFoundError for a missing id.
@@ -375,7 +387,7 @@ async def manifest(
     source: str,
     *,
     kind: str | None = None,
-    since=None,
+    since: datetime | None = None,
     limit: int = 100,
 ) -> dict:
     try:

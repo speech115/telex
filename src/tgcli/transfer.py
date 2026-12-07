@@ -475,8 +475,6 @@ class _Window:
         self.checkpoint(self.prefix)
 
     async def lane(self, chunks: AsyncIterator[Any], at: int, stride: int) -> None:
-        if at >= self.size:
-            return
         async for chunk in chunks:
             data = bytes(chunk)
             if not data:
@@ -678,13 +676,14 @@ async def upload_parts(
 
     workers = min(parallel, part_count)
     dc_id = getattr(getattr(tg, "session", None), "dc_id", None)
-    pooled = (
-        isinstance(dc_id, int)
+    pool_dc = (
+        dc_id
+        if isinstance(dc_id, int)
         and _supports_multi_conn(tg)
         and file_size >= MULTI_CONN_THRESHOLD
         and workers > 1
+        else None
     )
-    pool_dc = dc_id if pooled and isinstance(dc_id, int) else None
     async with transfer_pool(tg) as pool:
         senders = await pool.acquire(pool_dc, min(workers, MULTI_CONN_MAX_SENDERS))
         lanes = [sender.send for sender in senders] or [tg] * workers
