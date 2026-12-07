@@ -400,7 +400,7 @@ def _media_candidates(
     return pending
 
 
-async def fetch_media(
+async def fetch_media(  # noqa: C901
     tg,
     conn: sqlite3.Connection,
     *,

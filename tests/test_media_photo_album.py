@@ -217,3 +217,41 @@ def test_checkpoint_lock_verifies_inode_after_flock(tmp_path, monkeypatch):
             with checkpoint_lock(state_path, "src:1"):
                 pass
         assert os.stat(lock_path).st_ino > 0
+
+
+async def test_private_channel_album_downloads_by_channel_id_not_chat(
+    tmp_path, monkeypatch
+):
+    from tgcli.commands import media as media_cmd, media_bulk
+
+    msgs = [
+        _progressive_photo_message(7, grouped_id=5),
+        _progressive_photo_message(8, grouped_id=5),
+    ]
+    client = FakeClient(messages=msgs)
+    channel = ns(id=1234567890, title="Private")
+    sources: list[media_cmd.MediaSource] = []
+
+    async def resolve_private(tg, channel_id, alias):
+        assert channel_id == 1234567890
+        return channel
+
+    async def fake_download(tg, source, alias, *, output, progress, target):
+        sources.append(source)
+        return {"path": output, "bytes": 1, "resumed": False}
+
+    monkeypatch.setattr(media_cmd, "_resolve_private_entity", resolve_private)
+    monkeypatch.setattr(media_cmd, "download_media", fake_download)
+
+    data = await media_bulk.download_media_album(
+        client,
+        media_cmd.MediaSource(chat=None, message_id=7, private_channel_id=1234567890),
+        "main",
+        output=str(tmp_path),
+    )
+
+    assert data["count"] == 2
+    assert [(s.chat, s.message_id, s.private_channel_id) for s in sources] == [
+        (None, 7, 1234567890),
+        (None, 8, 1234567890),
+    ]
