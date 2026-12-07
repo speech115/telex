@@ -6,7 +6,14 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from telethon.tl.types import Message, PeerChannel, UpdateDeleteMessages
+from telethon.tl.types import (
+    Channel,
+    ChatPhotoEmpty,
+    Message,
+    PeerChannel,
+    UpdateDeleteChannelMessages,
+    UpdateDeleteMessages,
+)
 from telethon.tl.types.updates import (
     ChannelDifference,
     ChannelDifferenceEmpty,
@@ -37,6 +44,17 @@ def test_archive_read_rejects_bad_centers(tmp_path, chat, kw, message):
         assert str(raised.value) == message
     finally:
         conn.close()
+
+
+CHANNEL = Channel(
+    id=1234,
+    title="News",
+    photo=ChatPhotoEmpty(),
+    date=datetime(2026, 1, 1, tzinfo=UTC),
+    access_hash=99,
+    megagroup=False,
+    username="news",
+)
 
 
 class Answer:
@@ -83,14 +101,20 @@ async def test_poll_channel_shapes_each_answer():
         ChannelDifference(
             pts=44,
             new_messages=[_message(11)],
-            other_updates=[UpdateDeleteMessages(messages=[3], pts=1, pts_count=1)],
-            chats=[],
+            other_updates=[
+                UpdateDeleteMessages(messages=[3], pts=1, pts_count=1),
+                UpdateDeleteChannelMessages(
+                    channel_id=1234, messages=[4], pts=44, pts_count=1
+                ),
+            ],
+            chats=[CHANNEL],
             users=[],
             final=False,
         )
     )
     assert page["pts"] == 44
     assert page["final"] is False
-    assert [(e["type"], e["message"]["id"]) for e in page["events"]] == [
-        ("message_new", 11)
-    ]
+    new, deleted = page["events"]
+    assert (new["type"], new["message"]["id"]) == ("message_new", 11)
+    assert new["message"]["permalink"] == "https://t.me/news/11"
+    assert deleted == {"type": "message_delete", "peer": -1000000001234, "ids": [4]}
