@@ -470,3 +470,34 @@ def test_clone_sync_with_comments_reads_nothing_once_the_cap_is_spent(
     assert data["stop_reason"] == "wall_clock_cap"
     assert data["sync"]["copied"] == 0
     assert client.iter_messages_calls == []
+
+
+def test_clone_sync_saves_the_posts_cursor_every_fifty_skips(
+    config_env, monkeypatch, capsys
+):
+    """A long run of source service messages saves the posts cursor every
+    fifty skips, so a flood while reading keeps that progress on disk."""
+    clone_state = seed_clone()
+
+    class FloodAfterSkips(CloneSyncClient):
+        async def iter_messages(
+            self, entity, *, min_id=0, reverse=False, wait_time=None
+        ):
+            async for item in super().iter_messages(
+                entity, min_id=min_id, reverse=reverse, wait_time=wait_time
+            ):
+                yield item
+            raise telethon_errors.FloodWaitError(request=None, capture=61)
+
+    client = FloodAfterSkips(
+        [
+            message(item, action=types.MessageActionChatEditTitle(title="t"))
+            for item in range(2, 53)
+        ]
+    )
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "sync", "@source", "--json"]) != 0
+
+    capsys.readouterr()
+    assert state.load(clone_state.clone_id).cursor == 51

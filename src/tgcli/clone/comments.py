@@ -6,7 +6,9 @@ as the source-anchor -> source-post map that lets a comment find the destination
 thread it belongs to.
 """
 
-from typing import cast
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, cast
 
 from telethon import errors as telethon_errors
 from telethon.tl import types
@@ -38,6 +40,21 @@ def _anchor_posts(
     return cast(dict[SourceCommentId, SourcePostId], found)
 
 
+_SKIPS_PER_SAVE = 50
+
+
+class _Stop(Enum):
+    DONE = "done"
+    LIMITED = "limited"
+    UNREADABLE = "unreadable"
+
+
+def _degrade(clone_state) -> None:
+    clone_state.clear_discussion_progress()
+    clone_state.comments = Comments.UNAVAILABLE
+    state.save(clone_state)
+
+
 async def sync_phase(
     tg,
     clone_state,
@@ -58,19 +75,13 @@ async def sync_phase(
     that parent is permanently gone and flattens. Returns True when the
     --limit stop landed inside this phase."""
     leg = legs.discussion(clone_state)
-
-    def degrade() -> None:
-        clone_state.clear_discussion_progress()
-        clone_state.comments = Comments.UNAVAILABLE
-        state.save(clone_state)
-
     source_group = getattr(resolve_ctx, "source_group", None)
     if source_group is None:
         source_group, refusal = await unless_refused(
             tg.get_entity(types.PeerChannel(clone_state.discussion_source_peer_id))
         )
         if refusal is not None:
-            degrade()
+            _degrade(clone_state)
             return False
     group = getattr(resolve_ctx, "destination_group", None)
     if group is None:
@@ -94,77 +105,98 @@ async def sync_phase(
     resolve_ctx.source_group = source_group
     resolve_ctx.source_channel_id = source_channel.id
     resolve_ctx.destination = destination
-
-    events = aiter(
-        batching.plan(
-            tg.iter_messages(
-                source_group,
-                min_id=leg.cursor,
-                reverse=True,
-                wait_time=pace.PAGE_WAIT_S,
-            )
-        )
+    phase = _Phase(
+        clone_state, leg, source_group, group, source_channel.id, posts_exhausted, flush
     )
-    pending_cursor_skips = 0
-    cursor_save_batch = 50
+    stop = await phase.copy(
+        tg.iter_messages(
+            source_group, min_id=leg.cursor, reverse=True, wait_time=pace.PAGE_WAIT_S
+        ),
+        copy_batch,
+        counters,
+        limited,
+        resolve_ctx,
+    )
+    await phase.flush_and_save()
+    if stop is _Stop.UNREADABLE:
+        _degrade(clone_state)
+    return stop is _Stop.LIMITED
 
-    async def _flush(*, save_cursor: bool = True) -> None:
-        nonlocal pending_cursor_skips
-        if flush is not None:
-            await flush()
-        if save_cursor and pending_cursor_skips:
-            state.save(clone_state)
-            pending_cursor_skips = 0
 
-    while True:
-        try:
-            event = await anext(events)
-        except StopAsyncIteration:
-            await _flush()
-            break
-        except NOT_REFUSALS:
-            raise
-        except (ValueError, telethon_errors.RPCError):
-            await _flush()
-            degrade()
-            return False
-        if limited():
-            await _flush()
-            return True
-        if pace.exhausted():
-            await _flush()
-            return False
-        if isinstance(event, batching.ServiceSkip):
-            await _flush(save_cursor=False)
-            counters["skipped_service"] += 1
-            leg.cursor = event.message_id
-            pending_cursor_skips += 1
-        elif (posts := _anchor_posts(event.messages, source_channel.id)) is not None:
-            await _flush(save_cursor=False)
-            if not posts_exhausted and any(
-                post_id > clone_state.cursor for post_id in posts.values()
-            ):
-                await _flush()
-                return False
-            resolve_ctx.anchors.update(posts)
-            counters["skipped_autoforward"] += len(posts)
-            leg.cursor = event.messages[-1].id
-            pending_cursor_skips += 1
-        else:
-            classified = replies.target(
-                event.messages,
-                leg,
-                source_group,
-                posts_cursor=clone_state.cursor,
-                posts_exhausted=posts_exhausted,
-            )
-            if classified is not None and classified.kind == "deferred":
-                await _flush()
-                return False
-            pending_cursor_skips = 0
-            await copy_batch(event.messages, leg, source_group, group)
-            continue
-        if pending_cursor_skips >= cursor_save_batch:
-            state.save(clone_state)
-            pending_cursor_skips = 0
-    return False
+@dataclass
+class _Phase:
+    """One read of the source group, and the cursor moves made only by skips,
+    saved every ``_SKIPS_PER_SAVE`` of them."""
+
+    clone_state: Any
+    leg: legs.DiscussionLeg
+    source_group: Any
+    group: Any
+    source_channel_id: int
+    posts_exhausted: bool
+    flush: Any
+    unsaved_skips: int = 0
+
+    async def flush_buffered(self) -> None:
+        if self.flush is not None:
+            await self.flush()
+
+    async def flush_and_save(self) -> None:
+        await self.flush_buffered()
+        if self.unsaved_skips:
+            state.save(self.clone_state)
+            self.unsaved_skips = 0
+
+    def skipped_to(self, cursor: int) -> None:
+        self.leg.cursor = cursor
+        self.unsaved_skips += 1
+        if self.unsaved_skips >= _SKIPS_PER_SAVE:
+            state.save(self.clone_state)
+            self.unsaved_skips = 0
+
+    async def copy(self, messages, copy_batch, counters, limited, resolve_ctx):
+        """Copy until the stream ends or a stop: --limit, the wall clock, a
+        read refusal, or an anchor or comment that waits on the posts leg."""
+        events = aiter(batching.plan(messages))
+        while True:
+            try:
+                event = await anext(events)
+            except StopAsyncIteration:
+                return _Stop.DONE
+            except NOT_REFUSALS:
+                raise
+            except (ValueError, telethon_errors.RPCError):
+                return _Stop.UNREADABLE
+            if limited():
+                return _Stop.LIMITED
+            if pace.exhausted():
+                return _Stop.DONE
+            if isinstance(event, batching.ServiceSkip):
+                await self.flush_buffered()
+                counters["skipped_service"] += 1
+                self.skipped_to(event.message_id)
+            elif (
+                posts := _anchor_posts(event.messages, self.source_channel_id)
+            ) is not None:
+                await self.flush_buffered()
+                if not self.posts_exhausted and any(
+                    post_id > self.clone_state.cursor for post_id in posts.values()
+                ):
+                    return _Stop.DONE
+                resolve_ctx.anchors.update(posts)
+                counters["skipped_autoforward"] += len(posts)
+                self.skipped_to(event.messages[-1].id)
+            else:
+                classified = replies.target(
+                    event.messages,
+                    self.leg,
+                    self.source_group,
+                    posts_cursor=self.clone_state.cursor,
+                    posts_exhausted=self.posts_exhausted,
+                )
+                if classified is not None and classified.kind == "deferred":
+                    return _Stop.DONE
+                self.unsaved_skips = 0
+                await copy_batch(
+                    event.messages, self.leg, self.source_group, self.group
+                )

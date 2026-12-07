@@ -23,6 +23,7 @@ Invariants (tests: test_clone_sync_faults' CloneSyncFaultMachine):
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -58,6 +59,19 @@ from tgcli.errors import PartialFailure, PolicyError, RateLimitError, TgcliError
 from tgcli.output import note
 from tgcli.tg_errors import FLOOD_ERRORS, RUN_ABORTING_ERRORS, TRANSIENT_ERRORS
 
+_SKIPS_PER_SAVE = 50
+_TRANSPORTS = ("forwarded", "reuploaded", "snapshots")
+_COUNTERS = (
+    "topics_created",
+    "topics_edited",
+    "skipped_service",
+    "skipped_autoforward",
+    "edits_replied",
+    "polls_updated",
+    "deleted_mirrored",
+)
+_CDC_COUNTERS = {"edit": "edits_replied", "poll": "polls_updated"}
+
 
 @dataclass
 class _ForwardChunk:
@@ -75,14 +89,6 @@ class _ForwardChunk:
     message_ids: set[int] = field(default_factory=set)
     cursor_end: int = 0
 
-    @property
-    def top_key(self) -> int | None:
-        return (
-            None
-            if self.topic_dest in (None, topics.GENERAL_TOPIC_ID)
-            else self.topic_dest
-        )
-
     def accepts(
         self,
         leg: legs.AnyLeg,
@@ -92,11 +98,11 @@ class _ForwardChunk:
         *,
         max_batch: int = clone_send.FORWARD_BATCH_MAX,
     ) -> bool:
-        top_key = None if topic_dest in (None, topics.GENERAL_TOPIC_ID) else topic_dest
         return (
             self.leg.kind == leg.kind
             and self.drop_author == drop_author
-            and self.top_key == top_key
+            and clone_send.top_msg_id(self.topic_dest)
+            == clone_send.top_msg_id(topic_dest)
             and len(self.messages) + count <= max_batch
         )
 
@@ -118,11 +124,11 @@ def _coalescable(plan: transport.TransportPlan) -> bool:
 
 def _references_buffered(messages, buffered_ids: set[int]) -> bool:
     header = getattr(messages[0], "reply_to", None)
-    if header is None:
-        return False
-    return (
-        getattr(header, "reply_to_msg_id", None) in buffered_ids
-        or getattr(header, "reply_to_top_id", None) in buffered_ids
+    return not buffered_ids.isdisjoint(
+        (
+            getattr(header, "reply_to_msg_id", None),
+            getattr(header, "reply_to_top_id", None),
+        )
     )
 
 
@@ -419,16 +425,8 @@ class _Run:
         self.copied = 0
         self.copied_batches = 0
         self.skipped_unsupported: list[dict] = []
-        self.transport_counts = {"forwarded": 0, "reuploaded": 0, "snapshots": 0}
-        self.counters = {
-            "topics_created": 0,
-            "topics_edited": 0,
-            "skipped_service": 0,
-            "skipped_autoforward": 0,
-            "edits_replied": 0,
-            "polls_updated": 0,
-            "deleted_mirrored": 0,
-        }
+        self.transport_counts = dict.fromkeys(_TRANSPORTS, 0)
+        self.counters = dict.fromkeys(_COUNTERS, 0)
         self.pin_changed = False
         self.profile_changed = False
         self.reply_flattened = 0
@@ -454,8 +452,7 @@ class _Run:
             clone_send.FORWARD_BATCH_MAX,
             self.send.capabilities.forwarded_count_max,
         )
-        self._dirty_posts_cursor = False
-        self._skipped_since_save = 0
+        self._unsaved_skips = 0
         self.posts_exhausted = False
         self.posts_waiting = False
         self.comments_stalled = clone_state.comments != Comments.ENABLED
@@ -577,24 +574,10 @@ class _Run:
 
     async def run_posts_window(self, max_batches: int | None) -> int:
         """Copy up to max_batches posts (None = exhaust). Sets more on --limit."""
-        tg = self.tg
         ran = 0
-        prefetch_enabled = bool(getattr(self.source_entity, "noforwards", False))
-        prefetcher = (
-            reupload.MediaPrefetcher(
-                tg,
-                self.clone_state,
-                self.source_entity,
-                self.send.paces,
-                self.progress,
-            )
-            if prefetch_enabled
-            else None
-        )
-        self.send.prefetcher = prefetcher
         stream = aiter(
             batching.plan(
-                tg.iter_messages(
+                self.tg.iter_messages(
                     self.source_entity,
                     min_id=self.posts_leg.cursor,
                     reverse=True,
@@ -602,7 +585,7 @@ class _Run:
                 )
             )
         )
-        try:
+        async with self._prefetching() as prefetcher:
             queued = await anext(stream, None)
             while queued is not None:
                 event = queued
@@ -623,19 +606,8 @@ class _Run:
                         "while Telegram finishes video processing"
                     )
                     break
-                if self.release_waiting:
-                    self.release_waiting = False
-                elif not self.comments_stalled:
-                    classified = replies.target(
-                        event.messages,
-                        self.posts_leg,
-                        self.source_entity,
-                        comments_stalled=False,
-                    )
-                    if classified is not None and classified.kind == "deferred":
-                        await self.flush_forwards()
-                        self.posts_waiting = True
-                        break
+                if await self._waits_for_comment(event.messages):
+                    break
                 need_next = max_batches is None or (ran + 1) < max_batches
                 queued = await anext(stream, None) if need_next else None
                 if (
@@ -652,80 +624,105 @@ class _Run:
                 if max_batches is not None and ran >= max_batches:
                     break
             await self.flush_forwards()
-            if self._dirty_posts_cursor:
-                state.save(self.clone_state)
-                self._dirty_posts_cursor = False
-                self._skipped_since_save = 0
-        finally:
-            if prefetcher is not None:
-                await prefetcher.close()
-                self.send.prefetcher = None
+            if self._unsaved_skips:
+                self._save()
         return ran
+
+    @asynccontextmanager
+    async def _prefetching(self):
+        """A media prefetcher for a protected source, which must reupload."""
+        if not getattr(self.source_entity, "noforwards", False):
+            yield None
+            return
+        prefetcher = reupload.MediaPrefetcher(
+            self.tg,
+            self.clone_state,
+            self.source_entity,
+            self.send.paces,
+            self.progress,
+        )
+        self.send.prefetcher = prefetcher
+        try:
+            yield prefetcher
+        finally:
+            await prefetcher.close()
+            self.send.prefetcher = None
+
+    async def _waits_for_comment(self, messages) -> bool:
+        """Whether this post replies to a comment not copied yet, so the posts
+        window stops here and the comments leg runs first."""
+        if self.release_waiting:
+            self.release_waiting = False
+            return False
+        if self.comments_stalled:
+            return False
+        classified = replies.target(
+            messages, self.posts_leg, self.source_entity, comments_stalled=False
+        )
+        if classified is None or classified.kind != "deferred":
+            return False
+        await self.flush_forwards()
+        self.posts_waiting = True
+        return True
+
+    def _save(self) -> None:
+        state.save(self.clone_state)
+        self._unsaved_skips = 0
 
     async def _skip_service(self, event) -> None:
         clone_state = self.clone_state
         source_message = event.message
-        if self.forum and isinstance(
-            source_message.action, types.MessageActionTopicCreate
-        ):
-            await self.flush_forwards()
-            if clone_state.topic_dest_for(source_message.id) is None:
-                await topics.create_topic(
+        match source_message.action:
+            case types.MessageActionTopicCreate() as action if self.forum:
+                await self.flush_forwards()
+                if clone_state.topic_dest_for(source_message.id) is None:
+                    await topics.create_topic(
+                        self.tg,
+                        self.destination,
+                        clone_state,
+                        source_message.id,
+                        account_alias=self.account_alias,
+                        title=action.title,
+                        icon_color=getattr(action, "icon_color", None),
+                        icon_emoji_id=getattr(action, "icon_emoji_id", None),
+                    )
+                    self.counters["topics_created"] += 1
+                self.posts_leg.cursor = event.message_id
+                self._save()
+                return
+            case types.MessageActionTopicEdit() as action if self.forum:
+                await self.flush_forwards()
+                edited = await topics.edit_topic(
                     self.tg,
                     self.destination,
                     clone_state,
-                    source_message.id,
+                    topics.topic_id_of(source_message),
                     account_alias=self.account_alias,
-                    title=source_message.action.title,
-                    icon_color=getattr(source_message.action, "icon_color", None),
-                    icon_emoji_id=getattr(source_message.action, "icon_emoji_id", None),
+                    title=getattr(action, "title", None),
+                    icon_emoji_id=getattr(action, "icon_emoji_id", None),
+                    closed=getattr(action, "closed", None),
+                    hidden=getattr(action, "hidden", None),
                 )
-                self.counters["topics_created"] += 1
-            self.posts_leg.cursor = event.message_id
-            state.save(clone_state)
-            self._dirty_posts_cursor = False
-            self._skipped_since_save = 0
-            return
-        if self.forum and isinstance(
-            source_message.action, types.MessageActionTopicEdit
-        ):
-            await self.flush_forwards()
-            edited = await topics.edit_topic(
-                self.tg,
-                self.destination,
-                clone_state,
-                topics.topic_id_of(source_message),
-                account_alias=self.account_alias,
-                title=getattr(source_message.action, "title", None),
-                icon_emoji_id=getattr(source_message.action, "icon_emoji_id", None),
-                closed=getattr(source_message.action, "closed", None),
-                hidden=getattr(source_message.action, "hidden", None),
-            )
-            if edited:
-                self.counters["topics_edited"] += 1
-            self.posts_leg.cursor = event.message_id
-            state.save(clone_state)
-            self._dirty_posts_cursor = False
-            self._skipped_since_save = 0
-            return
-        if isinstance(source_message.action, types.MessageActionPinMessage):
-            self.pin_changed = True
-        if isinstance(
-            source_message.action,
-            (types.MessageActionChatEditPhoto, types.MessageActionChatDeletePhoto),
-        ):
-            self.profile_changed = True
+                if edited:
+                    self.counters["topics_edited"] += 1
+                self.posts_leg.cursor = event.message_id
+                self._save()
+                return
+            case types.MessageActionPinMessage():
+                self.pin_changed = True
+            case (
+                types.MessageActionChatEditPhoto()
+                | types.MessageActionChatDeletePhoto()
+            ):
+                self.profile_changed = True
         self.counters["skipped_service"] += 1
         if self._pending is not None and self._pending.leg.kind == "posts":
             self._pending.cursor_end = max(self._pending.cursor_end, event.message_id)
             return
         self.posts_leg.cursor = event.message_id
-        self._dirty_posts_cursor = True
-        self._skipped_since_save += 1
-        if self._skipped_since_save >= 50:
-            state.save(clone_state)
-            self._dirty_posts_cursor = False
-            self._skipped_since_save = 0
+        self._unsaved_skips += 1
+        if self._unsaved_skips >= _SKIPS_PER_SAVE:
+            self._save()
 
     async def copy_batch(self, messages, leg: legs.AnyLeg, source, dest) -> None:
         clone_state = self.clone_state
@@ -783,36 +780,43 @@ class _Run:
                 account_alias=self.account_alias,
             )
         if _coalescable(plan):
-            drop_author = clone_send.drops_author(leg, messages)
-            if self._pending is not None and not self._pending.accepts(
-                leg,
-                drop_author,
-                topic_dest,
-                len(messages),
-                max_batch=self._forward_batch_max,
-            ):
-                await self.flush_forwards()
-            if len(messages) >= self._forward_batch_max:
-                await self._send_one(
-                    list(messages), plan, leg, source, dest, topic_dest=topic_dest
-                )
-                return
-            if self._pending is None:
-                self._pending = _ForwardChunk(
-                    leg=leg,
-                    source=source,
-                    dest=dest,
-                    drop_author=drop_author,
-                    topic_dest=topic_dest,
-                )
-            self._pending.append(list(messages), plan)
-            if len(self._pending.messages) >= self._forward_batch_max:
-                await self.flush_forwards()
+            await self._buffer_forward(messages, plan, leg, source, dest, topic_dest)
             return
         await self.flush_forwards()
         await self._send_one(
             list(messages), plan, leg, source, dest, topic_dest=topic_dest
         )
+
+    async def _buffer_forward(
+        self, messages, plan, leg: legs.AnyLeg, source, dest, topic_dest
+    ) -> None:
+        """Add a plain forward to the pending chunk, flushing first if it does
+        not fit and after if it is full; one batch past the cap goes alone."""
+        drop_author = clone_send.drops_author(leg, messages)
+        if self._pending is not None and not self._pending.accepts(
+            leg,
+            drop_author,
+            topic_dest,
+            len(messages),
+            max_batch=self._forward_batch_max,
+        ):
+            await self.flush_forwards()
+        if len(messages) >= self._forward_batch_max:
+            await self._send_one(
+                list(messages), plan, leg, source, dest, topic_dest=topic_dest
+            )
+            return
+        if self._pending is None:
+            self._pending = _ForwardChunk(
+                leg=leg,
+                source=source,
+                dest=dest,
+                drop_author=drop_author,
+                topic_dest=topic_dest,
+            )
+        self._pending.append(list(messages), plan)
+        if len(self._pending.messages) >= self._forward_batch_max:
+            await self.flush_forwards()
 
     async def _send_one(
         self,
@@ -823,11 +827,10 @@ class _Run:
         dest,
         *,
         topic_dest=None,
-        cursor_end: int | None = None,
+        cursor_end: int = 0,
     ) -> None:
         if leg.kind == "posts":
-            self._dirty_posts_cursor = False
-            self._skipped_since_save = 0
+            self._unsaved_skips = 0
         try:
             sent = await quotes.send_with_degrade(
                 lambda active_plan: clone_send.forward_batch(
@@ -906,10 +909,8 @@ async def _apply_cdc_mutations(run: _Run) -> None:
             edited_msg,
             topic_dest=topic_dest,
         )
-        if outcome == "edit":
-            run.counters["edits_replied"] += 1
-        elif outcome == "poll":
-            run.counters["polls_updated"] += 1
+        if outcome is not None:
+            run.counters[_CDC_COUNTERS[outcome]] += 1
 
     if deleted_ids and not pace.exhausted():
         run.counters["deleted_mirrored"] += await cdc.apply_deletes(
@@ -1038,16 +1039,7 @@ def _idle_document(clone_state: state.CloneState) -> dict:
         {
             "copied": 0,
             "skipped_unsupported": [],
-            "forwarded": 0,
-            "reuploaded": 0,
-            "snapshots": 0,
-            "topics_created": 0,
-            "topics_edited": 0,
-            "skipped_service": 0,
-            "skipped_autoforward": 0,
-            "edits_replied": 0,
-            "polls_updated": 0,
-            "deleted_mirrored": 0,
+            **dict.fromkeys((*_TRANSPORTS, *_COUNTERS), 0),
             "profile_synced": False,
             "reply_flattened": 0,
             "quote_flattened": [],

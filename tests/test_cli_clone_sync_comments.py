@@ -378,3 +378,61 @@ def test_sync_copies_remaining_posts_alone_after_comments_degrade_mid_run(
     assert saved is not None
     assert saved.comments == "unavailable"
     assert [saved.dest_for(post) is not None for post in (2, 3, 4)] == [True] * 3
+
+
+def _title_change(message_id, *, chat):
+    return message(
+        message_id, chat=chat, action=types.MessageActionChatEditTitle(title="t")
+    )
+
+
+def test_sync_counts_discussion_service_messages_and_moves_the_cursor(
+    config_env, monkeypatch, capsys
+):
+    """A service message in the group is skipped, counted and passed by the
+    discussion cursor; the comment after it is still copied."""
+    clone_state = seed_comments_clone()
+    client = CloneCommentsClient(
+        [message(2)],
+        [anchor(10, 2), _title_change(11, chat=55), message(12, message="hi")],
+    )
+    client.anchor_ids = {2: 500}
+    client.group_last_id = 500
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "sync", "@source", "--json"]) == 0
+
+    sync = json.loads(capsys.readouterr().out)["sync"]
+    assert sync["skipped_service"] == 1
+    assert sync["skipped_autoforward"] == 1
+    assert len(group_sends(client)) == 1
+    assert state.load(clone_state.clone_id).discussion_cursor == 12
+
+
+def test_sync_saves_the_discussion_cursor_every_fifty_skips(
+    config_env, monkeypatch, capsys
+):
+    """A long run of service messages saves the discussion cursor every
+    fifty skips, so a flood while reading keeps that progress on disk."""
+    clone_state = seed_comments_clone()
+
+    class FloodAfterSkips(CloneCommentsClient):
+        async def iter_messages(
+            self, entity, *, min_id=0, reverse=False, wait_time=None
+        ):
+            async for item in super().iter_messages(
+                entity, min_id=min_id, reverse=reverse, wait_time=wait_time
+            ):
+                yield item
+            if entity is self.source_group:
+                raise telethon_errors.FloodWaitError(request=None, capture=61)
+
+    client = FloodAfterSkips(
+        [message(2)], [_title_change(item, chat=55) for item in range(11, 62)]
+    )
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "sync", "@source", "--json"]) != 0
+
+    capsys.readouterr()
+    assert state.load(clone_state.clone_id).discussion_cursor == 60
