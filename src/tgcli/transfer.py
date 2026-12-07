@@ -19,7 +19,7 @@ from collections.abc import (
 )
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -447,6 +447,122 @@ class _GoSerial:
 type _Round = _Finished | _Replan | _GoSerial
 
 
+@dataclass
+class _Window:
+    """One windowed download: its file, lanes and the proven prefix."""
+
+    tg: Any
+    media: Any
+    descriptor: int
+    prefix: int
+    size: int
+    parallel: int
+    checkpoint: Callable[[int], None]
+    report: Progress
+    should_stop: Callable[[], bool] | None
+    refresh_media: Callable[[], Awaitable[Any]] | None
+    finished: dict[int, int] = field(default_factory=dict)
+    refreshes: int = 0
+
+    def __post_init__(self) -> None:
+        self.saves = _Every(CHECKPOINT_EVERY_CHUNKS, self.record)
+        self.reports = _Every(
+            PROGRESS_EVERY_CHUNKS, lambda: self.report(self.prefix, self.size)
+        )
+
+    def record(self) -> None:
+        os.fsync(self.descriptor)
+        self.checkpoint(self.prefix)
+
+    async def lane(self, chunks: AsyncIterator[Any], at: int, stride: int) -> None:
+        if at >= self.size:
+            return
+        async for chunk in chunks:
+            data = bytes(chunk)
+            if not data:
+                return
+            os.pwrite(self.descriptor, data, at)
+            self.finished[at] = len(data)
+            while self.prefix in self.finished:
+                self.prefix += self.finished.pop(self.prefix)
+            self.saves.tick()
+            self.reports.tick()
+            if self.should_stop is not None and self.should_stop():
+                raise _StopRequested
+            at += stride
+            if at >= self.size or len(data) < CHUNK_SIZE:
+                return
+
+    async def run_round(self, pool: _TransferPool, pooled: bool) -> _Round:
+        start = self.prefix
+        workers = max(1, min(self.parallel, -(-(self.size - start) // CHUNK_SIZE)))
+        dc_id, location = (
+            _file_location(self.media) if pooled and workers > 1 else (None, None)
+        )
+        senders = await pool.acquire(dc_id, min(workers, MULTI_CONN_MAX_SENDERS))
+        lanes = senders or [None] * workers
+        stride = len(lanes) * CHUNK_SIZE
+
+        def chunks(at: int, sender: Any) -> AsyncIterator[Any]:
+            if sender is None:
+                return self.tg.iter_download(
+                    self.media, offset=at, stride=stride, request_size=CHUNK_SIZE
+                )
+            return _sender_chunks(sender, location, at, stride)
+
+        healthy = True
+        try:
+            await _run_workers(
+                self.lane(chunks(at, sender), at, stride)
+                for at, sender in zip(itertools.count(start, CHUNK_SIZE), lanes)
+            )
+            return _Finished()
+        except _StopRequested:
+            return _Finished()
+        except _FallbackSingleSender:
+            healthy = False
+            return _Replan(pooled=False)
+        except telethon_errors.FileReferenceExpiredError as expired:
+            self.media = await _refreshed(self.refresh_media, self.refreshes, expired)
+            self.refreshes += 1
+            return _Replan(pooled=bool(senders))
+        except tg_errors.FLOOD_ERRORS as flood:
+            wait = _step_down_wait(flood, workers)
+            if wait is None:
+                raise
+            return _GoSerial(wait)
+        except BaseException:
+            healthy = False
+            raise
+        finally:
+            await pool.release(dc_id, senders, healthy=healthy)
+
+    async def run(self) -> _Round:
+        """Run rounds until one ends the window; always leave a checkpoint."""
+        outcome: _Round = _Replan(
+            pooled=_supports_multi_conn(self.tg) and self.size >= MULTI_CONN_THRESHOLD
+        )
+        try:
+            async with transfer_pool(self.tg) as pool:
+                while isinstance(outcome, _Replan):
+                    self.finished.clear()
+                    if self.prefix >= self.size:
+                        outcome = _Finished()
+                    elif self.prefix % CHUNK_SIZE:
+                        outcome = _GoSerial(0)
+                    else:
+                        outcome = await self.run_round(pool, outcome.pooled)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                self.record()
+            raise
+        finally:
+            with contextlib.suppress(Exception):
+                os.ftruncate(self.descriptor, self.prefix)
+        self.record()
+        return outcome
+
+
 async def download_resumable_windowed(
     tg,
     media,
@@ -468,138 +584,47 @@ async def download_resumable_windowed(
     finished chunks is checkpointed, so the resume contract is the serial one.
     An error on one lane cancels the others, records the prefix and re-raises.
     """
-
-    async def serial(start: int) -> int:
-        return await download_resumable(
-            tg,
-            media,
-            part,
-            offset=start,
-            size=size,
-            checkpoint=checkpoint,
-            progress=progress,
-            should_stop=should_stop,
-            refresh_media=refresh_media,
-        )
-
-    if offset % CHUNK_SIZE:
-        return await serial(offset)
-    report = progress or _no_progress
-    media = _photo_with_largest_size_last(media)
-    ensure_parent_dir(part)
-    descriptor = os.open(part, os.O_WRONLY | os.O_CREAT, 0o600)
-    restrict_file(part)
-    os.ftruncate(descriptor, offset)
-    finished: dict[int, int] = {}
-    prefix = offset
-    refreshes = 0
-
-    def record() -> None:
-        os.fsync(descriptor)
-        checkpoint(prefix)
-
-    saves = _Every(CHECKPOINT_EVERY_CHUNKS, record)
-    reports = _Every(PROGRESS_EVERY_CHUNKS, lambda: report(prefix, size))
-
-    async def lane(chunks: AsyncIterator[Any], position: int, stride: int) -> None:
-        nonlocal prefix
-        if position >= size:
-            return
-        async for chunk in chunks:
-            data = bytes(chunk)
-            if not data:
-                return
-            os.pwrite(descriptor, data, position)
-            finished[position] = len(data)
-            while prefix in finished:
-                prefix += finished.pop(prefix)
-            saves.tick()
-            reports.tick()
-            if should_stop is not None and should_stop():
-                raise _StopRequested
-            position += stride
-            if position >= size or len(data) < CHUNK_SIZE:
-                return
-
-    async def run_round(pool: _TransferPool, pooled: bool) -> _Round:
-        nonlocal media, refreshes
-        start = prefix
-        workers = max(1, min(parallel, -(-(size - start) // CHUNK_SIZE)))
-        dc_id, location = (
-            _file_location(media) if pooled and workers > 1 else (None, None)
-        )
-        senders = await pool.acquire(dc_id, min(workers, MULTI_CONN_MAX_SENDERS))
-        lanes = senders or [None] * workers
-        stride = len(lanes) * CHUNK_SIZE
-
-        def chunks(at: int, sender: Any) -> AsyncIterator[Any]:
-            if sender is None:
-                return tg.iter_download(
-                    media, offset=at, stride=stride, request_size=CHUNK_SIZE
-                )
-            return _sender_chunks(sender, location, at, stride)
-
-        healthy = True
+    window: _Window | None = None
+    if offset % CHUNK_SIZE == 0:
+        ensure_parent_dir(part)
+        descriptor = os.open(part, os.O_WRONLY | os.O_CREAT, 0o600)
+        restrict_file(part)
         try:
-            await _run_workers(
-                lane(chunks(at, sender), at, stride)
-                for at, sender in zip(itertools.count(start, CHUNK_SIZE), lanes)
+            os.ftruncate(descriptor, offset)
+            window = _Window(
+                tg,
+                _photo_with_largest_size_last(media),
+                descriptor,
+                offset,
+                size,
+                parallel,
+                checkpoint,
+                progress or _no_progress,
+                should_stop,
+                refresh_media,
             )
-            return _Finished()
-        except _StopRequested:
-            return _Finished()
-        except _FallbackSingleSender:
-            healthy = False
-            return _Replan(pooled=False)
-        except telethon_errors.FileReferenceExpiredError as expired:
-            media = await _refreshed(refresh_media, refreshes, expired)
-            refreshes += 1
-            return _Replan(pooled=bool(senders))
-        except tg_errors.FLOOD_ERRORS as flood:
-            wait = _step_down_wait(flood, workers)
-            if wait is None:
-                raise
-            return _GoSerial(wait)
-        except BaseException:
-            healthy = False
-            raise
+            outcome = await window.run()
         finally:
-            await pool.release(dc_id, senders, healthy=healthy)
-
-    async def run_rounds() -> _Round:
-        outcome: _Round = _Replan(
-            pooled=_supports_multi_conn(tg) and size >= MULTI_CONN_THRESHOLD
-        )
-        async with transfer_pool(tg) as pool:
-            while isinstance(outcome, _Replan):
-                finished.clear()
-                if prefix >= size:
-                    return _Finished()
-                if prefix % CHUNK_SIZE:
-                    return _GoSerial(0)
-                outcome = await run_round(pool, outcome.pooled)
-        return outcome
-
-    try:
-        try:
-            outcome = await run_rounds()
-        finally:
-            with contextlib.suppress(Exception):
-                os.ftruncate(descriptor, prefix)
-        record()
-    except BaseException:
-        with contextlib.suppress(Exception):
-            record()
-        raise
-    finally:
-        os.close(descriptor)
-    match outcome:
-        case _GoSerial(wait_s=wait_s) if prefix < size:
-            if wait_s:
-                await asyncio.sleep(wait_s)
-            return await serial(prefix)
-    reports.flush()
-    return prefix
+            os.close(descriptor)
+        match outcome:
+            case _GoSerial(wait_s=wait_s) if window.prefix < size:
+                if wait_s:
+                    await asyncio.sleep(wait_s)
+                offset, media = window.prefix, window.media
+            case _:
+                window.reports.flush()
+                return window.prefix
+    return await download_resumable(
+        tg,
+        media,
+        part,
+        offset=offset,
+        size=size,
+        checkpoint=checkpoint,
+        progress=progress,
+        should_stop=should_stop,
+        refresh_media=refresh_media,
+    )
 
 
 async def upload_parts(
