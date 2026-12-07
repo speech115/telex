@@ -19,6 +19,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import itertools
 import json
 import os
 import sqlite3
@@ -27,10 +28,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from telethon import utils as telethon_utils
 from telethon.tl import types
@@ -48,6 +50,16 @@ from tgcli.state_paths import (
 MAX_STORED_EVENTS = 50_000
 SUBSCRIBER_QUEUE_MAX = 256
 DEFAULT_WEBHOOK_TIMEOUT = 10.0
+
+type EventName = Literal[
+    "telegram.message_new",
+    "telegram.message_edit",
+    "telegram.message_delete",
+    "telegram.read_inbox",
+    "telegram.reactions",
+    "telegram.pinned",
+]
+type _Parts = tuple[EventName, object | None, dict[str, Any]]
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS events (
@@ -129,6 +141,69 @@ def _short_to_message(
     )
 
 
+def _message_parts(name: EventName, msg: object) -> _Parts | None:
+    if isinstance(msg, types.MessageEmpty) or not hasattr(msg, "date"):
+        return None
+    return name, getattr(msg, "peer_id", None), {"message": message_to_dict(msg)}
+
+
+def _update_peer(update: object) -> object | None:
+    channel_id = getattr(update, "channel_id", None)
+    if channel_id is not None:
+        return types.PeerChannel(channel_id)
+    return getattr(update, "peer", None)
+
+
+def _reaction_counts(update: types.UpdateMessageReactions) -> list[dict[str, Any]]:
+    results = getattr(getattr(update, "reactions", None), "results", None) or ()
+    return [
+        {
+            "reaction": getattr(getattr(item, "reaction", None), "emoticon", None)
+            or getattr(getattr(item, "reaction", None), "document_id", None),
+            "count": int(getattr(item, "count", 0)),
+        }
+        for item in results
+    ]
+
+
+def _update_parts(update: object) -> _Parts | None:
+    match update:
+        case types.UpdateShortMessage() | types.UpdateShortChatMessage():
+            return _message_parts("telegram.message_new", _short_to_message(update))
+        case types.UpdateNewMessage() | types.UpdateNewChannelMessage():
+            return _message_parts("telegram.message_new", update.message)
+        case types.UpdateEditMessage() | types.UpdateEditChannelMessage():
+            return _message_parts("telegram.message_edit", update.message)
+        case types.UpdateDeleteMessages() | types.UpdateDeleteChannelMessages():
+            return (
+                "telegram.message_delete",
+                _update_peer(update),
+                {"ids": list(update.messages)},
+            )
+        case types.UpdateReadHistoryInbox() | types.UpdateReadChannelInbox():
+            return (
+                "telegram.read_inbox",
+                _update_peer(update),
+                {
+                    "max_id": int(update.max_id),
+                    "still_unread_count": int(update.still_unread_count),
+                },
+            )
+        case types.UpdateMessageReactions():
+            return (
+                "telegram.reactions",
+                update.peer,
+                {"message_id": int(update.msg_id), "counts": _reaction_counts(update)},
+            )
+        case types.UpdatePinnedMessages() | types.UpdatePinnedChannelMessages():
+            return (
+                "telegram.pinned",
+                _update_peer(update),
+                {"pinned": bool(update.pinned), "ids": list(update.messages)},
+            )
+    return None
+
+
 def normalize_update(
     account: str,
     update: object,
@@ -141,90 +216,14 @@ def normalize_update(
     dropped unconditionally before persistence or fan-out.
     """
     now = datetime.now(UTC).isoformat()
-    name: str | None = None
-    peer_id: int | None = None
-    pts: int | None = None
-    data: dict[str, Any] = {}
-
-    if isinstance(update, (types.UpdateNewMessage, types.UpdateNewChannelMessage)):
-        msg = update.message
-        if isinstance(msg, types.MessageEmpty) or not hasattr(msg, "date"):
-            return None
-        peer = getattr(msg, "peer_id", None)
-        peer_id = int(telethon_utils.get_peer_id(peer)) if peer is not None else None
-        name = "telegram.message_new"
-        pts = getattr(update, "pts", None)
-        data = {"message": message_to_dict(msg, None)}
-    elif isinstance(update, (types.UpdateShortMessage, types.UpdateShortChatMessage)):
-        msg = _short_to_message(update)
-        peer = getattr(msg, "peer_id", None)
-        peer_id = int(telethon_utils.get_peer_id(peer)) if peer is not None else None
-        name = "telegram.message_new"
-        pts = getattr(update, "pts", None)
-        data = {"message": message_to_dict(msg, None)}
-    elif isinstance(update, (types.UpdateEditMessage, types.UpdateEditChannelMessage)):
-        msg = update.message
-        if isinstance(msg, types.MessageEmpty) or not hasattr(msg, "date"):
-            return None
-        peer = getattr(msg, "peer_id", None)
-        peer_id = int(telethon_utils.get_peer_id(peer)) if peer is not None else None
-        name = "telegram.message_edit"
-        pts = getattr(update, "pts", None)
-        data = {"message": message_to_dict(msg, None)}
-    elif isinstance(update, types.UpdateDeleteChannelMessages):
-        peer_id = int(telethon_utils.get_peer_id(types.PeerChannel(update.channel_id)))
-        name = "telegram.message_delete"
-        pts = getattr(update, "pts", None)
-        data = {"ids": list(update.messages)}
-    elif isinstance(update, types.UpdateDeleteMessages):
-        peer_id = None
-        name = "telegram.message_delete"
-        pts = getattr(update, "pts", None)
-        data = {"ids": list(update.messages)}
-    elif isinstance(update, types.UpdateReadHistoryInbox):
-        peer_id = int(telethon_utils.get_peer_id(update.peer))
-        name = "telegram.read_inbox"
-        pts = getattr(update, "pts", None)
-        data = {
-            "max_id": int(update.max_id),
-            "still_unread_count": int(update.still_unread_count),
-        }
-    elif isinstance(update, types.UpdateReadChannelInbox):
-        peer_id = int(telethon_utils.get_peer_id(types.PeerChannel(update.channel_id)))
-        name = "telegram.read_inbox"
-        pts = getattr(update, "pts", None)
-        data = {
-            "max_id": int(update.max_id),
-            "still_unread_count": int(update.still_unread_count),
-        }
-    elif isinstance(update, types.UpdateMessageReactions):
-        peer_id = int(telethon_utils.get_peer_id(update.peer))
-        name = "telegram.reactions"
-        results = getattr(getattr(update, "reactions", None), "results", None) or ()
-        counts = []
-        for item in results:
-            reaction = getattr(item, "reaction", None)
-            emoji = getattr(reaction, "emoticon", None) or getattr(
-                reaction, "document_id", None
-            )
-            counts.append({"reaction": emoji, "count": int(getattr(item, "count", 0))})
-        data = {"message_id": int(update.msg_id), "counts": counts}
-    elif isinstance(update, types.UpdatePinnedMessages):
-        peer_id = int(telethon_utils.get_peer_id(update.peer))
-        name = "telegram.pinned"
-        pts = getattr(update, "pts", None)
-        data = {"pinned": bool(update.pinned), "ids": list(update.messages)}
-    elif isinstance(update, types.UpdatePinnedChannelMessages):
-        peer_id = int(telethon_utils.get_peer_id(types.PeerChannel(update.channel_id)))
-        name = "telegram.pinned"
-        pts = getattr(update, "pts", None)
-        data = {"pinned": bool(update.pinned), "ids": list(update.messages)}
-    else:
+    parts = _update_parts(update)
+    if parts is None:
         return None
-
+    name, peer, data = parts
+    peer_id = None if peer is None else int(telethon_utils.get_peer_id(peer))
     if safety.is_peer_denied(peer_id, deny_chats=deny_chats):
         return None
-
+    pts = getattr(update, "pts", None)
     return {
         "name": name,
         "ts": now,
@@ -236,6 +235,15 @@ def normalize_update(
     }
 
 
+def _strings(raw: dict[Any, Any], key: str) -> frozenset[str]:
+    return frozenset(x for x in raw.get(key) or () if isinstance(x, str))
+
+
+def _is_outgoing(event: dict[str, Any]) -> bool:
+    msg = (event.get("data") or {}).get("message")
+    return isinstance(msg, dict) and bool(msg.get("out"))
+
+
 @dataclass(frozen=True)
 class EventFilter:
     accounts: frozenset[str] = frozenset()
@@ -245,43 +253,29 @@ class EventFilter:
     incoming_only: bool = False
 
     def matches(self, event: dict[str, Any]) -> bool:
-        if self.accounts and event.get("account") not in self.accounts:
-            return False
-        if self.names and event.get("name") not in self.names:
-            return False
-        if self.kinds and event.get("chat_kind") not in self.kinds:
-            return False
-        if self.peers and event.get("peer_id") not in self.peers:
-            return False
-        if self.incoming_only:
-            msg = (event.get("data") or {}).get("message")
-            if isinstance(msg, dict) and msg.get("out"):
-                return False
-        return True
+        wanted = (
+            (self.accounts, "account"),
+            (self.names, "name"),
+            (self.kinds, "chat_kind"),
+            (self.peers, "peer_id"),
+        )
+        return all(
+            not allowed or event.get(key) in allowed for allowed, key in wanted
+        ) and not (self.incoming_only and _is_outgoing(event))
 
     @classmethod
     def from_dict(cls, raw: object) -> EventFilter:
         if not isinstance(raw, dict):
             return cls()
-        accounts = frozenset(
-            str(x) for x in (raw.get("accounts") or ()) if isinstance(x, str)
-        )
-        names = frozenset(
-            str(x) for x in (raw.get("names") or ()) if isinstance(x, str)
-        )
-        kinds = frozenset(
-            str(x) for x in (raw.get("kinds") or ()) if isinstance(x, str)
-        )
-        peers = frozenset(
-            int(x)
-            for x in (raw.get("peers") or ())
-            if isinstance(x, int) and not isinstance(x, bool)
-        )
         return cls(
-            accounts=accounts,
-            names=names,
-            kinds=kinds,
-            peers=peers,
+            accounts=_strings(raw, "accounts"),
+            names=_strings(raw, "names"),
+            kinds=_strings(raw, "kinds"),
+            peers=frozenset(
+                x
+                for x in raw.get("peers") or ()
+                if isinstance(x, int) and not isinstance(x, bool)
+            ),
             incoming_only=bool(raw.get("incoming_only", False)),
         )
 
@@ -328,15 +322,14 @@ class EventStore:
     def append(self, event: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             conn = self._get_conn()
-            try:
+            with conn:
                 conn.execute("BEGIN IMMEDIATE")
-                placeholder_id = f"pending_{time.time_ns()}"
                 cur = conn.execute(
                     "INSERT INTO events("
                     "event_id, name, ts, account, peer_id, chat_kind, pts, payload"
                     ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (
-                        placeholder_id,
+                        f"pending_{time.time_ns()}",
                         event["name"],
                         event["ts"],
                         event["account"],
@@ -348,35 +341,23 @@ class EventStore:
                 )
                 seq = int(cur.lastrowid or 0)
                 event_id = f"evt_{event['account']}_{seq}"
-                full = {
-                    "seq": seq,
-                    "event_id": event_id,
-                    **event,
-                }
+                full = {"seq": seq, "event_id": event_id, **event}
                 conn.execute(
                     "UPDATE events SET event_id = ?, payload = ? WHERE seq = ?",
                     (event_id, json.dumps(full, ensure_ascii=False, default=str), seq),
                 )
-                if seq > self.max_events:
-                    conn.execute(
-                        "DELETE FROM events WHERE seq <= ?", (seq - self.max_events,)
-                    )
-                conn.commit()
+                conn.execute(
+                    "DELETE FROM events WHERE seq <= ?", (seq - self.max_events,)
+                )
                 return full
-            except Exception:
-                if conn.in_transaction:
-                    conn.rollback()
-                raise
 
     def latest_seq(self) -> int:
         if not self.path.is_file():
             return 0
-        conn = _connect(self.path)
-        try:
-            row = conn.execute("SELECT MAX(seq) FROM events").fetchone()
-            return int(row[0]) if row and row[0] is not None else 0
-        finally:
-            conn.close()
+        with closing(_connect(self.path)) as conn:
+            return int(
+                conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
+            )
 
     def read_since(
         self,
@@ -387,55 +368,39 @@ class EventStore:
     ) -> tuple[list[dict[str, Any]], int | None]:
         if not self.path.is_file():
             return [], None
-        conn = _connect(self.path)
-        try:
-            bounds = conn.execute("SELECT MIN(seq) FROM events").fetchone()
-            oldest = int(bounds[0]) if bounds and bounds[0] is not None else None
-            gap_oldest: int | None = None
-            if since_seq > 0 and oldest is not None and since_seq < oldest - 1:
-                gap_oldest = oldest
+        keep = (filt or EventFilter()).matches
+        with closing(_connect(self.path)) as conn:
+            oldest = conn.execute("SELECT MIN(seq) FROM events").fetchone()[0]
             rows = conn.execute(
                 "SELECT payload FROM events WHERE seq > ? ORDER BY seq ASC",
                 (since_seq,),
             )
-            matched: list[dict[str, Any]] = []
-            for row in rows:
-                item = json.loads(row["payload"])
-                if filt is None or filt.matches(item):
-                    matched.append(item)
-                    if len(matched) >= limit:
-                        break
-            return matched, gap_oldest
-        finally:
-            conn.close()
+            items = (json.loads(row["payload"]) for row in rows)
+            matched = list(itertools.islice(filter(keep, items), max(limit, 1)))
+        behind = since_seq > 0 and oldest is not None and since_seq < oldest - 1
+        return matched, oldest if behind else None
 
     def get_cursor(self, consumer: str) -> int:
         if not self.path.is_file():
             return 0
-        conn = _connect(self.path)
-        try:
+        with closing(_connect(self.path)) as conn:
             row = conn.execute(
-                "SELECT last_seq FROM delivery_cursors WHERE consumer = ?",
+                "SELECT COALESCE((SELECT last_seq FROM delivery_cursors "
+                "WHERE consumer = ?), 0)",
                 (consumer,),
             ).fetchone()
-            return int(row["last_seq"]) if row is not None else 0
-        finally:
-            conn.close()
+            return int(row[0])
 
     def advance_cursor(self, consumer: str, seq: int) -> None:
-        conn = _connect(self.path)
-        try:
-            with conn:
-                conn.execute(
-                    "INSERT INTO delivery_cursors(consumer, last_seq, updated_at) "
-                    "VALUES (?, ?, ?) "
-                    "ON CONFLICT(consumer) DO UPDATE SET "
-                    "last_seq = MAX(delivery_cursors.last_seq, excluded.last_seq), "
-                    "updated_at = excluded.updated_at",
-                    (consumer, int(seq), datetime.now(UTC).isoformat()),
-                )
-        finally:
-            conn.close()
+        with closing(_connect(self.path)) as conn, conn:
+            conn.execute(
+                "INSERT INTO delivery_cursors(consumer, last_seq, updated_at) "
+                "VALUES (?, ?, ?) "
+                "ON CONFLICT(consumer) DO UPDATE SET "
+                "last_seq = MAX(delivery_cursors.last_seq, excluded.last_seq), "
+                "updated_at = excluded.updated_at",
+                (consumer, int(seq), datetime.now(UTC).isoformat()),
+            )
 
     def record_dead_letter(
         self,
@@ -446,75 +411,45 @@ class EventStore:
         attempts: int,
     ) -> int:
         now = datetime.now(UTC).isoformat()
-        conn = _connect(self.path)
-        try:
-            with conn:
-                cur = conn.execute(
-                    "INSERT INTO dead_letters("
-                    "consumer, seq, event_id, target, payload, error, attempts, "
-                    "created_at, last_attempt_at"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        consumer,
-                        int(event["seq"]),
-                        str(event["event_id"]),
-                        target,
-                        json.dumps(event, ensure_ascii=False, default=str),
-                        error,
-                        int(attempts),
-                        now,
-                        now,
-                    ),
-                )
-                return int(cur.lastrowid or 0)
-        finally:
-            conn.close()
+        with closing(_connect(self.path)) as conn, conn:
+            cur = conn.execute(
+                "INSERT INTO dead_letters("
+                "consumer, seq, event_id, target, payload, error, attempts, "
+                "created_at, last_attempt_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    consumer,
+                    int(event["seq"]),
+                    str(event["event_id"]),
+                    target,
+                    json.dumps(event, ensure_ascii=False, default=str),
+                    error,
+                    int(attempts),
+                    now,
+                    now,
+                ),
+            )
+            return int(cur.lastrowid or 0)
 
     def list_dead_letters(
         self, consumer: str | None = None, *, limit: int = 100
     ) -> list[dict[str, Any]]:
         if not self.path.is_file():
             return []
-        conn = _connect(self.path)
-        try:
-            if consumer is not None:
-                rows = conn.execute(
-                    "SELECT * FROM dead_letters WHERE consumer = ? "
-                    "ORDER BY id ASC LIMIT ?",
-                    (consumer, limit),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM dead_letters ORDER BY id ASC LIMIT ?",
-                    (limit,),
-                ).fetchall()
-            return [
-                {
-                    "id": int(row["id"]),
-                    "consumer": str(row["consumer"]),
-                    "seq": int(row["seq"]),
-                    "event_id": str(row["event_id"]),
-                    "target": str(row["target"]),
-                    "event": json.loads(row["payload"]),
-                    "error": str(row["error"]),
-                    "attempts": int(row["attempts"]),
-                    "created_at": str(row["created_at"]),
-                    "last_attempt_at": str(row["last_attempt_at"]),
-                }
-                for row in rows
-            ]
-        finally:
-            conn.close()
+        with closing(_connect(self.path)) as conn:
+            rows = conn.execute(
+                "SELECT id, consumer, seq, event_id, target, payload AS event, "
+                "error, attempts, created_at, last_attempt_at FROM dead_letters "
+                "WHERE ? IS NULL OR consumer = ? ORDER BY id ASC LIMIT ?",
+                (consumer, consumer, limit),
+            ).fetchall()
+        return [{**dict(row), "event": json.loads(row["event"])} for row in rows]
 
     def delete_dead_letter(self, row_id: int) -> None:
         if not self.path.is_file():
             return
-        conn = _connect(self.path)
-        try:
-            with conn:
-                conn.execute("DELETE FROM dead_letters WHERE id = ?", (row_id,))
-        finally:
-            conn.close()
+        with closing(_connect(self.path)) as conn, conn:
+            conn.execute("DELETE FROM dead_letters WHERE id = ?", (row_id,))
 
 
 class _Subscriber:
@@ -534,13 +469,38 @@ class _Subscriber:
             self.queue.put_nowait(event)
 
 
+async def _read_handshake(
+    reader: asyncio.StreamReader,
+) -> tuple[EventFilter, int] | None:
+    raw = await asyncio.wait_for(reader.readline(), timeout=5.0)
+    try:
+        handshake = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    since = handshake.get("since_seq", 0) if isinstance(handshake, dict) else 0
+    return EventFilter.from_dict(handshake), int(since) if isinstance(since, int) else 0
+
+
+async def _next_event(
+    sub: _Subscriber, eof: asyncio.Task[bytes]
+) -> dict[str, Any] | None:
+    get = asyncio.create_task(sub.queue.get())
+    done, _ = await asyncio.wait({get, eof}, return_when=asyncio.FIRST_COMPLETED)
+    if eof not in done:
+        return get.result()
+    get.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await get
+    return None
+
+
 class EventBus:
     """In-process non-blocking pub/sub with an asyncio Unix socket server."""
 
     def __init__(self, store: EventStore | None = None) -> None:
         self.store = store if store is not None else EventStore()
         self._subscribers: set[_Subscriber] = set()
-        self._client_tasks: set[asyncio.Task[None]] = set()
+        self._client_tasks: set[asyncio.Task[Any]] = set()
         self._server: asyncio.Server | None = None
         self._sock_path: Path | None = None
 
@@ -563,8 +523,7 @@ class EventBus:
         server, self._server = self._server, None
         for task in list(self._client_tasks):
             task.cancel()
-        if self._client_tasks:
-            await asyncio.gather(*list(self._client_tasks), return_exceptions=True)
+        await asyncio.gather(*list(self._client_tasks), return_exceptions=True)
         if server is not None:
             server.close()
             await server.wait_closed()
@@ -576,74 +535,63 @@ class EventBus:
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
-        current = asyncio.current_task()
-        if current is not None:
-            self._client_tasks.add(current)
-        sub: _Subscriber | None = None
-        eof_task: asyncio.Task[bytes] | None = None
+        task = asyncio.current_task()
+        assert task is not None
+        self._client_tasks.add(task)
         try:
-            raw = await asyncio.wait_for(reader.readline(), timeout=5.0)
-            if not raw:
-                return
-            try:
-                handshake = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                return
-            filt = EventFilter.from_dict(handshake)
-            since_seq = (
-                int(handshake.get("since_seq", 0))
-                if isinstance(handshake, dict)
-                and isinstance(handshake.get("since_seq", 0), int)
-                else 0
-            )
-            sub = _Subscriber(filt)
-            self._subscribers.add(sub)
-            last_sent = since_seq
-            if since_seq >= 0:
-                backlog, gap_oldest = await asyncio.to_thread(
-                    self.store.read_since, since_seq, limit=1000, filt=filt
-                )
-                if gap_oldest is not None:
-                    await _write_ndjson(
-                        writer, {"type": "gap", "oldest_seq": gap_oldest}
-                    )
-                for item in backlog:
-                    await _write_ndjson(writer, item)
-                    last_sent = max(last_sent, int(item["seq"]))
-            eof_task = asyncio.create_task(reader.read(1))
-            while True:
-                get_task = asyncio.create_task(sub.queue.get())
-                done, _ = await asyncio.wait(
-                    {get_task, eof_task}, return_when=asyncio.FIRST_COMPLETED
-                )
-                if eof_task in done:
-                    get_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await get_task
-                    break
-                event = get_task.result()
-                if sub.dropped:
-                    dropped, sub.dropped = sub.dropped, 0
-                    await _write_ndjson(writer, {"type": "lag", "dropped": dropped})
-                seq = int(event["seq"])
-                if seq <= last_sent:
-                    continue
-                await _write_ndjson(writer, event)
-                last_sent = seq
+            handshake = await _read_handshake(reader)
+            if handshake is not None:
+                await self._stream(reader, writer, *handshake)
         except (OSError, TimeoutError, asyncio.CancelledError):
             pass
         finally:
-            if eof_task is not None and not eof_task.done():
-                eof_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await eof_task
-            if sub is not None:
-                self._subscribers.discard(sub)
-            if current is not None:
-                self._client_tasks.discard(current)
+            self._client_tasks.discard(task)
             writer.close()
             with contextlib.suppress(OSError):
                 await writer.wait_closed()
+
+    async def _stream(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        filt: EventFilter,
+        since_seq: int,
+    ) -> None:
+        sub = _Subscriber(filt)
+        self._subscribers.add(sub)
+        eof: asyncio.Task[bytes] | None = None
+        try:
+            last_sent = since_seq
+            if since_seq >= 0:
+                last_sent = await self._replay(writer, filt, since_seq)
+            eof = asyncio.create_task(reader.read(1))
+            while (event := await _next_event(sub, eof)) is not None:
+                if sub.dropped:
+                    dropped, sub.dropped = sub.dropped, 0
+                    await _write_ndjson(writer, {"type": "lag", "dropped": dropped})
+                if int(event["seq"]) > last_sent:
+                    await _write_ndjson(writer, event)
+                    last_sent = int(event["seq"])
+        finally:
+            if eof is not None and not eof.done():
+                eof.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await eof
+            self._subscribers.discard(sub)
+
+    async def _replay(
+        self, writer: asyncio.StreamWriter, filt: EventFilter, since_seq: int
+    ) -> int:
+        backlog, gap_oldest = await asyncio.to_thread(
+            self.store.read_since, since_seq, limit=1000, filt=filt
+        )
+        if gap_oldest is not None:
+            await _write_ndjson(writer, {"type": "gap", "oldest_seq": gap_oldest})
+        last_sent = since_seq
+        for item in backlog:
+            await _write_ndjson(writer, item)
+            last_sent = max(last_sent, int(item["seq"]))
+        return last_sent
 
 
 async def _write_ndjson(writer: asyncio.StreamWriter, payload: dict[str, Any]) -> None:
@@ -750,17 +698,13 @@ def dispatch_pending(
     cursor = store.get_cursor(consumer)
     latest = store.latest_seq()
     items, gap_oldest = store.read_since(cursor, limit=limit, filt=filt)
-    delivered = 0
-    dead_lettered = 0
     if not items and latest > cursor:
         store.advance_cursor(consumer, latest)
+    attempts = max(max_retries, 1)
+    dead_lettered = 0
     for event in items:
-        seq = int(event["seq"])
-        last_error = ""
-        ok = False
-        attempts = 0
-        for attempt in range(1, max(max_retries, 1) + 1):
-            attempts = attempt
+        error = ""
+        for attempt in range(1, attempts + 1):
             try:
                 deliver(
                     url,
@@ -769,24 +713,20 @@ def dispatch_pending(
                     signing_secret=signing_secret,
                     timeout=timeout,
                 )
-                ok = True
                 break
             except Exception as exc:
-                last_error = str(exc)
+                error = str(exc)
                 if attempt < max_retries and retry_delay > 0:
                     time.sleep(retry_delay * attempt)
-        if ok:
-            store.advance_cursor(consumer, seq)
-            delivered += 1
         else:
-            store.record_dead_letter(consumer, event, url, last_error, attempts)
-            store.advance_cursor(consumer, seq)
+            store.record_dead_letter(consumer, event, url, error, attempts)
             dead_lettered += 1
+        store.advance_cursor(consumer, int(event["seq"]))
     return {
         "consumer": consumer,
         "cursor_before": cursor,
         "cursor_after": store.get_cursor(consumer),
-        "delivered": delivered,
+        "delivered": len(items) - dead_lettered,
         "dead_lettered": dead_lettered,
         "gap_oldest_seq": gap_oldest,
     }
