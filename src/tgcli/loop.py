@@ -12,6 +12,7 @@ import asyncio
 import concurrent.futures
 import contextlib
 import contextvars
+import functools
 import threading
 from collections.abc import Coroutine, Generator
 from typing import Any
@@ -69,68 +70,72 @@ def cancellable() -> Generator[CancelToken]:
         _cancel_var.reset(reset)
 
 
+def _settle[T](future: concurrent.futures.Future[T], task: asyncio.Task[T]) -> None:
+    if future.done():
+        return
+    if task.cancelled():
+        future.cancel()
+    elif (exc := task.exception()) is not None:
+        future.set_exception(exc)
+    else:
+        future.set_result(task.result())
+
+
+def _propagate_cancel(
+    loop: asyncio.AbstractEventLoop,
+    task: asyncio.Task[Any],
+    future: concurrent.futures.Future[Any],
+) -> None:
+    if future.cancelled() and not task.done() and not loop.is_closed():
+        loop.call_soon_threadsafe(task.cancel)
+
+
+def _start[T](
+    loop: asyncio.AbstractEventLoop,
+    coro: Coroutine[Any, Any, T],
+    ctx: contextvars.Context,
+    future: concurrent.futures.Future[T],
+    started: list[asyncio.Task[T]],
+) -> None:
+    if future.cancelled():
+        coro.close()
+        return
+    task = loop.create_task(coro, context=ctx)
+    started.append(task)
+    task.add_done_callback(functools.partial(_settle, future))
+    future.add_done_callback(functools.partial(_propagate_cancel, loop, task))
+
+
+async def _drain(started: list[asyncio.Task[Any]]) -> None:
+    for task in started:
+        if not task.done():
+            task.cancel()
+    if started:
+        await asyncio.wait(started)
+
+
 def run[T](coro: Coroutine[Any, Any, T]) -> T:
     """Run `coro` to completion and return its result."""
     if _loop is None:
         return asyncio.run(coro)
     target_loop = _loop
     token = _cancel_var.get()
-    if token is not None and token.cancelled:
-        coro.close()
-        raise KeyboardInterrupt
-    ctx = contextvars.copy_context()
     future: concurrent.futures.Future[T] = concurrent.futures.Future()
     started: list[asyncio.Task[T]] = []
-
-    def _schedule() -> None:
-        if future.cancelled():
-            coro.close()
-            return
-        task = target_loop.create_task(coro, context=ctx)
-        started.append(task)
-
-        def _finish(done_task: asyncio.Task[T]) -> None:
-            if future.done():
-                return
-            if done_task.cancelled():
-                future.cancel()
-            elif (exc := done_task.exception()) is not None:
-                future.set_exception(exc)
-            else:
-                future.set_result(done_task.result())
-
-        task.add_done_callback(_finish)
-        future.add_done_callback(
-            lambda fut: (
-                target_loop.call_soon_threadsafe(task.cancel)
-                if fut.cancelled() and not task.done() and not target_loop.is_closed()
-                else None
-            )
-        )
-
     if token is not None and not token.bind(future):
         coro.close()
         raise KeyboardInterrupt
-    target_loop.call_soon_threadsafe(_schedule)
-
-    async def _drain() -> None:
-        if started:
-            for task in started:
-                if not task.done():
-                    task.cancel()
-            await asyncio.wait(started)
-
+    target_loop.call_soon_threadsafe(
+        _start, target_loop, coro, contextvars.copy_context(), future, started
+    )
     try:
         return future.result()
-    except concurrent.futures.CancelledError:
+    except BaseException as exc:
         future.cancel()
-        asyncio.run_coroutine_threadsafe(_drain(), target_loop).result()
-        if token is not None and token.cancelled:
+        asyncio.run_coroutine_threadsafe(_drain(started), target_loop).result()
+        interrupted = token is not None and token.cancelled
+        if interrupted and isinstance(exc, concurrent.futures.CancelledError):
             raise KeyboardInterrupt from None
-        raise
-    except BaseException:
-        future.cancel()
-        asyncio.run_coroutine_threadsafe(_drain(), target_loop).result()
         raise
     finally:
         if token is not None:
