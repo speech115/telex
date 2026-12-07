@@ -303,8 +303,7 @@ def search(
     }
 
 
-def _message_select() -> str:
-    return """
+_MESSAGE_SELECT = """
         SELECT m.peer_id, m.message_id, m.date, m.from_id, m.text, m.edited_at,
                m.payload, t.text AS transcript, t.status AS transcript_status
         FROM messages AS m
@@ -312,6 +311,17 @@ def _message_select() -> str:
                                   AND t.message_id = m.message_id
         WHERE m.peer_id = ?
     """
+
+_AROUND_ID = (
+    " AND m.message_id < ? ORDER BY m.message_id DESC LIMIT ?",
+    " AND m.message_id >= ? ORDER BY m.message_id ASC LIMIT ?",
+)
+_AROUND_DATE = (
+    " AND julianday(m.date) <= julianday(?) "
+    "ORDER BY julianday(m.date) DESC, m.message_id DESC LIMIT ?",
+    " AND julianday(m.date) > julianday(?) "
+    "ORDER BY julianday(m.date) ASC, m.message_id ASC LIMIT ?",
+)
 
 
 def _read_rows(
@@ -325,41 +335,29 @@ def _read_rows(
     limit: int,
 ) -> list[sqlite3.Row]:
     date_sql, date_params = _date_parts(since, until)
-    base = _message_select() + date_sql
+    base = _MESSAGE_SELECT + date_sql
     if around_id is not None:
-        before = conn.execute(
-            base + " AND m.message_id < ? ORDER BY m.message_id DESC LIMIT ?",
-            [peer_id, *date_params, around_id, limit // 2],
-        ).fetchall()
-        after = conn.execute(
-            base + " AND m.message_id >= ? ORDER BY m.message_id ASC LIMIT ?",
-            [peer_id, *date_params, around_id, limit - limit // 2],
-        ).fetchall()
-        return sorted(
-            [*before, *after], key=lambda row: (row["date"] or "", row["message_id"])
+        center, (before_sql, after_sql) = around_id, _AROUND_ID
+    elif around_date is not None:
+        center, (before_sql, after_sql) = around_date.isoformat(), _AROUND_DATE
+    else:
+        return list(
+            reversed(
+                conn.execute(
+                    base
+                    + " ORDER BY julianday(m.date) DESC, m.message_id DESC LIMIT ?",
+                    [peer_id, *date_params, limit],
+                ).fetchall()
+            )
         )
-    if around_date is not None:
-        center = around_date.isoformat()
-        before = conn.execute(
-            base + " AND julianday(m.date) <= julianday(?) "
-            "ORDER BY julianday(m.date) DESC, m.message_id DESC LIMIT ?",
-            [peer_id, *date_params, center, limit // 2],
-        ).fetchall()
-        after = conn.execute(
-            base + " AND julianday(m.date) > julianday(?) "
-            "ORDER BY julianday(m.date) ASC, m.message_id ASC LIMIT ?",
-            [peer_id, *date_params, center, limit - limit // 2],
-        ).fetchall()
-        return sorted(
-            [*before, *after], key=lambda row: (row["date"] or "", row["message_id"])
-        )
-    return list(
-        reversed(
-            conn.execute(
-                base + " ORDER BY julianday(m.date) DESC, m.message_id DESC LIMIT ?",
-                [peer_id, *date_params, limit],
-            ).fetchall()
-        )
+    before = conn.execute(
+        base + before_sql, [peer_id, *date_params, center, limit // 2]
+    ).fetchall()
+    after = conn.execute(
+        base + after_sql, [peer_id, *date_params, center, limit - limit // 2]
+    ).fetchall()
+    return sorted(
+        [*before, *after], key=lambda row: (row["date"] or "", row["message_id"])
     )
 
 
@@ -375,12 +373,7 @@ def read(
 ) -> dict[str, Any]:
     if not str(chat).strip():
         raise PolicyError("archive read CHAT must be non-empty")
-    if around_id is not None and around_id <= 0:
-        raise PolicyError("archive read --around-id must be positive")
-    if around_id is not None and around_date is not None:
-        raise PolicyError(
-            "archive read accepts only one of --around-id or --around-date"
-        )
+    validate_read_centers(around_id, around_date)
     peer_id = search_mod.resolve_peer_id(conn, chat)
     identity = peers_mod.resolve(conn, peer_id)
     rows = _read_rows(
