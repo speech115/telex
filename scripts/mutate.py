@@ -19,12 +19,17 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import os
+import queue
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+from collections import defaultdict
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,6 +47,224 @@ SWAP: dict[type[ast.cmpop], type[ast.cmpop]] = {
     ast.NotIn: ast.In,
 }
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+FAST_BATCH_SIZE = 16
+SINGLE_PROC_LIMIT = 32
+FULL_FALLBACK_LIMIT = 250
+
+_BASELINE_ARGS: list[str] = []
+_BASELINE_ENV: dict[str, str] = {}
+
+COV_PLUGIN_SOURCE = '''"""Pytest plugin for sys.monitoring line coverage."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+import json
+import os
+from pathlib import Path
+import sys
+import time
+import pytest
+
+TARGETS: dict[str, str] = json.loads(os.environ.get("TGCLI_MUTATE_COV_TARGETS", "{}"))
+COV_DIR = os.environ.get("TGCLI_MUTATE_COV_DIR", "")
+_REALPATH_CACHE: dict[str, str | None] = {}
+_CODE_REL: dict[object, str] = {}
+_CURRENT_NODEID: str | None = None
+_CURRENT_LINES: set[tuple[str, int]] = set()
+_IMPORT_LINES: set[tuple[str, int]] = set()
+_LINE_TO_TESTS: dict[str, list[str]] = defaultdict(list)
+_DURATIONS: dict[str, float] = {}
+_TOOL_ID: int | None = None
+
+
+def _acquire_tool_id() -> int | None:
+    if not hasattr(sys, "monitoring") or not TARGETS or not COV_DIR:
+        return None
+    mon = sys.monitoring
+    for candidate in (mon.COVERAGE_ID, mon.PROFILER_ID, 4, 5):
+        if mon.get_tool(candidate) is None:
+            try:
+                mon.use_tool_id(candidate, "tgcli_mutate_cov")
+            except ValueError:
+                continue
+            return candidate
+    return None
+
+
+def _resolve(filename: str) -> str | None:
+    cached = _REALPATH_CACHE.get(filename)
+    if cached is not None or filename in _REALPATH_CACHE:
+        return cached
+    if filename.startswith("<"):
+        _REALPATH_CACHE[filename] = None
+        return None
+    rel = TARGETS.get(os.path.realpath(filename))
+    _REALPATH_CACHE[filename] = rel
+    return rel
+
+
+def _on_start(code: object, offset: int) -> object:
+    del offset
+    filename = getattr(code, "co_filename", "")
+    rel = _resolve(filename)
+    if rel is not None and _TOOL_ID is not None:
+        _CODE_REL[code] = rel
+        sys.monitoring.set_local_events(_TOOL_ID, code, sys.monitoring.events.LINE)
+    return sys.monitoring.DISABLE
+
+
+def _on_line(code: object, lineno: int) -> None:
+    rel = _CODE_REL.get(code)
+    if rel is None:
+        return
+    key = (rel, lineno)
+    if _CURRENT_NODEID is None:
+        _IMPORT_LINES.add(key)
+    else:
+        _CURRENT_LINES.add(key)
+
+
+def _install() -> None:
+    global _TOOL_ID
+    tid = _acquire_tool_id()
+    if tid is None:
+        return
+    _TOOL_ID = tid
+    mon = sys.monitoring
+    mon.register_callback(tid, mon.events.PY_START, _on_start)
+    mon.register_callback(tid, mon.events.LINE, _on_line)
+    mon.set_events(tid, mon.events.PY_START)
+
+
+_install()
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
+    global _CURRENT_NODEID, _CURRENT_LINES
+    del nextitem
+    prev_env = os.environ.get("TGCLI_MUTATE_NODEID")
+    nodeid = item.nodeid
+    _CURRENT_NODEID = nodeid
+    _CURRENT_LINES = set()
+    os.environ["TGCLI_MUTATE_NODEID"] = nodeid
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        _DURATIONS[nodeid] = time.monotonic() - started
+        for rel, line in _CURRENT_LINES:
+            _LINE_TO_TESTS[f"{rel}:{line}"].append(nodeid)
+        _CURRENT_LINES = set()
+        _CURRENT_NODEID = None
+        if prev_env is None:
+            os.environ.pop("TGCLI_MUTATE_NODEID", None)
+        else:
+            os.environ["TGCLI_MUTATE_NODEID"] = prev_env
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    del session, exitstatus
+    if _TOOL_ID is not None:
+        mon = sys.monitoring
+        mon.set_events(_TOOL_ID, 0)
+        mon.free_tool_id(_TOOL_ID)
+    if not COV_DIR:
+        return
+    payload = {
+        "durations": _DURATIONS,
+        "line_to_tests": dict(_LINE_TO_TESTS),
+        "import_lines": [[rel, line] for rel, line in sorted(_IMPORT_LINES)],
+    }
+    Path(COV_DIR, f"{os.getpid()}.json").write_text(json.dumps(payload))
+'''
+
+SITECUSTOMIZE_SOURCE = '''"""Subprocess sys.monitoring coverage recorder."""
+
+from __future__ import annotations
+
+import atexit
+import json
+import os
+from pathlib import Path
+import sys
+
+_NODEID = os.environ.get("TGCLI_MUTATE_NODEID", "")
+_COV_DIR = os.environ.get("TGCLI_MUTATE_COV_DIR", "")
+_TARGETS: dict[str, str] = json.loads(os.environ.get("TGCLI_MUTATE_COV_TARGETS", "{}"))
+_REALPATH_CACHE: dict[str, str | None] = {}
+_CODE_REL: dict[object, str] = {}
+_HITS: set[tuple[str, int]] = set()
+_TOOL_ID: int | None = None
+
+
+def _resolve(filename: str) -> str | None:
+    cached = _REALPATH_CACHE.get(filename)
+    if cached is not None or filename in _REALPATH_CACHE:
+        return cached
+    if filename.startswith("<"):
+        _REALPATH_CACHE[filename] = None
+        return None
+    rel = _TARGETS.get(os.path.realpath(filename))
+    _REALPATH_CACHE[filename] = rel
+    return rel
+
+
+def _on_start(code: object, offset: int) -> object:
+    del offset
+    filename = getattr(code, "co_filename", "")
+    rel = _resolve(filename)
+    if rel is not None and _TOOL_ID is not None:
+        _CODE_REL[code] = rel
+        sys.monitoring.set_local_events(_TOOL_ID, code, sys.monitoring.events.LINE)
+    return sys.monitoring.DISABLE
+
+
+def _on_line(code: object, lineno: int) -> None:
+    rel = _CODE_REL.get(code)
+    if rel is not None:
+        _HITS.add((rel, lineno))
+
+
+def _flush() -> None:
+    if _TOOL_ID is not None:
+        mon = sys.monitoring
+        mon.set_events(_TOOL_ID, 0)
+        mon.free_tool_id(_TOOL_ID)
+    if not _HITS or not _COV_DIR or not _NODEID:
+        return
+    payload = {
+        "durations": {},
+        "line_to_tests": {f"{rel}:{line}": [_NODEID] for rel, line in _HITS},
+        "import_lines": [],
+    }
+    Path(_COV_DIR, f"sub-{os.getpid()}.json").write_text(json.dumps(payload))
+
+
+def _install() -> None:
+    global _TOOL_ID
+    if not _NODEID or not _COV_DIR or not _TARGETS or not hasattr(sys, "monitoring"):
+        return
+    mon = sys.monitoring
+    for candidate in (mon.COVERAGE_ID, mon.PROFILER_ID, 4, 5):
+        if mon.get_tool(candidate) is None:
+            try:
+                mon.use_tool_id(candidate, "tgcli_mutate_sub")
+            except ValueError:
+                continue
+            _TOOL_ID = candidate
+            break
+    if _TOOL_ID is None:
+        return
+    mon.register_callback(_TOOL_ID, mon.events.PY_START, _on_start)
+    mon.register_callback(_TOOL_ID, mon.events.LINE, _on_line)
+    mon.set_events(_TOOL_ID, mon.events.PY_START)
+    atexit.register(_flush)
+
+
+_install()
+'''
 
 
 @dataclass(frozen=True)
@@ -51,6 +274,16 @@ class Mutant:
     before: str
     after: str
     source: str
+
+
+@dataclass(frozen=True)
+class CoverageMap:
+    line_to_tests: dict[tuple[str, int], tuple[str, ...]]
+    import_lines: frozenset[tuple[str, int]]
+    recorded_tests: int
+
+    def tests_for(self, path: str, line: int) -> tuple[str, ...]:
+        return self.line_to_tests.get((path, line), ())
 
 
 def changed_lines(base: str, paths: list[str]) -> dict[str, set[int]]:
@@ -123,13 +356,31 @@ def flips(node: ast.Compare | ast.BoolOp) -> list[ast.expr]:
     return result
 
 
-def run_suite(tree: Path, timeout: float) -> int:
+def _run_pytest(
+    tree: Path,
+    timeout: float,
+    pytest_args: list[str],
+    extra_env: dict[str, str] | None = None,
+) -> int:
+    home_dir = tree / "home"
+    home_dir.mkdir(exist_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("TGCLI_")}
-    env.update(PYTHONPATH=str(tree / "src"), HOME=str(tree / "home"))
+    pythonpath = str(tree / "src")
+    if extra_env and "PYTHONPATH_PREPEND" in extra_env:
+        pythonpath = f"{extra_env['PYTHONPATH_PREPEND']}{os.pathsep}{pythonpath}"
+    env.update(
+        PYTHONPATH=pythonpath,
+        HOME=str(home_dir),
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    if extra_env:
+        for key, value in extra_env.items():
+            if key != "PYTHONPATH_PREPEND":
+                env[key] = value
     try:
         return subprocess.run(
-            [sys.executable, "-m", "pytest", "-q", "-x", "-n", "auto"]
-            + ["-p", "no:cacheprovider", "tests", "--ignore=tests/live"],
+            [sys.executable, "-m", "pytest", "-q", "-x", "--no-header"]
+            + ["-p", "no:cacheprovider", *pytest_args],
             cwd=tree,
             env=env,
             capture_output=True,
@@ -139,7 +390,16 @@ def run_suite(tree: Path, timeout: float) -> int:
         return -1
 
 
+def run_suite(tree: Path, timeout: float) -> int:
+    """Run the full unskipped test suite inside scratch TREE."""
+    args = [*_BASELINE_ARGS, "-n", "auto", "--dist", "worksteal", "tests"]
+    args.append("--ignore=tests/live")
+    extra_env = dict(_BASELINE_ENV) if _BASELINE_ENV else None
+    return _run_pytest(tree, timeout, args, extra_env=extra_env)
+
+
 def killed(tree: Path, mutant: Mutant, timeout: float) -> bool:
+    """Return True if the full suite fails when MUTANT is applied to TREE."""
     target = tree / mutant.path
     original = target.read_text()
     target.write_text(mutant.source)
@@ -149,49 +409,289 @@ def killed(tree: Path, mutant: Mutant, timeout: float) -> bool:
         target.write_text(original)
 
 
+def _write_coverage_helper(
+    helper_dir: Path,
+    cov_dir: Path,
+    base_tree: Path,
+    target_paths: set[str],
+) -> dict[str, str]:
+    helper_dir.mkdir(parents=True, exist_ok=True)
+    cov_dir.mkdir(parents=True, exist_ok=True)
+    (helper_dir / "_mutate_cov.py").write_text(COV_PLUGIN_SOURCE)
+    (helper_dir / "sitecustomize.py").write_text(SITECUSTOMIZE_SOURCE)
+    target_map = {
+        os.path.realpath(str(base_tree / rel)): rel for rel in sorted(target_paths)
+    }
+    return {
+        "PYTHONPATH_PREPEND": str(helper_dir),
+        "TGCLI_MUTATE_COV_TARGETS": json.dumps(target_map),
+        "TGCLI_MUTATE_COV_DIR": str(cov_dir),
+    }
+
+
+def _load_coverage_map(cov_dir: Path) -> CoverageMap | None:
+    if not cov_dir.is_dir():
+        return None
+    durations: dict[str, float] = {}
+    raw_lines: dict[str, set[str]] = defaultdict(set)
+    import_lines: set[tuple[str, int]] = set()
+    for report in sorted(cov_dir.glob("*.json")):
+        data = json.loads(report.read_text())
+        for nodeid, elapsed in data.get("durations", {}).items():
+            durations[nodeid] = elapsed
+        for key, nodeids in data.get("line_to_tests", {}).items():
+            raw_lines[key].update(nodeids)
+        for rel, line in data.get("import_lines", []):
+            import_lines.add((rel, int(line)))
+    if not durations:
+        return None
+    line_to_tests: dict[tuple[str, int], tuple[str, ...]] = {}
+    for key, nodeids in raw_lines.items():
+        rel, line_str = key.rsplit(":", 1)
+        ordered = tuple(sorted(nodeids, key=lambda n: (durations.get(n, 999.0), n)))
+        line_to_tests[(rel, int(line_str))] = ordered
+    return CoverageMap(
+        line_to_tests=line_to_tests,
+        import_lines=frozenset(import_lines),
+        recorded_tests=len(durations),
+    )
+
+
+def _tracked_files() -> list[str]:
+    listing = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+    raw = subprocess.run(
+        listing,
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    ).stdout.decode()
+    return [name for name in filter(None, raw.split("\0")) if (ROOT / name).is_file()]
+
+
+def _copy_base_tree(base_tree: Path, files: list[str]) -> None:
+    base_tree.mkdir(parents=True, exist_ok=True)
+    for name in files:
+        dst = base_tree / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / name, dst)
+    (base_tree / "home").mkdir(exist_ok=True)
+
+
+def _create_worker_trees(
+    scratch: Path,
+    base_tree: Path,
+    files: list[str],
+    count: int,
+) -> list[Path]:
+    trees: list[Path] = []
+    for index in range(count):
+        worker_tree = scratch / f"worker-{index}"
+        worker_tree.mkdir(parents=True, exist_ok=True)
+        for name in files:
+            dst = worker_tree / name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            os.link(base_tree / name, dst)
+        (worker_tree / "home").mkdir(exist_ok=True)
+        trees.append(worker_tree)
+    return trees
+
+
+def _run_baseline(
+    base_tree: Path,
+    scratch: Path,
+    timeout: float,
+    target_paths: set[str],
+    collect_coverage: bool,
+) -> tuple[int, CoverageMap | None]:
+    global _BASELINE_ARGS, _BASELINE_ENV
+    cov_dir = scratch / "_mutate_cov_data"
+    if not collect_coverage:
+        return run_suite(base_tree, timeout), None
+    helper_dir = scratch / "_mutate_helper"
+    cov_env = _write_coverage_helper(helper_dir, cov_dir, base_tree, target_paths)
+    prev_args, prev_env = _BASELINE_ARGS, _BASELINE_ENV
+    _BASELINE_ARGS = ["-p", "_mutate_cov"]
+    _BASELINE_ENV = cov_env
+    try:
+        rc = run_suite(base_tree, timeout)
+    finally:
+        _BASELINE_ARGS = prev_args
+        _BASELINE_ENV = prev_env
+    if rc != 0:
+        return rc, None
+    return 0, _load_coverage_map(cov_dir)
+
+
+def _kill_with_coverage(
+    worker_tree: Path,
+    mutant: Mutant,
+    timeout: float,
+    coverage: CoverageMap | None,
+    verify_survivors: bool,
+    full_suite_lock: threading.Lock,
+) -> bool:
+    if coverage is None or (mutant.path, mutant.line) in coverage.import_lines:
+        with full_suite_lock:
+            return run_suite(worker_tree, timeout) != 0
+    covering = coverage.tests_for(mutant.path, mutant.line)
+    if not covering:
+        if verify_survivors:
+            with full_suite_lock:
+                return run_suite(worker_tree, timeout) != 0
+        return False
+    if len(covering) > FULL_FALLBACK_LIMIT:
+        with full_suite_lock:
+            return run_suite(worker_tree, timeout) != 0
+    fast_batch = covering[:FAST_BATCH_SIZE]
+    if _run_pytest(worker_tree, timeout, list(fast_batch)) != 0:
+        return True
+    rest = covering[FAST_BATCH_SIZE:]
+    if rest:
+        if len(rest) > SINGLE_PROC_LIMIT:
+            with full_suite_lock:
+                rc = _run_pytest(
+                    worker_tree, timeout, ["-n", "auto", "--dist", "worksteal", *rest]
+                )
+        else:
+            rc = _run_pytest(worker_tree, timeout, list(rest))
+        if rc != 0:
+            return True
+    if verify_survivors:
+        with full_suite_lock:
+            return run_suite(worker_tree, timeout) != 0
+    return False
+
+
+def _evaluate_mutant(
+    worker_pool: queue.Queue[Path],
+    base_tree: Path,
+    mutant: Mutant,
+    timeout: float,
+    coverage: CoverageMap | None,
+    verify_survivors: bool,
+    full_suite_lock: threading.Lock,
+) -> bool:
+    worker_tree = worker_pool.get()
+    try:
+        target = worker_tree / mutant.path
+        target.unlink()
+        target.write_text(mutant.source)
+        try:
+            home_dir = worker_tree / "home"
+            shutil.rmtree(home_dir, ignore_errors=True)
+            home_dir.mkdir(exist_ok=True)
+            return _kill_with_coverage(
+                worker_tree,
+                mutant,
+                timeout,
+                coverage,
+                verify_survivors,
+                full_suite_lock,
+            )
+        finally:
+            target.unlink()
+            os.link(base_tree / mutant.path, target)
+    finally:
+        worker_pool.put(worker_tree)
+
+
+def _default_jobs() -> int:
+    cpus = os.cpu_count() or 2
+    return max(1, min(6, cpus // 2))
+
+
+def _collect_candidates(base: str, paths: list[str]) -> list[Mutant]:
+    return [
+        mutant
+        for path, lines in sorted(changed_lines(base, paths).items())
+        if (ROOT / path).is_file()
+        for mutant in mutants(path, (ROOT / path).read_text(), lines)
+    ]
+
+
+def _run_batch(
+    batch: list[Mutant],
+    worker_trees: list[Path],
+    base_tree: Path,
+    timeout: float,
+    coverage: CoverageMap | None,
+    verify_survivors: bool,
+) -> int:
+    worker_pool: queue.Queue[Path] = queue.Queue()
+    for tree in worker_trees:
+        worker_pool.put(tree)
+    full_suite_lock = threading.Lock()
+    survived = 0
+    with ThreadPoolExecutor(max_workers=len(worker_trees)) as executor:
+        futures: list[tuple[Mutant, Future[bool]]] = [
+            (
+                mutant,
+                executor.submit(
+                    _evaluate_mutant,
+                    worker_pool,
+                    base_tree,
+                    mutant,
+                    timeout,
+                    coverage,
+                    verify_survivors,
+                    full_suite_lock,
+                ),
+            )
+            for mutant in batch
+        ]
+        for mutant, future in futures:
+            status = "killed" if future.result() else "SURVIVED"
+            survived += status == "SURVIVED"
+            where = f"{mutant.path}:{mutant.line}"
+            print(f"{status}\t{where}\t{mutant.before} -> {mutant.after}", flush=True)
+    return survived
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("paths", nargs="*", default=["src"])
     parser.add_argument("--base", default="origin/main")
     parser.add_argument("--limit", type=int, default=30)
     parser.add_argument("--timeout", type=float, default=300)
+    parser.add_argument("--jobs", "-j", type=int, default=_default_jobs())
+    parser.add_argument("--full", action="store_true")
+    parser.add_argument("--verify-survivors", action="store_true")
     args = parser.parse_args()
 
-    candidates = [
-        mutant
-        for path, lines in sorted(changed_lines(args.base, args.paths).items())
-        if (ROOT / path).is_file()
-        for mutant in mutants(path, (ROOT / path).read_text(), lines)
-    ]
+    candidates = _collect_candidates(args.base, args.paths)
     if not candidates:
         print(f"no comparison or and/or on lines changed since {args.base}")
         return 0
-    survived = 0
-    with tempfile.TemporaryDirectory(prefix="tgcli-mutate-") as scratch:
-        tree = Path(scratch)
-        listing = ["git", "ls-files", "-z", "--cached", "--others"]
-        tracked = subprocess.run(
-            [*listing, "--exclude-standard"],
-            cwd=ROOT,
-            check=True,
-            capture_output=True,
-        ).stdout.decode()
-        for name in filter(None, tracked.split("\0")):
-            if (ROOT / name).is_file():
-                (tree / name).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(ROOT / name, tree / name)
-        (tree / "home").mkdir()
-        if run_suite(tree, args.timeout) != 0:
+    batch = candidates[: args.limit]
+    target_paths = {mutant.path for mutant in batch}
+    files = _tracked_files()
+    with tempfile.TemporaryDirectory(prefix="tgcli-mutate-") as scratch_dir:
+        scratch = Path(scratch_dir)
+        base_tree = scratch / "base"
+        _copy_base_tree(base_tree, files)
+        rc, coverage = _run_baseline(
+            base_tree,
+            scratch,
+            args.timeout,
+            target_paths,
+            collect_coverage=not args.full,
+        )
+        if rc != 0:
             print("the unmutated suite fails in the scratch copy; nothing to measure")
             return 2
-        for mutant in candidates[: args.limit]:
-            status = "killed" if killed(tree, mutant, args.timeout) else "SURVIVED"
-            survived += status == "SURVIVED"
-            where = f"{mutant.path}:{mutant.line}"
-            print(f"{status}\t{where}\t{mutant.before} -> {mutant.after}", flush=True)
-    skipped = len(candidates) - min(len(candidates), args.limit)
+        worker_count = 1 if coverage is None else min(max(1, args.jobs), len(batch))
+        worker_trees = _create_worker_trees(scratch, base_tree, files, worker_count)
+        survived = _run_batch(
+            batch,
+            worker_trees,
+            base_tree,
+            args.timeout,
+            coverage,
+            args.verify_survivors,
+        )
+    skipped = len(candidates) - len(batch)
     tail = f", {skipped} not run (--limit)" if skipped else ""
-    print(f"{survived} of {min(len(candidates), args.limit)} survived{tail}")
+    print(f"{survived} of {len(batch)} survived{tail}")
     if survived:
         return 1
     return 3 if skipped else 0
