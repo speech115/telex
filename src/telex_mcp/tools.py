@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -552,6 +553,39 @@ def register(server: MCPServer) -> None:
     _register_write_tools(server)
 
 
+async def _download_first_image_from_dir(
+    target: Path, ref: str, message_id: int, acct: str
+) -> tuple[bytes, str] | None:
+    target.mkdir(parents=True, mode=0o700, exist_ok=True)
+    try:
+        downloaded = await tg(
+            "media",
+            "download",
+            "--output",
+            str(target),
+            "--",
+            ref,
+            message_id,
+            account=acct,
+        )
+        raw_items = downloaded.get("items") if isinstance(downloaded, dict) else None
+        paths = [
+            Path(item["path"])
+            for item in (raw_items or [])
+            if isinstance(item, dict) and item.get("path")
+        ]
+        for path in paths:
+            if not path.is_file():
+                continue
+            data = path.read_bytes()
+            image_format = image_type(data)
+            if image_format and len(data) <= MAX_IMAGE_BYTES:
+                return data, image_format
+        return None
+    finally:
+        shutil.rmtree(target, ignore_errors=True)
+
+
 def _register_read_tools(server: MCPServer) -> None:
     @server.tool(annotations=READ, structured_output=False)
     async def tg_accounts() -> str:
@@ -704,9 +738,17 @@ def _register_read_tools(server: MCPServer) -> None:
         kind = message.get("media_kind")
         raw_info = message.get("media_info")
         info = raw_info if isinstance(raw_info, dict) else {}
+        raw_items = message.get("media_items")
+        media_items = raw_items if isinstance(raw_items, list) else None
         if not kind:
             raise ToolError(f"message {message_id} has no media")
-        described = {"message_id": message_id, "media_kind": kind, "media_info": info}
+        described: dict[str, Any] = {
+            "message_id": message_id,
+            "media_kind": kind,
+            "media_info": info,
+        }
+        if media_items:
+            described["media_items"] = media_items
         shown_only = {
             **described,
             "note": "only photos and images up to 3.5 MB and 8000 px can be shown",
@@ -718,14 +760,23 @@ def _register_read_tools(server: MCPServer) -> None:
             or max(info.get("width") or 0, info.get("height") or 0) > MAX_IMAGE_SIDE
         ):
             return [out(shown_only, note)]
-        target = (
+        base_dir = (
             MEDIA_DIR
             / hashlib.sha256(f"{acct}:{ref}:{message_id}".encode()).hexdigest()[:24]
-            / "media"
         )
-        target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        base_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        multi = bool(media_items and len(media_items) > 1)
+        target = base_dir / ("items" if multi else "media")
 
         async def show() -> list:
+            if multi:
+                found_image = await _download_first_image_from_dir(
+                    target, ref, message_id, acct
+                )
+                if found_image is None:
+                    return [out(shown_only, note)]
+                data, image_format = found_image
+                return [out(described, note), Image(data=data, format=image_format)]
             if not target.exists():
                 await tg(
                     "media",

@@ -17,7 +17,7 @@
 
 Preconditions:
 
-- `com.tgcli.daemon` is running (`tg --json status` reports `keeper_alive: true`).
+- A `tg-serve` keeper or daemon is running on this host (`tg --json status` reports `keeper_alive: true`; on machines without a local 24/7 daemon, a single warm read spawns `tg-serve --keep 300`).
 - Both `~/.local/bin/tg` and `~/.local/bin/tg-py` exist.
 
 - **Kept read parity & latency.** Run `verify_tgcli.py shim-parity --account main --samples 5 --evidence "$TGCLI_VERIFY_EVIDENCE/shim-read-parity.json" -- --json read me --limit 5`. Expect `parity_ok: true`, `shim_exit == py_exit == 0`, and `shim_ms` measurably faster than `py_kept_ms`.
@@ -28,5 +28,5 @@ Preconditions:
 ## Gotchas
 
 - `shim/tg_fast.c` parses a subset of argv flags in C before deciding whether to hit the Unix socket or `execv` `tg-py`. Subtle flag combinations (e.g., `--account=main`, `--json` after subcommand, `--live`, `-v`, or non-ASCII arguments) are prime candidates for shim/Python divergence.
-- Never benchmark `TGCLI_KEEP=0` inside a tight loop while `com.tgcli.daemon` is active: each `TGCLI_KEEP=0` call forces the daemon to release and re-acquire the session lock.
+- Never benchmark `TGCLI_KEEP=0` inside a tight loop while a `tg-serve --daemon` is active on this host: each `TGCLI_KEEP=0` call forces the daemon to release and re-acquire the session lock.
 - Look at `shim.meta` mtime vs `tg-py` install time; stale `shim.meta` silently forces fallback to Python, hiding regressions in the fast path.

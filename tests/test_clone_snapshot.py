@@ -289,3 +289,41 @@ async def test_render_retracts_even_when_cast_updates_lack_breakdown(monkeypatch
     ]
     assert audits[-1][2] == {"message_id": 31, "status": "retracted"}
     assert any("did not reveal" in item.lower() for item in notes)
+
+
+@pytest.mark.asyncio
+async def test_render_rich_message_snapshot_keeps_body_and_attachment_names():
+    from tgcli.clone import fidelity
+
+    doc = types.Document(
+        id=501,
+        access_hash=1,
+        file_reference=b"r",
+        date=None,
+        mime_type="application/pdf",
+        size=100,
+        dc_id=1,
+        attributes=[types.DocumentAttributeFilename(file_name="report.pdf")],
+        thumbs=[],
+        video_thumbs=[],
+    )
+    rich = types.RichMessage(
+        blocks=[
+            types.PageBlockParagraph(text=types.TextPlain(text="Summary line")),
+            types.PageBlockDocument(
+                document_id=501,
+                caption=types.PageCaption(
+                    text=types.TextEmpty(), credit=types.TextEmpty()
+                ),
+            ),
+        ],
+        photos=[],
+        documents=[doc],
+    )
+    message = SimpleNamespace(id=99, media=None, rich_message=rich)
+    assert fidelity.supports(message) is True
+    text, entities, marker = await snapshot.render(None, message)
+    assert "Summary line" in text
+    assert "report.pdf" in text
+    assert entities == []
+    assert marker is None

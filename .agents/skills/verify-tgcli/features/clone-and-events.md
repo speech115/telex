@@ -19,7 +19,7 @@ Clone commands inspect clone state (`clone status`) and differentially verify mi
 Preconditions:
 
 - `verify_tgcli.py doctor --accounts main` returned `ok: true`.
-- `com.tgcli.daemon` is running (check `~/.local/state/tgcli/keep/events.sock` exists).
+- A local `tg-serve --daemon` is running on this host (check `~/.local/state/tgcli/keep/events.sock` exists; skip live `events tail` checks on machines where the 24/7 daemon runs on a separate host).
 
 - **Offline clone status.** Run `verify_tgcli.py probe -- --json clone status`. Exit `0`, `rpc_count: 0`, valid JSON with clone entries.
 - **Live clone differential verify.** Run `verify_tgcli.py probe --account main --profile-rpc --evidence "$TGCLI_VERIFY_EVIDENCE/clone-verify.json" -- --json clone verify -1003974013967 --limit 10` (or `TGCLI_LIVE_CLONE_CANARY=1 uv run --frozen pytest -q tests/live/test_live_clone_canary.py`). Exit `0`, `ok: true`, `missing: []`, `mismatches: []`.
