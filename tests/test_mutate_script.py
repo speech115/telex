@@ -11,6 +11,8 @@ from types import ModuleType
 
 import pytest
 
+from tgcli import registry
+
 SCRIPT = Path(__file__).parents[1] / "scripts" / "mutate.py"
 
 
@@ -260,3 +262,138 @@ def test_parallel_jobs_preserve_order_and_isolation(mutate, repo, monkeypatch, c
     assert lines[1] == "killed\tsrc/pkg/par.py:2\ta > 1 and b > 1 -> (a > 1 or b > 1)"
     assert lines[2] == "killed\tsrc/pkg/par.py:2\tb > 1 -> (b <= 1)"
     assert "0 of 3 survived" in lines[3]
+
+
+REGISTRY = (
+    "def _lazy(module, name):\n"
+    "    return lambda *args: None\n\n"
+    "def _handler(name):\n"
+    '    return _lazy("tgcli.handlers", name)\n\n'
+    "def _read(run, **kwargs):\n"
+    "    return run\n\n"
+    "COMMANDS: dict = {\n"
+    '    "read": _read(_handler("read"), prepare=None),\n'
+    '    "peek": _read(_handler("read")),\n'
+    '    "dialogs": dict(kind="read", run=_handler("dialogs")),\n'
+    '    "events tail": dict(run=_lazy("tgcli.commands.events", "tail")),\n'
+    "}\n"
+)
+
+
+def test_command_handlers_follow_the_registry_helpers(mutate):
+    assert mutate.command_handlers(REGISTRY) == {
+        "read": ("tgcli.handlers", "read"),
+        "peek": ("tgcli.handlers", "read"),
+        "dialogs": ("tgcli.handlers", "dialogs"),
+        "events tail": ("tgcli.commands.events", "tail"),
+    }
+
+
+def test_command_without_a_readable_handler_is_an_error_not_a_skip(
+    mutate, repo, monkeypatch, capsys
+):
+    _commit_repo(
+        repo,
+        {"src/tgcli/registry.py": 'COMMANDS = {"read": make_read()}\n'},
+        "add registry",
+    )
+    monkeypatch.setattr(mutate, "ROOT", repo)
+    monkeypatch.setattr(sys, "argv", ["mutate.py", "--commands"])
+
+    code = mutate.main()
+
+    assert code == 2
+    assert "cannot find the handler of 'read'" in capsys.readouterr().out
+
+
+def test_commands_mode_knocks_out_every_command_of_the_real_registry(mutate):
+    root = SCRIPT.parents[1]
+
+    found = mutate.command_handlers((root / mutate.REGISTRY).read_text())
+    labelled = [
+        command
+        for mutant in mutate.knockouts(root)
+        for command in mutant.before.split(", ")
+    ]
+
+    assert set(found) == set(registry.COMMANDS)
+    assert sorted(labelled) == sorted(registry.COMMANDS)
+
+
+def test_helper_that_fixes_the_function_is_not_read_as_a_module(mutate):
+    source = (
+        "def _run(module):\n"
+        '    return _lazy(module, "run")\n\n'
+        'COMMANDS = {"read": _run("tgcli.commands.read")}\n'
+    )
+
+    with pytest.raises(LookupError, match="cannot find the handler of 'read'"):
+        mutate.command_handlers(source)
+
+
+def test_handler_missing_from_its_module_is_an_error_not_a_skip(
+    mutate, repo, monkeypatch, capsys
+):
+    _commit_repo(
+        repo,
+        {
+            "src/tgcli/registry.py": (
+                'COMMANDS = {"read": dict(run=_lazy("tgcli.handlers", "read"))}\n'
+            ),
+            "src/tgcli/handlers.py": "def other(args):\n    return None\n",
+        },
+        "add registry",
+    )
+    monkeypatch.setattr(mutate, "ROOT", repo)
+    monkeypatch.setattr(sys, "argv", ["mutate.py", "--commands"])
+
+    code = mutate.main()
+
+    assert code == 2
+    assert "no statement to knock out in read" in capsys.readouterr().out
+
+
+def test_commands_mode_reports_a_command_no_test_would_miss(
+    mutate, repo, monkeypatch, capsys
+):
+    _commit_repo(
+        repo,
+        {
+            "src/tgcli/__init__.py": "",
+            "src/tgcli/commands/__init__.py": "",
+            "src/tgcli/registry.py": REGISTRY,
+            "src/tgcli/handlers.py": (
+                "def read(args):\n"
+                '    """Read."""\n'
+                "    return {'messages': []}\n\n\n"
+                "async def dialogs(args):\n"
+                "    return {'dialogs': []}\n"
+            ),
+            "src/tgcli/commands/events.py": "def tail(args):\n    return None\n",
+            "tests/test_commands.py": (
+                "import asyncio\n\n"
+                "from tgcli import handlers\n"
+                "from tgcli.commands import events\n\n"
+                "def test_read_returns_messages():\n"
+                "    assert handlers.read(None) == {'messages': []}\n\n"
+                "def test_dialogs_is_awaitable():\n"
+                "    asyncio.run(handlers.dialogs(None))\n\n"
+                "def test_tail_is_importable():\n"
+                "    assert callable(events.tail)\n"
+            ),
+        },
+        "add commands",
+    )
+    monkeypatch.setattr(mutate, "ROOT", repo)
+    monkeypatch.setattr(sys, "argv", ["mutate.py", "--commands", "--jobs", "1"])
+
+    code = mutate.main()
+    out = capsys.readouterr().out
+
+    assert code == 1
+    assert out.splitlines() == [
+        "SURVIVED\tsrc/tgcli/commands/events.py:2\tevents tail -> raise",
+        "killed\tsrc/tgcli/handlers.py:3\tread, peek -> raise",
+        "killed\tsrc/tgcli/handlers.py:7\tdialogs -> raise",
+        "1 of 3 survived",
+    ]
