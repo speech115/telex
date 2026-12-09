@@ -19,6 +19,7 @@ from tgcli.errors import (
     TgcliError,
 )
 from tgcli.messages import dialog_name, media_kind
+from tgcli.rich_message import extract_attachments
 from tgcli.tg_errors import FLOOD_ERRORS
 from tgcli.transfer import Progress
 
@@ -205,7 +206,8 @@ async def download_media_bulk(
             batch.add(task.result())
         return batch.hard_error is not None
 
-    async for message_id, found in _candidates(
+    used_paths: set[Path] = set()
+    async for message_id, attachment_index, found in _candidates(
         tg,
         entity,
         message_ids=message_ids,
@@ -222,9 +224,13 @@ async def download_media_bulk(
             chat=None if private_channel_id is not None else chat,
             message_id=message_id,
             private_channel_id=private_channel_id,
+            attachment_index=attachment_index,
         )
         unprefixed = media.safe_filename(found.filename, message_id)
         path = output_dir / f"{message_id}-{unprefixed}"
+        if path in used_paths and attachment_index is not None:
+            path = output_dir / f"{message_id}-{attachment_index + 1}-{unprefixed}"
+        used_paths.add(path)
         media._adopt_checkpoint(
             source,
             [output_dir / unprefixed, output_dir / f"media-{message_id}.bin"],
@@ -282,7 +288,7 @@ async def download_media_album(
         raise NotFoundError(f"downloadable media not found: {source.message_id}")
     grouped_id = getattr(anchor, "grouped_id", None)
     if grouped_id is None:
-        album = [anchor] if getattr(anchor, "media", None) else []
+        album = [anchor] if media.message_targets(anchor, anchor.id) else []
     else:
         low = max(1, source.message_id - ALBUM_NEIGHBOR_WINDOW)
         neighbors = await tg.get_messages(
@@ -319,14 +325,6 @@ async def download_media_album(
     )
 
 
-def _target(message) -> media._DownloadTarget:
-    return media._DownloadTarget(
-        media=message.media,
-        filename=media._message_filename(message, message.id),
-        size=media._message_size(message),
-    )
-
-
 def _before(message, since: datetime | None) -> bool:
     return since is not None and message.date is not None and message.date < since
 
@@ -339,8 +337,8 @@ async def _candidates(
     kind: str | None,
     since: datetime | None,
     preloaded_messages: list | None,
-) -> AsyncIterator[tuple[int, media._DownloadTarget | NotFoundError]]:
-    """Yield ``(message_id, target)``, or a NotFoundError for a missing id.
+) -> AsyncIterator[tuple[int, int | None, media._DownloadTarget | NotFoundError]]:
+    """Yield ``(message_id, attachment_index, target)``, or a NotFoundError.
 
     Explicit ids that are gone or carry no media fail one row each, so the
     caller records them and keeps going.
@@ -351,10 +349,10 @@ async def _candidates(
         ):
             if _before(message, since):
                 return
-            if (kind is None or media_kind(message) == kind) and getattr(
-                message, "media", None
-            ):
-                yield message.id, _target(message)
+            targets = media.message_targets(message, message.id, kind=kind)
+            multi = len(targets) > 1
+            for index, target in enumerate(targets):
+                yield message.id, (index if multi else None), target
         return
     fetched = (
         preloaded_messages
@@ -368,18 +366,32 @@ async def _candidates(
     for message_id in message_ids:
         message = by_id.get(message_id)
         if message is None:
-            yield message_id, NotFoundError(f"{missing} not found: {message_id}")
-        elif (kind is not None and media_kind(message) != kind) or _before(
-            message, since
-        ):
-            continue
-        elif not getattr(message, "media", None):
             yield (
                 message_id,
-                NotFoundError(f"downloadable media not found: {message_id}"),
+                None,
+                NotFoundError(f"{missing} not found: {message_id}"),
             )
+        elif _before(message, since):
+            continue
         else:
-            yield message_id, _target(message)
+            all_targets = media.message_targets(message, message_id)
+            if not all_targets:
+                if kind is not None:
+                    continue
+                yield (
+                    message_id,
+                    None,
+                    NotFoundError(f"downloadable media not found: {message_id}"),
+                )
+                continue
+            targets = (
+                all_targets
+                if kind is None
+                else media.message_targets(message, message_id, kind=kind)
+            )
+            multi = len(targets) > 1
+            for index, target in enumerate(targets):
+                yield message_id, (index if multi else None), target
 
 
 async def manifest(
@@ -401,19 +413,33 @@ async def manifest(
     ):
         if _before(message, since):
             break
-        found = media_kind(message)
-        if found is None or (kind is not None and found != kind):
+        if getattr(message, "media", None):
+            found = media_kind(message)
+            if found is None or (kind is not None and found != kind):
+                continue
+            file = getattr(message, "file", None)
+            items.append(
+                {
+                    "message_id": message.id,
+                    "type": found,
+                    "size": getattr(file, "size", None),
+                    "mime": getattr(file, "mime_type", None),
+                    "filename": getattr(file, "name", None),
+                }
+            )
             continue
-        file = getattr(message, "file", None)
-        items.append(
-            {
-                "message_id": message.id,
-                "type": found,
-                "size": getattr(file, "size", None),
-                "mime": getattr(file, "mime_type", None),
-                "filename": getattr(file, "name", None),
-            }
-        )
+        for attachment in extract_attachments(getattr(message, "rich_message", None)):
+            if kind is not None and attachment.kind != kind:
+                continue
+            items.append(
+                {
+                    "message_id": message.id,
+                    "type": attachment.kind,
+                    "size": attachment.size,
+                    "mime": attachment.mime,
+                    "filename": attachment.name,
+                }
+            )
     return {
         "dialog": {"id": entity.id, "name": dialog_name(entity, source)},
         "items": items,
