@@ -9,7 +9,7 @@ import shutil
 import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from telethon import errors as telethon_errors, functions
@@ -20,7 +20,9 @@ from tgcli.errors import (
     NotFoundError,
     PolicyError,
 )
+from tgcli.messages import media_kind
 from tgcli.output import note
+from tgcli.rich_message import RichAttachment, extract_attachments
 from tgcli.state_paths import ensure_parent_dir, state_dir
 from tgcli.transfer import (
     CHUNK_SIZE,
@@ -47,6 +49,7 @@ class MediaSource:
     message_id: int | None
     private_channel_id: int | None
     story_id: int | None = None
+    attachment_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -226,9 +229,51 @@ def _story_target(story, codec: str | None) -> _DownloadTarget:
     raise NotFoundError("story has no downloadable media")
 
 
-async def resolve_message(
+_RICH_FALLBACK_EXT = {
+    "photo": ".jpg",
+    "video": ".mp4",
+    "video_note": ".mp4",
+    "voice": ".ogg",
+    "audio": ".mp3",
+}
+
+
+def _rich_attachment_filename(attachment: RichAttachment, message_id: int) -> str:
+    if attachment.name:
+        return safe_filename(attachment.name, message_id)
+    ext = _RICH_FALLBACK_EXT.get(attachment.kind, ".bin")
+    return safe_filename(f"media-{message_id}{ext}", message_id)
+
+
+def message_targets(
+    message, message_id: int, *, kind: str | None = None
+) -> list[_DownloadTarget]:
+    """Return every downloadable target in ``message``, including ``RichMessage``."""
+    if getattr(message, "media", None):
+        if kind is not None and media_kind(message) != kind:
+            return []
+        return [
+            _DownloadTarget(
+                media=message.media,
+                filename=_message_filename(message, message_id),
+                size=_message_size(message),
+            )
+        ]
+    attachments = extract_attachments(getattr(message, "rich_message", None))
+    return [
+        _DownloadTarget(
+            media=attachment.media,
+            filename=_rich_attachment_filename(attachment, message_id),
+            size=attachment.size,
+        )
+        for attachment in attachments
+        if kind is None or attachment.kind == kind
+    ]
+
+
+async def resolve_message_targets(
     tg, source: MediaSource, account_alias: str, *, codec: str | None = None
-) -> tuple[object, _DownloadTarget]:
+) -> tuple[object, list[_DownloadTarget]]:
     try:
         if source.private_channel_id is not None:
             entity = await _resolve_private_entity(
@@ -248,18 +293,27 @@ async def resolve_message(
         )
         if not stories.stories:
             raise NotFoundError(f"story not found: {source.story_id}")
-        return entity, _story_target(stories.stories[0], codec)
+        return entity, [_story_target(stories.stories[0], codec)]
 
     if source.message_id is None:
         raise NotFoundError(f"invalid media source: {_source_label(source)}")
     message = await tg.get_messages(entity, ids=source.message_id)
-    if message is None or not getattr(message, "media", None):
+    targets = message_targets(message, source.message_id) if message is not None else []
+    if not targets:
         raise NotFoundError(f"downloadable media not found: {source.message_id}")
-    return entity, _DownloadTarget(
-        media=message.media,
-        filename=_message_filename(message, source.message_id),
-        size=_message_size(message),
+    return entity, targets
+
+
+async def resolve_message(
+    tg, source: MediaSource, account_alias: str, *, codec: str | None = None
+) -> tuple[object, _DownloadTarget]:
+    entity, targets = await resolve_message_targets(
+        tg, source, account_alias, codec=codec
     )
+    index = source.attachment_index or 0
+    if index < 0 or index >= len(targets):
+        raise NotFoundError(f"downloadable media not found: {source.message_id}")
+    return entity, targets[index]
 
 
 def _source_label(source: MediaSource) -> str:
@@ -270,7 +324,10 @@ def _source_label(source: MediaSource) -> str:
     )
     if source.story_id is not None:
         return f"story:{chat}:{source.story_id}"
-    return f"{chat}:{source.message_id}"
+    suffix = (
+        f"#{source.attachment_index}" if source.attachment_index is not None else ""
+    )
+    return f"{chat}:{source.message_id}{suffix}"
 
 
 def _state_paths(source: MediaSource) -> tuple[Path, Path]:
@@ -450,6 +507,16 @@ def _resume_offset(
     return offset
 
 
+def _unique_name(used: set[str], name: str, index: int) -> str:
+    candidate = name
+    if candidate in used:
+        stem = Path(name).stem
+        suffix = Path(name).suffix
+        candidate = f"{stem}-{index + 1}{suffix}"
+    used.add(candidate)
+    return candidate
+
+
 async def download_media(
     tg,
     source: MediaSource,
@@ -465,7 +532,22 @@ async def download_media(
         raise PolicyError("parallel media download count must be positive")
 
     if target is None:
-        _, target = await resolve_message(tg, source, account_alias, codec=codec)
+        _, targets = await resolve_message_targets(
+            tg, source, account_alias, codec=codec
+        )
+        if len(targets) > 1 and source.attachment_index is None:
+            return await _download_multi_targets(
+                tg,
+                source,
+                targets,
+                output=output,
+                parallel=parallel,
+                progress=progress,
+                account_alias=account_alias,
+                codec=codec,
+            )
+        index = source.attachment_index or 0
+        target = targets[index]
     with download_lock(source):
         return await _download_target(
             tg,
@@ -477,6 +559,55 @@ async def download_media(
             account_alias=account_alias,
             codec=codec,
         )
+
+
+async def _download_multi_targets(
+    tg,
+    source: MediaSource,
+    targets: list[_DownloadTarget],
+    *,
+    output: str | None,
+    parallel: int,
+    progress,
+    account_alias: str,
+    codec: str | None,
+) -> dict:
+    if output is not None:
+        output_dir = Path(output).expanduser()
+        if not output_dir.is_dir():
+            raise PolicyError(
+                f"message {source.message_id} has {len(targets)} attachments; "
+                "pass an existing output directory"
+            )
+    else:
+        output_dir = Path.home() / "Downloads"
+        output_dir.mkdir(parents=True, exist_ok=True)
+    fallback_id = source.message_id or 0
+    used: set[str] = set()
+    items: list[dict] = []
+    for index, item_target in enumerate(targets):
+        item_source = replace(source, attachment_index=index)
+        filename = _unique_name(
+            used, safe_filename(item_target.filename, fallback_id), index
+        )
+        with download_lock(item_source):
+            items.append(
+                await _download_target(
+                    tg,
+                    item_source,
+                    item_target,
+                    output=str(output_dir / filename),
+                    parallel=parallel,
+                    progress=progress,
+                    account_alias=account_alias,
+                    codec=codec,
+                )
+            )
+    return {
+        "source": _source_label(source),
+        "items": items,
+        "count": len(items),
+    }
 
 
 async def _download_target(

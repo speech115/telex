@@ -10,6 +10,8 @@ from telethon.helpers import add_surrogate
 from telethon.tl import types
 from telethon.tl.types import MessageEntityCustomEmoji
 
+from tgcli.rich_message import extract_attachments, render_text
+
 
 def _sender_name(message) -> str | None:
     sender = getattr(message, "sender", None)
@@ -43,7 +45,8 @@ def _permalink(entity, message_id: int) -> str | None:
 def media_kind(message) -> str | None:
     """Return the stable media category used by archive acquisition."""
     if not getattr(message, "media", None):
-        return None
+        attachments = extract_attachments(getattr(message, "rich_message", None))
+        return attachments[0].kind if attachments else None
     if getattr(message, "photo", None):
         return "photo"
     if getattr(message, "video_note", None):
@@ -61,16 +64,17 @@ def media_kind(message) -> str | None:
 
 def _media_info(message) -> dict | None:
     file = getattr(message, "file", None)
-    if file is None:
-        return None
-    return {
-        "name": getattr(file, "name", None),
-        "mime": getattr(file, "mime_type", None),
-        "size": getattr(file, "size", None),
-        "duration": getattr(file, "duration", None),
-        "width": getattr(file, "width", None),
-        "height": getattr(file, "height", None),
-    }
+    if file is not None:
+        return {
+            "name": getattr(file, "name", None),
+            "mime": getattr(file, "mime_type", None),
+            "size": getattr(file, "size", None),
+            "duration": getattr(file, "duration", None),
+            "width": getattr(file, "width", None),
+            "height": getattr(file, "height", None),
+        }
+    attachments = extract_attachments(getattr(message, "rich_message", None))
+    return attachments[0].to_info() if attachments else None
 
 
 def _voice_played(message) -> bool | None:
@@ -200,17 +204,33 @@ def body_text(message) -> str:
 
     ``updates.getChannelDifference`` yields patched ``Message`` objects whose
     ``.text`` property is ``None`` even when the TL ``message`` field holds the
-    body — live acceptance of ``tg changes`` hit this.
+    body — live acceptance of ``tg changes`` hit this. Telegram ``RichMessage``
+    objects carry their text inside ``rich_message.blocks`` while leaving
+    ``.message`` empty.
     """
     text = getattr(message, "text", None)
     if text is not None:
-        return text or ""
-    return getattr(message, "message", None) or ""
+        body = text or ""
+    else:
+        body = getattr(message, "message", None) or ""
+    if body:
+        return body
+    return render_text(getattr(message, "rich_message", None))
 
 
 def message_to_dict(message, entity=None) -> dict:
     edit_date = getattr(message, "edit_date", None)
-    return {
+    rich_attachments = (
+        []
+        if getattr(message, "media", None)
+        else extract_attachments(getattr(message, "rich_message", None))
+    )
+    media_name = (
+        type(message.media).__name__
+        if message.media
+        else ("RichMessage" if rich_attachments else None)
+    )
+    data = {
         "id": message.id,
         "date": message.date.isoformat() if message.date else None,
         "from": {
@@ -219,7 +239,7 @@ def message_to_dict(message, entity=None) -> dict:
             "username": getattr(getattr(message, "sender", None), "username", None),
         },
         "text": body_text(message),
-        "media": type(message.media).__name__ if message.media else None,
+        "media": media_name,
         "media_info": _media_info(message),
         "media_kind": media_kind(message),
         "voice_played": _voice_played(message),
@@ -235,3 +255,6 @@ def message_to_dict(message, entity=None) -> dict:
         "grouped_id": getattr(message, "grouped_id", None),
         "is_service": getattr(message, "action", None) is not None,
     }
+    if len(rich_attachments) > 1:
+        data["media_items"] = [item.to_info() for item in rich_attachments]
+    return data
