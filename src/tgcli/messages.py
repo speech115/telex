@@ -10,6 +10,12 @@ from telethon.helpers import add_surrogate
 from telethon.tl import types
 from telethon.tl.types import MessageEntityCustomEmoji
 
+from tgcli.media_extract import (
+    extract_buttons,
+    extract_factcheck,
+    extract_media_info,
+    extract_service_action,
+)
 from tgcli.rich_message import extract_attachments, render_text
 
 
@@ -73,6 +79,9 @@ def _media_info(message) -> dict | None:
             "width": getattr(file, "width", None),
             "height": getattr(file, "height", None),
         }
+    structured = extract_media_info(getattr(message, "media", None))
+    if structured is not None:
+        return structured
     attachments = extract_attachments(getattr(message, "rich_message", None))
     return attachments[0].to_info() if attachments else None
 
@@ -257,4 +266,19 @@ def message_to_dict(message, entity=None) -> dict:
     }
     if len(rich_attachments) > 1:
         data["media_items"] = [item.to_info() for item in rich_attachments]
+    service_action = extract_service_action(getattr(message, "action", None))
+    if service_action is not None:
+        data["service_action"] = service_action
+    buttons = extract_buttons(getattr(message, "reply_markup", None))
+    if buttons is not None:
+        data["buttons"] = buttons
+    views = getattr(message, "views", None)
+    if type(views) is int:
+        data["views"] = views
+    forwards = getattr(message, "forwards", None)
+    if type(forwards) is int:
+        data["forwards"] = forwards
+    factcheck = extract_factcheck(getattr(message, "factcheck", None))
+    if factcheck is not None:
+        data["factcheck"] = factcheck
     return data
