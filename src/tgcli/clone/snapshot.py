@@ -9,6 +9,7 @@ from telethon.tl import functions, types
 
 from tgcli import safety
 from tgcli.output import note
+from tgcli.rich_message import extract_attachments, render_text
 from tgcli.tg_errors import unless_refused
 
 BREAKDOWN_UNAVAILABLE = "распределение по вариантам недоступно"
@@ -237,6 +238,8 @@ async def render(
             [],
             None,
         )
+    if media is None and getattr(message, "rich_message", None) is not None:
+        return _rich_message_snapshot(message.rich_message), [], None
     assert isinstance(media, types.MessageMediaStory), (
         "render() requires fidelity.supports()"
     )
@@ -316,6 +319,18 @@ def _giveaway_results_snapshot(media: types.MessageMediaGiveawayResults) -> str:
     if stars:
         parts.append(f"Звёзд: {stars}")
     return "\n".join(parts)
+
+
+def _rich_message_snapshot(rich_message) -> str:
+    body = render_text(rich_message).strip()
+    attachments = extract_attachments(rich_message)
+    labels = [
+        item.name or item.kind for item in attachments if (item.name or item.kind)
+    ]
+    parts = [part for part in (body,) if part]
+    if labels:
+        parts.append(f"Вложения: {', '.join(labels)}")
+    return "\n\n".join(parts) or "RichMessage"
 
 
 def _paid_media_snapshot(media: types.MessageMediaPaidMedia, caption: str) -> str:

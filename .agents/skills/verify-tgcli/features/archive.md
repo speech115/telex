@@ -29,4 +29,4 @@ Preconditions:
 
 - `archive search` passes queries into SQLite FTS5; unescaped `-`, `:`, `"`, `*`, or `NOT` can trigger `sqlite3.OperationalError` (observed in `invocations.jsonl`).
 - `archive read` enforces `archive.limits:bounded` caps; verify whether the error message explains the cap clearly.
-- When `archive sync` runs concurrently with `com.tgcli.daemon` or another process, `session_file_lock` contention can occur.
+- When `archive sync` runs concurrently with a local `tg-serve --daemon` or another process, `session_file_lock` contention can occur.

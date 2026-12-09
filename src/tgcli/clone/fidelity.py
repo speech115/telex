@@ -88,7 +88,10 @@ def media_policy(media: object) -> MediaPolicy:
 
 def supports(message) -> bool:
     """True when the message travels as a rendered text snapshot."""
-    return media_policy(getattr(message, "media", None)) == MediaPolicy.SNAPSHOT
+    media = getattr(message, "media", None)
+    if media is None and getattr(message, "rich_message", None) is not None:
+        return True
+    return media_policy(media) == MediaPolicy.SNAPSHOT
 
 
 def is_inline_media(media: object) -> bool:

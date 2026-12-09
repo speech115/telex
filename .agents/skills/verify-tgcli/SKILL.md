@@ -16,7 +16,7 @@ Scripted verification harness for `tgcli` across its real user surfaces: the ins
 
 ## Launch
 
-`tgcli` is a short-lived CLI backed by an already-running user daemon (`com.tgcli.daemon` → `tg-serve --daemon`). Do **not** restart or kill `com.tgcli.daemon` during verification.
+`tgcli` is a short-lived CLI backed either by a background `tg-serve --daemon` (when hosted on this machine) or by on-demand `tg-serve --keep 300` (when the 24/7 daemon runs on another host such as a VPS). Do **not** restart or kill a running `tg-serve` daemon during verification, and do **not** create a second daemon on a machine whose 24/7 daemon runs elsewhere.
 
 1. Ensure the repo virtual environment and dev deps are synced (no network needed if `.venv` exists):
    ```bash
@@ -96,7 +96,7 @@ Store every JSON proof file in `$TGCLI_VERIFY_EVIDENCE` (outside scratch downloa
 
 ## Cleanup
 
-Remove only temporary scratch directories (`/tmp/tgcli-verify-scratch*`) created for downloaded media or compiled test shims. Never remove `$TGCLI_VERIFY_EVIDENCE`, and never kill `tg-serve` / `com.tgcli.daemon`:
+Remove only temporary scratch directories (`/tmp/tgcli-verify-scratch*`) created for downloaded media or compiled test shims. Never remove `$TGCLI_VERIFY_EVIDENCE`, and never kill a running `tg-serve` daemon:
 
 ```bash
 uv run --frozen python .agents/skills/verify-tgcli/scripts/verify_tgcli.py cleanup \
