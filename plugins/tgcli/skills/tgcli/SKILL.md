@@ -52,6 +52,12 @@ pass `--live` to force Telegram. Every flag of a command is in
   (`tg --json archive search ...` — zero Telegram RPCs); reserve live
   `tg search` for unarchived chats or recent messages, and never burst `search`
   or `read` in tight loops.
+- Keep tool output compact: pipe large `tg --json dialogs/read/search` calls
+  through `jq` (or a short `python3` filter) so stdout stays small and does not
+  truncate into a file. Messages expose optional `media_items` (multi-file
+  `RichMessage`), `buttons`, `views`/`forwards`, `service_action`, `factcheck`,
+  and structured `media_info` for polls, todos, contacts, geo/venue, stories,
+  and web previews.
 
 ## Commands
 
@@ -64,7 +70,7 @@ pass `--live` to force Telegram. Every flag of a command is in
 | Search everywhere | `tg --json search --all "query"` |
 | Chat details | `tg --json info CHAT [--full]` |
 | Resolve a peer | `tg --json resolve @user` or `+PHONE` |
-| Media list / download | `tg --json media manifest CHAT --type photo` · `tg --json media download LINK_OR_CHAT [ID] [--album] [--message-ids 1,2] [--type video] [--output DIR]` (also story links) |
+| Media list / download | `tg --json media manifest CHAT --type photo` · `tg --json media download LINK_OR_CHAT [ID] [--album] [--message-ids 1,2] [--type video] [--output DIR]` (also story links and multi-file `RichMessage`) |
 | Send | `tg --json send CHAT "TEXT" [--reply-to ID] [--topic ID] [--silent] [--file PATH --caption TEXT] [--format html]` |
 | Edit / delete | `tg --json edit CHAT ID "TEXT" [--format html]` · `tg --json delete CHAT ID` |
 | Forward (a file, any message) | `tg --json forward FROM_CHAT ID TO_CHAT [--copy] [--silent]`; `--copy` drops the "Forwarded from" header |
