@@ -134,6 +134,17 @@ class Tools(unittest.TestCase):
         self.assertEqual(blocks[1].mime_type, "image/jpeg")
         self.assertEqual(list(Path(f"{TMP}/media").rglob("media")), [])
 
+    def test_media_handles_multi_attachment_rich_message_photos_and_docs(self):
+        photo_blocks = call("tg_media", chat="Anna", message_id=77)
+        self.assertEqual([b.type for b in photo_blocks], ["text", "image"])
+        self.assertEqual(photo_blocks[1].mime_type, "image/jpeg")
+        self.assertIn("b.jpg", photo_blocks[0].text)
+
+        doc_blocks = call("tg_media", chat="Anna", message_id=78)
+        self.assertEqual([b.type for b in doc_blocks], ["text"])
+        self.assertIn("report.pdf", doc_blocks[0].text)
+        self.assertIn("notes.md", doc_blocks[0].text)
+
     def test_account_parameter_routes_reads_and_writes(self):
         args = self.echoed("tg_info", chat="@alice", account="vermassov")["argv"]
         self.assertEqual(args[args.index("--account") + 1], "vermassov")
