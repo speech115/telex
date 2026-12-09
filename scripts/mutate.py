@@ -10,9 +10,15 @@ review.
     uv run python scripts/mutate.py --base HEAD~3 --limit 20
     uv run python scripts/mutate.py --base 73945c3~1 src/tgcli/commands/send.py
 
+With --commands the mutants are whole commands instead: the handler of every
+entry in `tgcli.registry.COMMANDS` raises on its first statement, one handler
+at a time. A command that survives has no test that notices it is gone.
+
+    uv run python scripts/mutate.py --commands
+
 Exit 0 when every mutant was killed, 1 when one survived, 2 when the
-unmutated suite already fails in the scratch copy, 3 when none survived but
---limit left some mutants unrun.
+unmutated suite already fails in the scratch copy or a command's handler
+cannot be found, 3 when none survived but --limit left some mutants unrun.
 """
 
 from __future__ import annotations
@@ -46,6 +52,8 @@ SWAP: dict[type[ast.cmpop], type[ast.cmpop]] = {
     ast.In: ast.NotIn,
     ast.NotIn: ast.In,
 }
+REGISTRY = "src/tgcli/registry.py"
+KNOCKOUT = 'raise RuntimeError("knocked out by scripts/mutate.py")'
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 FAST_BATCH_SIZE = 16
 SINGLE_PROC_LIMIT = 32
@@ -356,6 +364,115 @@ def flips(node: ast.Compare | ast.BoolOp) -> list[ast.expr]:
     return result
 
 
+def command_handlers(registry: str) -> dict[str, tuple[str, str]]:
+    """The (module, function) behind each key of the registry's COMMANDS.
+
+    Reads the table as written: `_lazy("module", "function")`, or a helper
+    that returns `_lazy("module", name)`, in the `run` of each entry.
+    """
+    tree = ast.parse(registry)
+    helpers: dict[str, str] = {}
+    table: ast.Dict | None = None
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            for inner in ast.walk(node):
+                if isinstance(inner, ast.Return) and isinstance(inner.value, ast.Call):
+                    module, function = _lazy_arguments(inner.value)
+                    if module is not None and function is None:
+                        helpers[node.name] = module
+        elif isinstance(node, ast.Assign | ast.AnnAssign):
+            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            if isinstance(target, ast.Name) and target.id == "COMMANDS":
+                if isinstance(node.value, ast.Dict):
+                    table = node.value
+    if table is None:
+        raise LookupError(f"no COMMANDS table in {REGISTRY}")
+    found: dict[str, tuple[str, str]] = {}
+    for key, entry in zip(table.keys, table.values, strict=True):
+        command = _text(key)
+        if command is None:
+            raise LookupError(f"a COMMANDS key in {REGISTRY} is not a string literal")
+        handler = _handler_of(_run_argument(entry), helpers)
+        if handler is None:
+            raise LookupError(f"cannot find the handler of {command!r} in {REGISTRY}")
+        found[command] = handler
+    return found
+
+
+def _handler_of(
+    run: ast.Call | None, helpers: dict[str, str]
+) -> tuple[str, str] | None:
+    if run is None:
+        return None
+    module, function = _lazy_arguments(run)
+    if module is not None and function is not None:
+        return module, function
+    helper = helpers.get(_called(run) or "")
+    name = _text(run.args[0]) if len(run.args) == 1 else None
+    if helper is not None and name is not None:
+        return helper, name
+    return None
+
+
+def _called(call: ast.Call) -> str | None:
+    return call.func.id if isinstance(call.func, ast.Name) else None
+
+
+def _text(node: ast.expr | None) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _lazy_arguments(call: ast.Call) -> tuple[str | None, str | None]:
+    """The literal module and function of a `_lazy(module, function)` call."""
+    if _called(call) != "_lazy" or len(call.args) != 2:
+        return None, None
+    return _text(call.args[0]), _text(call.args[1])
+
+
+def _run_argument(entry: ast.expr) -> ast.Call | None:
+    if not isinstance(entry, ast.Call):
+        return None
+    named = [keyword.value for keyword in entry.keywords if keyword.arg == "run"]
+    run = named[0] if named else entry.args[0] if entry.args else None
+    return run if isinstance(run, ast.Call) else None
+
+
+def knock_out(source: str, function: str) -> tuple[int, str]:
+    """SOURCE with FUNCTION raising on its first statement, and that line."""
+    for node in ast.parse(source).body:
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        if node.name != function:
+            continue
+        body = node.body[1:] if ast.get_docstring(node) is not None else node.body
+        if not body:
+            break
+        rows = source.splitlines(keepends=True)
+        line = body[0].lineno
+        indent = " " * body[0].col_offset
+        rows.insert(line - 1, f"{indent}{KNOCKOUT}\n")
+        mutated = "".join(rows)
+        ast.parse(mutated)
+        return line, mutated
+    raise LookupError(f"no statement to knock out in {function}")
+
+
+def knockouts(root: Path) -> list[Mutant]:
+    """One mutant per command handler, labelled with the commands it runs."""
+    commands: dict[tuple[str, str], list[str]] = defaultdict(list)
+    handlers = command_handlers((root / REGISTRY).read_text())
+    for command, handler in handlers.items():
+        commands[handler].append(command)
+    found = []
+    for (module, function), names in commands.items():
+        path = f"src/{module.replace('.', '/')}.py"
+        line, mutated = knock_out((root / path).read_text(), function)
+        found.append(Mutant(path, line, ", ".join(names), "raise", mutated))
+    return sorted(found, key=lambda mutant: (mutant.path, mutant.line))
+
+
 def _run_pytest(
     tree: Path,
     timeout: float,
@@ -651,18 +768,32 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("paths", nargs="*", default=["src"])
     parser.add_argument("--base", default="origin/main")
-    parser.add_argument("--limit", type=int, default=30)
+    parser.add_argument("--limit", type=int)
     parser.add_argument("--timeout", type=float, default=300)
     parser.add_argument("--jobs", "-j", type=int, default=_default_jobs())
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--verify-survivors", action="store_true")
+    parser.add_argument(
+        "--commands",
+        action="store_true",
+        help="knock out each command's handler instead of mutating changed lines",
+    )
     args = parser.parse_args()
 
-    candidates = _collect_candidates(args.base, args.paths)
-    if not candidates:
-        print(f"no comparison or and/or on lines changed since {args.base}")
-        return 0
-    batch = candidates[: args.limit]
+    if args.commands:
+        try:
+            candidates = knockouts(ROOT)
+        except (LookupError, OSError, SyntaxError) as error:
+            print(f"cannot knock out the commands: {error}")
+            return 2
+        limit = args.limit
+    else:
+        candidates = _collect_candidates(args.base, args.paths)
+        if not candidates:
+            print(f"no comparison or and/or on lines changed since {args.base}")
+            return 0
+        limit = 30 if args.limit is None else args.limit
+    batch = candidates[:limit]
     target_paths = {mutant.path for mutant in batch}
     files = _tracked_files()
     with tempfile.TemporaryDirectory(prefix="tgcli-mutate-") as scratch_dir:
