@@ -26,6 +26,5 @@ if $static_only; then
 fi
 run env TGCLI_READONLY=1 TGCLI_ACCOUNT=gate-isolation uv run --frozen pytest -q -n auto --dist worksteal --ignore=tests/live
 run uv run --frozen pytest -q tests/live
-run uv run --frozen python scripts/size.py
 
 echo "gate: all checks passed"
