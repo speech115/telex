@@ -222,10 +222,8 @@ if not os.access(tg, os.X_OK):
 block = (
     "<!-- tgcli:begin -->\n"
     "## Telegram\n\n"
-    "For any Telegram task use `tg` / `telex` (Telex, formerly tgcli). Read the skill first: "
-    "`~/.agents/skills/tgcli/SKILL.md`. Never use other Telegram tools. "
-    "The old speech115/tg (tg-harness) is retired. If `tg` is missing or "
-    "not logged in, follow "
+    "For Telegram tasks in a shell, prefer `tg` / `telex` (Telex, formerly tgcli). Read the skill first: "
+    "`~/.agents/skills/tgcli/SKILL.md`. If `tg` is missing or not logged in, follow "
     "https://github.com/speech115/telex/blob/main/INSTALL_FOR_AGENTS.md.\n"
     "<!-- tgcli:end -->\n"
 )
