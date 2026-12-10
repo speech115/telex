@@ -271,9 +271,43 @@ def message_targets(
     ]
 
 
+class _MessageValueError(Exception):
+    """Carry a ValueError raised by get_messages past chatref.resolve_with."""
+
+    def __init__(self, original: ValueError) -> None:
+        super().__init__(original)
+        self.original = original
+
+
 async def resolve_message_targets(
     tg, source: MediaSource, account_alias: str, *, codec: str | None = None
 ) -> tuple[object, list[_DownloadTarget]]:
+    if (
+        source.private_channel_id is None
+        and source.story_id is None
+        and source.message_id is not None
+    ):
+        assert source.chat is not None
+        message_id = source.message_id
+
+        async def fetch(peer):
+            try:
+                message = await tg.get_messages(peer, ids=message_id)
+            except ValueError as exc:
+                raise _MessageValueError(exc) from None
+            return message, getattr(message, "chat", None)
+
+        try:
+            entity, message = await chatref.resolve_with(tg, source.chat, fetch)
+        except _MessageValueError as exc:
+            raise exc.original from None
+        except (ValueError, telethon_errors.ChannelPrivateError):
+            raise NotFoundError(f"dialog not found: {source.chat!r}") from None
+        targets = message_targets(message, message_id) if message is not None else []
+        if not targets:
+            raise NotFoundError(f"downloadable media not found: {message_id}")
+        return entity, targets
+
     try:
         if source.private_channel_id is not None:
             entity = await _resolve_private_entity(

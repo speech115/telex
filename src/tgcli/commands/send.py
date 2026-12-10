@@ -20,9 +20,13 @@ async def _entity(tg, chat: str):
         raise NotFoundError(f"dialog not found: {chat!r}") from None
 
 
-async def _input_peer(tg, chat: str, *, expected_peer_id: int | None = None):
+async def _input_peer(
+    tg, chat: str, *, expected_peer_id: int | None = None, entity=None
+):
     try:
-        return await chatref.resolve_input(tg, chat, expected_peer_id=expected_peer_id)
+        return await chatref.resolve_input(
+            tg, chat, expected_peer_id=expected_peer_id, entity=entity
+        )
     except ValueError:
         raise NotFoundError(f"dialog not found: {chat!r}") from None
 
@@ -141,7 +145,9 @@ async def send_message(
 
     message, entities = markup.render(body, fmt)
     entity = await _entity(tg, chat)
-    peer = await _input_peer(tg, chat, expected_peer_id=chatref.marked_peer_id(entity))
+    peer = await _input_peer(
+        tg, chat, expected_peer_id=chatref.marked_peer_id(entity), entity=entity
+    )
     random_id = confirm.random_id()
     safety.append_audit(
         "send",
@@ -210,10 +216,13 @@ async def forward_message(
         )
     destination = await _entity(tg, chat)
     source_peer = await _input_peer(
-        tg, from_chat, expected_peer_id=chatref.marked_peer_id(source)
+        tg, from_chat, expected_peer_id=chatref.marked_peer_id(source), entity=source
     )
     destination_peer = await _input_peer(
-        tg, chat, expected_peer_id=chatref.marked_peer_id(destination)
+        tg,
+        chat,
+        expected_peer_id=chatref.marked_peer_id(destination),
+        entity=destination,
     )
     random_id = confirm.random_id()
     safety.append_audit(

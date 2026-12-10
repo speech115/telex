@@ -109,15 +109,20 @@ async def resolve_with[T](
 
 async def _cached_peers(tg, ref) -> list[tuple[Any, Callable[[Any], bool]]]:
     if isinstance(ref, int) or ref.lower() in ("me", "self"):
+        if not hasattr(tg, "get_input_entity"):
+            return []
         peer, refusal = await unless_refused(tg.get_input_entity(ref))
         if refusal is not None:
             return []
         if isinstance(ref, int) and ref < 0 and await _input_peer_id(tg, peer) != ref:
             return []
         return [(peer, lambda entity: True)]
+    session = getattr(tg, "session", None)
+    if session is None:
+        return []
     return [
         (peer, _with_username(username))
-        for peer, username in cached_peers(tg.session, ref)
+        for peer, username in cached_peers(session, ref)
     ]
 
 
@@ -137,12 +142,20 @@ async def resolve_input(
     chat,
     *,
     expected_peer_id: int | None = None,
+    entity: Any = None,
 ) -> Any:
     """Resolve an input peer, checking negative marked ids and expected peer id."""
     ref = parse(chat) if isinstance(chat, str) else chat
     if isinstance(ref, int):
         safety.enforce_peer_allowed(ref)
-    peer = await tg.get_input_entity(ref)
+    peer = None
+    if isinstance(entity, types.TLObject):
+        try:
+            peer = utils.get_input_peer(entity)
+        except TypeError:
+            peer = None
+    if peer is None:
+        peer = await tg.get_input_entity(ref)
     if isinstance(peer, types.TLObject):
         actual = await _input_peer_id(tg, peer)
         safety.enforce_peer_allowed(actual)
