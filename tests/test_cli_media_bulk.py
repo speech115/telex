@@ -17,21 +17,6 @@ from tgcli.cli import main
 from tgcli.commands import media as media_cmd
 from tgcli.errors import ConfigError
 
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-
 
 def test_media_download_missing_explicit_id_continues_with_filters(
     config_env, monkeypatch, tmp_path, capsys

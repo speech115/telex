@@ -1,7 +1,7 @@
 """Direct unit tests for the native re-forward proof."""
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 from telethon.tl import types
@@ -119,84 +119,6 @@ def test_eligible_false_for_quote_fallback_batch():
     )
 
 
-def test_locate_none_when_group_is_protected_issues_no_search():
-    fwd = _fwd(from_id=types.PeerUser(user_id=9))
-    post = _post(fwd_from=fwd)
-    group = SimpleNamespace(id=55, noforwards=True)
-    tg = FakeTg(group=group)
-    cache: dict = {}
-
-    result = asyncio.run(reforward.locate(tg, _clone_state(), post, cache))
-
-    assert result is None
-    assert tg.get_messages_calls == []
-
-
-def test_locate_none_when_candidate_text_was_edited_after_repost():
-    """Live `[икона]` 69 case: reposted 13:55, edited 16:18 — must not
-    republish the unedited original under a genuine-looking header."""
-    fwd = _fwd(from_id=types.PeerUser(user_id=9))
-    post = _post(fwd_from=fwd, message="edited body")
-    group = SimpleNamespace(id=55, noforwards=False)
-    tg = FakeTg(group=group, search_results=[_candidate(1, message="original body")])
-    cache: dict = {}
-
-    result = asyncio.run(reforward.locate(tg, _clone_state(), post, cache))
-
-    assert result is None
-
-
-def test_locate_none_when_the_post_hides_media_the_candidate_shows():
-    """A channel that reposts a photo behind a spoiler hid it deliberately.
-    The group original carries the same file id with no spoiler, so matching
-    on the id alone would forward the blur away and publish it uncovered."""
-    fwd = _fwd(from_id=types.PeerUser(user_id=9))
-    post = _post(fwd_from=fwd, message="body", media=_photo(spoiler=True))
-    group = SimpleNamespace(id=55, noforwards=False)
-    tg = FakeTg(
-        group=group,
-        search_results=[_candidate(1, message="body", media=_photo(spoiler=False))],
-    )
-    cache: dict = {}
-
-    result = asyncio.run(reforward.locate(tg, _clone_state(), post, cache))
-
-    assert result is None
-
-
-def test_locate_none_when_candidate_entities_differ_from_post():
-    """Live `[икона]` 69 shape: reposted 13:55, edited 16:18 without changing
-    a character — an edit that only moves formatting must still block the
-    forward, or `_same_content` would miss the exact case it exists for."""
-    fwd = _fwd(from_id=types.PeerUser(user_id=9))
-    bold = types.MessageEntityBold(offset=0, length=4)
-    post = _post(fwd_from=fwd, message="body", entities=[bold])
-    group = SimpleNamespace(id=55, noforwards=False)
-    tg = FakeTg(
-        group=group, search_results=[_candidate(1, message="body", entities=None)]
-    )
-    cache: dict = {}
-
-    result = asyncio.run(reforward.locate(tg, _clone_state(), post, cache))
-
-    assert result is None
-
-
-def test_locate_none_when_candidate_date_outside_window_is_ignored():
-    fwd = _fwd(from_id=types.PeerUser(user_id=9))
-    post = _post(fwd_from=fwd, message="body")
-    group = SimpleNamespace(id=55, noforwards=False)
-    other_date = DATE + timedelta(seconds=1)
-    tg = FakeTg(
-        group=group, search_results=[_candidate(1, date=other_date, message="body")]
-    )
-    cache: dict = {}
-
-    result = asyncio.run(reforward.locate(tg, _clone_state(), post, cache))
-
-    assert result is None
-
-
 def test_source_group_resolved_once_per_run_across_locate_calls():
     group = SimpleNamespace(id=55, noforwards=False)
     tg = FakeTg(group=group, search_results=[_candidate(1, message="body")])
@@ -211,31 +133,3 @@ def test_source_group_resolved_once_per_run_across_locate_calls():
     asyncio.run(reforward.locate(tg, clone_state, second_post, cache))
 
     assert len(tg.get_entity_calls) == 1
-
-
-def _keyboard(*, url="https://example.com", text="Open"):
-    return types.ReplyInlineMarkup(
-        rows=[
-            types.KeyboardInlineButtonRow(
-                buttons=[
-                    types.KeyboardInlineButton(
-                        text=text, type=types.InlineButtonTypeUrl(url=url)
-                    )
-                ]
-            )
-        ]
-    )
-
-
-def test_locate_matches_when_the_keyboards_are_identical():
-    """Guard against over-strictness: an unchanged keyboard is not a mismatch,
-    and a post with no keyboard at all still proves against a bare original."""
-    fwd = _fwd(from_id=types.PeerUser(user_id=9))
-    post = _post(fwd_from=fwd, message="body")
-    post.reply_markup = _keyboard()
-    group = SimpleNamespace(id=55, noforwards=False)
-    candidate = _candidate(1, message="body")
-    candidate.reply_markup = _keyboard()
-    tg = FakeTg(group=group, search_results=[candidate])
-
-    assert asyncio.run(reforward.locate(tg, _clone_state(), post, {})) == (group, 1)

@@ -7,12 +7,11 @@ the first part as the caption and sends the rest as the next message.
 
 import json
 
-import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
 from tests.conftest import make_session_fake
-from tests.fakes.clone import SAMPLE, CloneReuploadClient, message, seed_clone
+from tests.fakes.clone import CloneReuploadClient, message, seed_clone
 from tgcli import safety
 from tgcli.cli import main
 from tgcli.clone import state
@@ -23,13 +22,6 @@ PHOTO = types.MessageMediaPhoto(photo=types.PhotoEmpty(id=7))
 
 def units(text):
     return len(text.encode("utf-16-le")) // 2
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
 
 
 class CaptionClient(CloneReuploadClient):

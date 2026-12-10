@@ -1,20 +1,10 @@
 import json
 from pathlib import Path
 
-import pytest
-
 from tests.conftest import FakeClient, make_session_fake
 from tests.fakes.media import StreamingClient, media_message, photo_media, real_message
 from tgcli.cli import main
 from tgcli.commands import media as media_cmd
-
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
 
 RESULT = {
     "source": "@channel:42",
@@ -23,13 +13,6 @@ RESULT = {
     "resumed": False,
     "parallel": 1,
 }
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
 
 
 def test_media_download_json_reports_progress_only_on_stderr(

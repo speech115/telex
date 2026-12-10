@@ -8,26 +8,9 @@ when the invocation never reached a command at all.
 import json
 import time
 
-import pytest
-
 from tgcli import __version__
 from tgcli.cli import main
 from tgcli.state_paths import state_dir
-
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
 
 
 def read_journal():

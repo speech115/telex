@@ -88,3 +88,55 @@ def test_doctor_names_the_failed_checks(config_env, capsys):
     failed = [key for key, value in report["checks"].items() if value is False]
     assert (code, report["alias"], report["ok"]) == (0, "main", False)
     assert failed == ["session_file", "lock_free"]
+
+
+def test_doctor_offline_does_not_open_client(config_env, monkeypatch, capsys):
+    from tgcli import session
+
+    _touch_session("main")
+
+    @asynccontextmanager
+    async def boom(account):
+        raise AssertionError("offline doctor must not open session.client")
+        yield
+
+    monkeypatch.setattr(session, "client", boom)
+
+    assert main(["doctor", "--account", "main", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    report = data["accounts"][0]
+    assert report["checks"]["authorized"] is None
+    assert report["checks"]["session_file"] is True
+    assert report["checks"]["state_writable"] is True
+    assert "state_size" in report["checks"]
+    assert "audit_perms_ok" in report["checks"]
+    assert report["checks"]["session_perms_ok"] is True
+    assert report["ok"] is True
+    assert data["ok"] is True
+
+
+@pytest.mark.parametrize(
+    ("cryptg", "libssl", "expected"),
+    [(object(), None, "cryptg"), (None, len, "libssl"), (None, None, "pyaes")],
+)
+def test_doctor_reports_the_aes_backend(
+    config_env, capsys, monkeypatch, cryptg, libssl, expected
+):
+    from telethon.crypto import aes
+
+    monkeypatch.setattr(aes, "cryptg", cryptg)
+    monkeypatch.setattr(aes.libssl, "decrypt_ige", libssl)
+    _touch_session("main")
+
+    assert main(["doctor", "--account", "main", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["runtime"]["aes"] == expected
+
+
+def test_doctor_flags_loose_session_file_modes(config_env, capsys):
+    _touch_session("main")
+    (state_paths.state_dir() / "sessions" / "main.session").chmod(0o644)
+
+    assert main(["doctor", "--account", "main", "--json"]) == 0
+    report = json.loads(capsys.readouterr().out)["accounts"][0]
+    assert report["checks"]["session_perms_ok"] is False
+    assert report["ok"] is False

@@ -16,17 +16,10 @@ from hypothesis import HealthCheck, given, settings, strategies as st
 from telethon import utils
 from telethon.tl import types
 from telethon.tl.custom import Dialog
+from telethon.tl.custom.message import Message
 
 from tests.conftest import FakeClient, make_session_fake, ns
 from tgcli.cli import main
-
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
 
 DATE = dt.datetime(2026, 7, 6, 10, 0, tzinfo=dt.UTC)
 
@@ -76,13 +69,6 @@ ENTITY_SCOPED = [
     (["search", "@peer", "hello"], ("dialog", "id")),
     (["info", "@peer"], ("id",)),
 ]
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
 
 
 def _message(entity):
@@ -150,3 +136,34 @@ def test_dialogs_emit_the_bot_api_peer_id(entity, config_env, monkeypatch, capsy
     data = _run(["dialogs"], capsys)
 
     assert [row["id"] for row in data["dialogs"]] == [utils.get_peer_id(entity)]
+
+
+def test_search_all_emits_the_marked_channel_and_sender_ids(
+    config_env, monkeypatch, capsys
+):
+    channel = types.Channel(
+        id=1234567890,
+        title="Chan",
+        photo=None,
+        date=None,
+        broadcast=True,
+        access_hash=0,
+        username="chan",
+    )
+    message = Message(
+        id=7,
+        peer_id=types.PeerChannel(channel.id),
+        from_id=types.PeerChannel(channel.id),
+        date=DATE,
+        message="needle",
+    )
+    client = ns(_self_id=999, _mb_entity_cache={}, parse_mode=None)
+    message._finish_init(client, {utils.get_peer_id(channel): channel}, None)
+    make_session_fake(monkeypatch, FakeClient(search_messages={"needle": [message]}))
+
+    data = _run(["search", "--all", "needle"], capsys)
+
+    [entry] = data["messages"]
+    marked = utils.get_peer_id(channel)
+    assert entry["dialog"]["id"] == marked
+    assert entry["from"]["id"] == marked

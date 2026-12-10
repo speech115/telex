@@ -264,6 +264,21 @@ def test_protected_content_is_never_forwarded_and_a_copy_names_its_author(
     )
 
 
+def test_forum_placement_only_reply_is_not_flattened():
+    clone_state = state.CloneState.new(
+        account_user_id=1, source_peer_id=2, source_title="src", source_kind="forum"
+    )
+    header = types.MessageReplyHeader(reply_to_msg_id=5, forum_topic=True)
+    msg = SimpleNamespace(
+        id=10, reply_to=header, media=None, noforwards=False, fwd_from=None
+    )
+    plan = transport.decide(
+        [msg], legs.posts(clone_state), SimpleNamespace(id=2, noforwards=False)
+    )
+    assert plan.mode == "forwarded"
+    assert plan.reply_flattened is False
+
+
 GROUPS = (None, 1, 2, 3)
 _STREAM_ITEM_POOL = tuple(
     (is_service and group is None, group)

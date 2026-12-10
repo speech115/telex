@@ -9,24 +9,9 @@ from tests.conftest import FakeClient, make_session_fake, ns
 from tgcli import safety
 from tgcli.cli import main
 
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
-
 WHEN = dt.datetime(2026, 11, 18, 9, 0, tzinfo=dt.UTC)
 CHAN_PEER = types.InputPeerChannel(channel_id=5, access_hash=50)
 ALICE_PEER = types.InputPeerUser(user_id=7, access_hash=70)
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
 
 
 class ForwardClient(FakeClient):

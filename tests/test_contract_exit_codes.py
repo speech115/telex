@@ -38,6 +38,12 @@ def test_error_classes_match_contract_table(exc_class, exit_code, code):
     assert exc_class.code == code
 
 
+def test_rate_limit_error_carries_details():
+    err = RateLimitError("flood", retry_after=42)
+    assert err.details == {"retry_after": 42}
+    assert str(err) == "flood"
+
+
 SAMPLE = """
 default_account = "main"
 

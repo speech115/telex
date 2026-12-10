@@ -11,20 +11,12 @@ from telethon.tl import functions, types
 
 from tests.conftest import make_session_fake
 from tests.fakes.clone import (
-    SAMPLE,
     CloneReuploadClient,
     message,
     seed_clone,
 )
 from tgcli.cli import main
 from tgcli.clone import reupload, state, topics
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
 
 
 class TieredClient(CloneReuploadClient):

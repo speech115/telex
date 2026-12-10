@@ -13,21 +13,6 @@ from tests.conftest import make_session_fake
 from tgcli import safety
 from tgcli.cli import main
 
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-
 
 class SendClient:
     def __init__(self):

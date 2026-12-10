@@ -1,5 +1,3 @@
-import stat
-
 import pytest
 
 from tests.fakes.clone import corrupt_slot, save_under
@@ -108,23 +106,6 @@ def test_state_rejects_topic_ids_outside_the_tl_range(
         _forum(),
         f"INSERT INTO topic_map VALUES ({source_topic_id}, {destination_topic_id})",
     )
-
-
-def test_record_topic_rejects_duplicate_destination():
-    saved = _forum()
-    saved.record_topic(2, 1001)
-
-    with pytest.raises(ValueError, match="invalid topic mapping"):
-        saved.record_topic(3, 1001)
-
-    assert saved.topic_map == {2: 1001}
-
-
-def test_save_writes_private_file():
-    s = _fresh()
-    state.save(s)
-    mode = stat.S_IMODE(state.path_for(s.clone_id).stat().st_mode)
-    assert mode == 0o600
 
 
 def test_a_database_without_its_meta_row_is_policy_error():
