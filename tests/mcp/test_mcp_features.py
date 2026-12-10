@@ -652,7 +652,7 @@ class Tasks(unittest.TestCase):
     def test_media_task_result_equals_the_inline_one(self):
         def normalized(result):
             return [
-                re.sub(r"[0-9a-f]{12}", "N", b.text)
+                re.sub(r"[0-9a-f]{8}", "N", b.text)
                 if b.type == "text"
                 else (b.mime_type, b.data)
                 for b in result.content

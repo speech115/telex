@@ -378,7 +378,7 @@ class EventsExtensionTests(unittest.TestCase):
             self.assertEqual(delivered["name"], "telegram.message_new")
             self.assertEqual(delivered["cursor"], "3")
             self.assertEqual(delivered["data"]["peer_id"], 3003)
-            self.assertIn("⟦untrusted:", delivered["data"]["text"])
+            self.assertIn("⟦u:", delivered["data"]["text"])
             signals = {s["signal"] for s in delivered["data"]["untrusted_signals"]}
             self.assertIn("ignore_instructions", signals)
             self.assertIn("exfiltration", signals)
@@ -544,5 +544,5 @@ class EventsExtensionTests(unittest.TestCase):
 
         polled, other_err = run(go_poll())
         self.assertEqual(len(polled["events"]), 1)
-        self.assertIn("⟦untrusted:", polled["events"][0]["data"]["text"])
+        self.assertIn("⟦u:", polled["events"][0]["data"]["text"])
         self.assertEqual(other_err.code, INVALID_PARAMS)
