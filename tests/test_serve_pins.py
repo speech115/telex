@@ -251,17 +251,21 @@ def test_on_update_queues_channel_edits_for_cloned_source():
     assert listener.clone_pending_edits == {"@src": [message]}
 
 
-def test_on_update_reads_denied_chats_once(env, monkeypatch):
+def test_on_update_uses_stat_cached_config_and_picks_up_new_deny_chats(
+    env, monkeypatch
+):
+    from tgcli import config as config_mod
+
     monkeypatch.delenv("TGCLI_READONLY", raising=False)
-    real = serve.safety.denied_peers
-    loads: list[int] = []
+    config_mod._CONFIG_CACHE.clear()
+    real_loads = config_mod.tomllib.loads
+    parses: list[int] = []
 
-    def counting(deny_chats=None):
-        if deny_chats is None:
-            loads.append(1)
-        return real(deny_chats)
+    def counting_loads(text):
+        parses.append(1)
+        return real_loads(text)
 
-    monkeypatch.setattr(serve.safety, "denied_peers", counting)
+    monkeypatch.setattr(config_mod.tomllib, "loads", counting_loads)
     store = events_mod.EventStore()
     listener = serve.Listener(
         "main", ["--account", "main"], event_bus=events_mod.EventBus(store)
@@ -272,7 +276,17 @@ def test_on_update_reads_denied_chats_once(env, monkeypatch):
         )
         asyncio.run(listener.on_update(update))
 
-    assert loads == [1]
+    assert parses == [1]
+    assert store.latest_seq() == 2
+
+    cfg_path = env / "config.toml"
+    cfg_path.write_text(cfg_path.read_text() + "\n[safety]\ndeny_chats = [7]\n")
+    blocked = types.UpdateShortMessage(
+        id=12, user_id=7, message="secret", pts=12, pts_count=1, date=None
+    )
+    asyncio.run(listener.on_update(blocked))
+
+    assert len(parses) == 2
     assert store.latest_seq() == 2
 
 

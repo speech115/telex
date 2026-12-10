@@ -872,7 +872,6 @@ class Listener:
         self._tg: Any = None
         self._transcribe_thread: threading.Thread | None = None
         self._syncing = False
-        self._deny_chats: frozenset[int] | None = None
         self.guard = threading.Lock()
         self._push_lock: asyncio.Lock | None = None
         self._push_lock_loop: asyncio.AbstractEventLoop | None = None
@@ -941,12 +940,10 @@ class Listener:
         bus = self.event_bus
         if bus is None or safety.readonly_env():
             return
-        if self._deny_chats is None:
-            self._deny_chats = safety.denied_peers()
         from tgcli import events as events_mod
 
         normalized = events_mod.normalize_update(
-            self.alias, update, deny_chats=self._deny_chats
+            self.alias, update, deny_chats=safety.denied_peers()
         )
         if normalized is not None:
             stored = await asyncio.to_thread(bus.store.append, normalized)
