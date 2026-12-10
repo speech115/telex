@@ -113,7 +113,7 @@ def test_keyboard_interrupt_journals_an_honest_row_and_propagates(
     config_env(tmp_path, monkeypatch)
     client = FakeClient(dialogs=[])
 
-    async def interrupted():
+    async def interrupted(*_args, **_kwargs):
         raise KeyboardInterrupt
         yield  # pragma: no cover
 

@@ -270,17 +270,21 @@ def _search_chat(
     safety.enforce_peer_allowed(peer_id)
     cleaned = archive_search_mod.validate_query(query)
     fts_query, _ = archive_search_mod.build_match(cleaned)
-    rows = conn.execute(
+    sql = (
         "SELECT m.date, m.payload "
         "FROM messages_fts f "
         "JOIN messages m "
         "  ON m.peer_id = f.peer_id AND m.message_id = f.message_id "
         "WHERE f.peer_id = ? AND messages_fts MATCH ? "
-        "ORDER BY m.message_id DESC",
-        (peer_id, fts_query),
-    ).fetchall()
+        "ORDER BY m.message_id DESC"
+    )
+    params: tuple[Any, ...] = (peer_id, fts_query)
+    if since is None:
+        sql += " LIMIT ?"
+        params = (peer_id, fts_query, limit + 1)
+    cursor = conn.execute(sql, params)
     found: list[dict[str, Any]] = []
-    for row in rows:
+    for row in cursor:
         msg_dt = _parse_iso(row["date"])
         if since is not None and msg_dt is not None and msg_dt < since:
             continue
@@ -397,7 +401,10 @@ def try_command(
 
     command = getattr(args, "command", None)
     role = getattr(args, "session_role", None)
-    listener_live = keep_mod.listener_alive(keep_mod.key(account.session, role))
+    listener_live = keep_mod.listener_alive(keep_mod.key(account.session, role)) or (
+        role is not None
+        and keep_mod.listener_alive(keep_mod.key(account.session, None))
+    )
     try:
         if command == "dialogs":
             return try_dialogs(

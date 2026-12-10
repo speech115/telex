@@ -1,5 +1,5 @@
 from telethon import errors as telethon_errors
-from telethon.tl import functions
+from telethon.tl import functions, types
 
 from tgcli import chatref
 from tgcli.errors import NotFoundError
@@ -105,12 +105,29 @@ def _capabilities(entity) -> dict[str, bool | None]:
 
 
 async def fetch_info_full(tg, chat: str) -> dict:
-    entity = await _entity(tg, chat)
+    async def fetch(peer):
+        if isinstance(peer, types.InputPeerChannel):
+            response = await tg(functions.channels.GetFullChannelRequest(channel=peer))
+            chats = getattr(response, "chats", None) or ()
+            seen = next(
+                (
+                    item
+                    for item in chats
+                    if getattr(item, "id", None) == peer.channel_id
+                ),
+                None,
+            )
+            return response.full_chat, seen
+        if getattr(peer, "broadcast", False) or getattr(peer, "megagroup", False):
+            response = await tg(functions.channels.GetFullChannelRequest(channel=peer))
+            return response.full_chat, peer
+        return None, None
+
+    try:
+        entity, full = await chatref.resolve_with(tg, chat, fetch)
+    except (ValueError, telethon_errors.ChannelPrivateError):
+        raise NotFoundError(f"dialog not found: {chat!r}") from None
     base = _info_from_entity(entity, chat)
-    full = None
-    if getattr(entity, "broadcast", False) or getattr(entity, "megagroup", False):
-        response = await tg(functions.channels.GetFullChannelRequest(channel=entity))
-        full = response.full_chat
     return {
         **base,
         "role": _role(entity),

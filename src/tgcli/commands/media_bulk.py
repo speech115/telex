@@ -272,32 +272,55 @@ async def download_media_album(
     """Download every media message belonging to ``source``'s Telegram album."""
     if source.message_id is None:
         raise NotFoundError(f"invalid media source: {media._source_label(source)}")
+    message_id = source.message_id
+    low = max(1, message_id - ALBUM_NEIGHBOR_WINDOW)
+    window_ids = list(range(low, message_id + ALBUM_NEIGHBOR_WINDOW + 1))
+
+    async def fetch_window(peer):
+        raw = await tg.get_messages(peer, ids=window_ids)
+        items = list(raw) if raw is not None else []
+        seen = next(
+            (
+                getattr(item, "chat", None)
+                for item in items
+                if item is not None and getattr(item, "chat", None) is not None
+            ),
+            None,
+        )
+        return items, seen
+
     try:
         if source.private_channel_id is not None:
             entity = await media._resolve_private_entity(
                 tg, source.private_channel_id, account_alias
             )
+            neighbors, _ = await fetch_window(entity)
         else:
             assert source.chat is not None
-            entity = await chatref.resolve(tg, source.chat)
-    except ValueError:
+            entity, neighbors = await chatref.resolve_with(
+                tg, source.chat, fetch_window
+            )
+    except (ValueError, telethon_errors.ChannelPrivateError):
         raise NotFoundError(f"dialog not found: {source.chat!r}") from None
 
-    anchor = await tg.get_messages(entity, ids=source.message_id)
+    anchor = next(
+        (
+            item
+            for item in neighbors
+            if item is not None and getattr(item, "id", None) == message_id
+        ),
+        None,
+    )
     if anchor is None:
-        raise NotFoundError(f"downloadable media not found: {source.message_id}")
+        raise NotFoundError(f"downloadable media not found: {message_id}")
     grouped_id = getattr(anchor, "grouped_id", None)
     if grouped_id is None:
         album = [anchor] if media.message_targets(anchor, anchor.id) else []
     else:
-        low = max(1, source.message_id - ALBUM_NEIGHBOR_WINDOW)
-        neighbors = await tg.get_messages(
-            entity, ids=list(range(low, source.message_id + ALBUM_NEIGHBOR_WINDOW + 1))
-        )
         album = sorted(
             (
                 item
-                for item in neighbors or ()
+                for item in neighbors
                 if item is not None
                 and getattr(item, "grouped_id", None) == grouped_id
                 and getattr(item, "media", None)
@@ -305,7 +328,7 @@ async def download_media_album(
             key=lambda item: item.id,
         )
     if not album:
-        raise NotFoundError(f"downloadable media not found: {source.message_id}")
+        raise NotFoundError(f"downloadable media not found: {message_id}")
 
     chat_label = (
         f"-100{source.private_channel_id}"
@@ -402,17 +425,25 @@ async def manifest(
     since: datetime | None = None,
     limit: int = 100,
 ) -> dict:
+    async def fetch(peer):
+        found = []
+        seen = None
+        async for message in tg.iter_messages(
+            peer, limit=limit, wait_time=pace.INTERACTIVE_PAGE_WAIT
+        ):
+            seen = seen or getattr(message, "chat", None)
+            if _before(message, since):
+                break
+            found.append(message)
+        return found, seen
+
     try:
-        entity = await chatref.resolve(tg, source)
+        entity, messages = await chatref.resolve_with(tg, source, fetch)
     except (ValueError, telethon_errors.ChannelPrivateError):
         raise NotFoundError(f"dialog not found: {source!r}") from None
 
     items = []
-    async for message in tg.iter_messages(
-        entity, limit=limit, wait_time=pace.INTERACTIVE_PAGE_WAIT
-    ):
-        if _before(message, since):
-            break
+    for message in messages:
         if getattr(message, "media", None):
             found = media_kind(message)
             if found is None or (kind is not None and found != kind):

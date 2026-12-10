@@ -15,8 +15,17 @@ async def fetch_dialogs(
     dialogs = []
     more = False
     denied = safety.denied_peers()
-    async for dialog in tg.iter_dialogs():
+    skipped_denied = 0
+    unfiltered = not unread_only and kind is None
+    fetch_limit = limit + 1 + len(denied) if unfiltered else None
+    stream = (
+        tg.iter_dialogs(limit=fetch_limit)
+        if fetch_limit is not None
+        else tg.iter_dialogs()
+    )
+    async for dialog in stream:
         if dialog.id in denied:
+            skipped_denied += 1
             continue
         mentions = (
             getattr(getattr(dialog, "dialog", None), "unread_mentions_count", 0) or 0
@@ -39,4 +48,14 @@ async def fetch_dialogs(
                 "last_message_at": dialog.date.isoformat() if dialog.date else None,
             }
         )
+        if unfiltered and len(dialogs) >= limit:
+            total = getattr(stream, "total", None)
+            if isinstance(total, int):
+                remaining_on_server = total - (len(dialogs) + skipped_denied)
+                if remaining_on_server <= 0:
+                    more = False
+                    break
+                if remaining_on_server > len(denied) - skipped_denied:
+                    more = True
+                    break
     return {"dialogs": dialogs, "more": more}
