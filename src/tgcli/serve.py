@@ -37,7 +37,7 @@ from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Any, assert_never
+from typing import IO, TYPE_CHECKING, Any, assert_never
 
 from telethon import events, utils as telethon_utils
 from telethon.tl import types
@@ -46,7 +46,6 @@ from tgcli import (
     atomic,
     cli,
     env as env_mod,
-    events as events_mod,
     keep as keep_mod,
     loop,
     output,
@@ -55,12 +54,29 @@ from tgcli import (
     safety,
     session,
 )
-from tgcli.archive import live_push
-from tgcli.commands import archive as archive_commands
 from tgcli.config import Account, Config, load_config, resolve_account
 from tgcli.errors import ConfigError, TgcliError
 from tgcli.parser import build_parser, command_path
 from tgcli.state_paths import ensure_state_dir
+
+if TYPE_CHECKING:
+    from tgcli import events as events_mod
+
+_LAZY_MODULES = {
+    "events_mod": "tgcli.events",
+    "live_push": "tgcli.archive.live_push",
+    "archive_commands": "tgcli.commands.archive",
+}
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_MODULES.get(name)
+    if target is not None:
+        module = importlib.import_module(target)
+        globals()[name] = module
+        return module
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 RESERVED_FLAGS = frozenset({"--account", "--session-role"})
 
@@ -691,6 +707,8 @@ _CHANNEL_UPDATES = (types.UpdateNewChannelMessage, types.UpdateEditChannelMessag
 
 def _archived_channels(alias: str) -> frozenset[int]:
     """Peer ids of the groups and channels opted into this account's archive."""
+    from tgcli.commands import archive as archive_commands
+
     path = archive_commands.db_path(alias)
     if not path.is_file():
         return frozenset()
@@ -706,6 +724,8 @@ def _archived_channels(alias: str) -> frozenset[int]:
 
 
 def _account_user_id_from_archive(alias: str) -> int | None:
+    from tgcli.commands import archive as archive_commands
+
     path = archive_commands.db_path(alias)
     if not path.is_file():
         return None
@@ -890,6 +910,8 @@ class Listener:
             syncing = self._syncing
         outcome = "fallback"
         if not syncing:
+            from tgcli.archive import live_push
+
             async with self._get_push_lock():
                 outcome = await asyncio.to_thread(
                     live_push.apply_push, self.alias, update, self.channels
@@ -919,6 +941,8 @@ class Listener:
             return
         if self._deny_chats is None:
             self._deny_chats = safety.denied_peers()
+        from tgcli import events as events_mod
+
         normalized = events_mod.normalize_update(
             self.alias, update, deny_chats=self._deny_chats
         )
@@ -1148,6 +1172,8 @@ def daemon(
         mark = keep_mod.fingerprint()
         parser = build_parser()
         workers: dict[str, threading.Thread] = {}
+        from tgcli import events as events_mod
+
         bus = events_mod.EventBus()
         last_shim_meta: str | None = None
         with _own_loop("tg-daemon-loop"), output.thread_local_streams():

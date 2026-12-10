@@ -7,7 +7,6 @@ import os
 import sys
 from urllib.parse import urlsplit
 
-import uvicorn
 from mcp.server.auth.settings import (
     AuthSettings,
     ClientRegistrationOptions,
@@ -197,6 +196,8 @@ def main() -> None:
         return
     public_url = os.environ["TG_MCP_PUBLIC_URL"].rstrip("/")
     port = int(os.environ.get("TG_MCP_PORT", "8765"))
+    import uvicorn
+
     uvicorn.run(
         http_app(build(public_url), public_url, port),
         host="127.0.0.1",

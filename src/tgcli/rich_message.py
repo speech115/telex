@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from telethon.tl import types
 
-from tgcli.transfer import best_photo_size, photo_best_byte_size
+from tgcli.media_extract import best_photo_size, photo_best_byte_size
 
 
 @dataclass(frozen=True)
