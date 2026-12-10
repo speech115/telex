@@ -91,6 +91,8 @@ async def resolve_with[T](
     if isinstance(ref, int):
         safety.enforce_peer_allowed(ref)
     for peer, fits in await _cached_peers(tg, ref):
+        if safety.is_peer_denied(await _input_peer_id(tg, peer)):
+            continue
         answer, _ = await unless_refused(fetch(peer))
         if answer is None:
             continue

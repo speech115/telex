@@ -295,3 +295,99 @@ def test_fast_invoke_kept_json_bypasses_cli_main_and_logs_invocation(env, monkey
     journal = env / "state" / "invocations.jsonl"
     rows = [json.loads(line) for line in journal.read_text().splitlines()]
     assert any(row["command"] == "dialogs" and row["exit_code"] == 0 for row in rows)
+
+
+def test_serve_reloads_deny_chats_between_mux_requests(env, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from tgcli.archive import dialogs_cache, store as store_mod
+    from tgcli.commands import archive as archive_cmd
+
+    conn = store_mod.connect(archive_cmd.db_path("main"))
+    try:
+        synced_at = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
+        with conn:
+            for peer_id, title, username in (
+                (7, "Alice", "alice"),
+                (99, "Secret", "sec"),
+            ):
+                store_mod.upsert_sync_state(
+                    conn,
+                    peer_id,
+                    oldest_id=1,
+                    newest_id=1,
+                    more=False,
+                    kind="user",
+                    title=title,
+                    username=username,
+                    chat_ref=f"@{username}",
+                )
+            dialogs_cache.ensure_tables(conn)
+            conn.executemany(
+                "INSERT INTO dialogs_cache("
+                "peer_id, rank, name, kind, username, unread, mentions, "
+                "last_message_at, updated_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (7, 0, "Alice", "user", "alice", 0, 0, synced_at, synced_at),
+                    (99, 1, "Secret", "user", "sec", 1, 0, synced_at, synced_at),
+                ],
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO dialogs_cache_meta("
+                "id, updated_at, fetched_limit, has_more"
+                ") VALUES (1, ?, 10, 0)",
+                (synced_at,),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO account_sync (id, last_sync_at, gap_json) "
+                "VALUES (1, ?, NULL)",
+                (synced_at,),
+            )
+    finally:
+        conn.close()
+
+    install(monkeypatch, ConnectingClient(dialogs=[]))
+    first_replied = threading.Event()
+    written: list[dict] = []
+
+    class SignalingReplies(io.StringIO):
+        def write(self, s: str) -> int:
+            n = super().write(s)
+            for line in s.splitlines():
+                if line.strip():
+                    row = json.loads(line)
+                    written.append(row)
+                    if row.get("id") == "r1":
+                        first_replied.set()
+            return n
+
+    def request_stream():
+        yield (
+            json.dumps({"id": "r1", "argv": ["dialogs", "--limit", "10"], "raw": True})
+            + "\n"
+        )
+        assert first_replied.wait(timeout=5.0)
+        cfg_path = env / "config.toml"
+        cfg_path.write_text(cfg_path.read_text() + "\n[safety]\ndeny_chats = [99]\n")
+        yield (
+            json.dumps({"id": "r2", "argv": ["dialogs", "--limit", "10"], "raw": True})
+            + "\n"
+        )
+
+    replies = SignalingReplies()
+    code = serve.serve(None, None, request_stream(), replies)
+    assert code == 0
+
+    by_id = {row["id"]: row for row in written if "id" in row}
+    assert [d["id"] for d in by_id["r1"]["data"]["dialogs"]] == [7, 99]
+    assert [d["id"] for d in by_id["r2"]["data"]["dialogs"]] == [7]
+
+
+def test_serve_reply_serializes_non_json_values_with_default_str():
+    from datetime import UTC, datetime
+
+    buf = io.StringIO()
+    serve._reply(buf, {"id": "dt", "ts": datetime(2026, 12, 10, 12, 0, tzinfo=UTC)})
+    parsed = json.loads(buf.getvalue())
+    assert parsed == {"id": "dt", "ts": "2026-12-10 12:00:00+00:00"}

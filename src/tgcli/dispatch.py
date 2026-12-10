@@ -13,10 +13,6 @@ from tgcli.errors import RateLimitError
 
 
 async def run_network(args, account) -> dict:
-    from tgcli.archive import fast_read
-
-    if (cached := fast_read.try_command(args, account)) is not None:
-        return cached
     spec = registry.lookup(args)
     role = getattr(args, "session_role", None)
     try:

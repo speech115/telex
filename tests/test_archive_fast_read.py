@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from tests.conftest import make_session_fake
 from tests.fakes.archive import (
     archive_client,
@@ -16,6 +18,8 @@ from tests.fakes.archive import (
 from tgcli.archive import store as store_mod
 from tgcli.cli import main
 from tgcli.commands import archive as archive_cmd
+
+pytestmark = pytest.mark.real_sqlite
 
 CONFIG = """
 default_account = "main"
@@ -300,3 +304,30 @@ def test_short_message_push_writes_archive_and_read_inbox_clears_unread(
     dialogs_payload = json.loads(capsys.readouterr().out)
     assert dialogs_payload["source"] == "archive"
     assert dialogs_payload["dialogs"][0]["unread"] == 0
+
+
+def test_fast_read_miss_calls_try_command_once(tmp_path, monkeypatch, capsys):
+    from tgcli.archive import fast_read
+
+    _seed_fresh_archive(tmp_path, monkeypatch, age_seconds=5)
+    capsys.readouterr()
+    alice = archive_user(user_id=7, username="alice", first="Alice")
+    make_session_fake(
+        monkeypatch,
+        archive_client(
+            entities={"@alice": alice, 7: alice},
+            messages=[archive_msg(mid=1, text="live msg")],
+        ),
+    )
+
+    real = fast_read.try_command
+    calls = 0
+
+    def counting(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(fast_read, "try_command", counting)
+    assert main(["--json", "read", "@alice", "--limit", "5", "--live"]) == 0
+    assert calls == 1

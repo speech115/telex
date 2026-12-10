@@ -434,7 +434,7 @@ def match_dialogs(chat: str, *, account: str | None = None) -> list[dict]:
 
 def _cached_dialog_by_ref(stripped: str, *, account: str | None = None) -> dict | None:
     """Find a dialog in the local cache by numeric id, t.me link, or @username."""
-    _, rows = _dialogs_cache(account)
+    cached_at, rows = _dialogs_cache(account)
     if _INT_REF.fullmatch(stripped):
         target_id = int(stripped)
         return next((d for d in rows if d.get("id") == target_id), None)
@@ -450,6 +450,8 @@ def _cached_dialog_by_ref(stripped: str, *, account: str | None = None) -> dict 
         if pub and pub.group(1).casefold() not in _TME_RESERVED:
             username = pub.group(1)
     if username:
+        if time.time() - cached_at > DIALOG_CACHE_S:
+            return None
         wanted = username.casefold()
         return next(
             (d for d in rows if (d.get("username") or "").casefold() == wanted), None
@@ -566,6 +568,7 @@ def opt(name: str, value) -> list[str]:
 EMPTY = (None, "", [], {}, False)
 ZERO_COUNTS = frozenset({"unread", "mentions", "slowmode_seconds"})
 KEEP_EMPTY_LISTS = frozenset({"accounts", "dialogs", "items", "messages", "results"})
+REDUNDANT_MEDIA_TYPES = frozenset({"MessageMediaPhoto", "MessageMediaDocument"})
 ISO_DATE_KEYS = frozenset(
     {
         "date",
@@ -594,11 +597,14 @@ def _compact_utc(key: str, value: Any) -> Any:
 def prune(value):
     """Drop empty fields (nulls, false, zero counts), keeping primary result lists."""
     if isinstance(value, dict):
-        has_media_kind = bool(value.get("media_kind"))
+        drop_media = (
+            bool(value.get("media_kind"))
+            and value.get("media") in REDUNDANT_MEDIA_TYPES
+        )
         kept = {
             k: _compact_utc(k, prune(v))
             for k, v in value.items()
-            if not (has_media_kind and k == "media")
+            if not (drop_media and k == "media")
         }
         return {
             k: v

@@ -235,6 +235,17 @@ class Tools(unittest.TestCase):
             {"id": 1, "media": "MessageMediaPhoto", "media_kind": "photo"}
         )
         self.assertEqual(pruned, {"id": 1, "media_kind": "photo"})
+        doc = tools.prune(
+            {"id": 2, "media": "MessageMediaDocument", "media_kind": "document"}
+        )
+        self.assertEqual(doc, {"id": 2, "media_kind": "document"})
+        webpage = tools.prune(
+            {"id": 3, "media": "MessageMediaWebPage", "media_kind": "photo"}
+        )
+        self.assertEqual(
+            webpage,
+            {"id": 3, "media": "MessageMediaWebPage", "media_kind": "photo"},
+        )
 
     def test_out_omits_untrusted_envelope_when_nothing_wrapped(self):
         encoded = json.loads(tools.out({"accounts": [{"alias": "main"}]}))
@@ -453,6 +464,31 @@ class Tools(unittest.TestCase):
             tools._dialogs = old_dialogs
 
         self.assertEqual(len(calls), 1)
+
+    def test_describe_chat_ignores_stale_username_cache_and_resolves_live(self):
+        import time
+
+        calls: list[tuple] = []
+
+        async def fake_tg(*argv, account=None):
+            calls.append(argv)
+            return {"peer": {"display_name": "New Alice", "username": "alice"}}
+
+        old_tg = tools.tg
+        old_dialogs = tools._dialogs
+        tools.tg = fake_tg
+        tools._dialogs = (
+            time.time() - tools.DIALOG_CACHE_S - 60,
+            [{"id": 7, "name": "Old Alice", "username": "alice"}],
+        )
+        try:
+            label, ref = asyncio.run(tools.describe_chat("@alice"))
+        finally:
+            tools.tg = old_tg
+            tools._dialogs = old_dialogs
+
+        self.assertEqual((label, ref), ("New Alice", "@alice"))
+        self.assertEqual(calls, [("resolve", "--", "@alice")])
 
 
 class Outbox(unittest.TestCase):
