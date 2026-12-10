@@ -299,7 +299,8 @@ def ask(path: Path, payload: bytes = b'{"argv": ["status"]}\n') -> bytes:
 
 
 @pytest.fixture
-def sock_path():
+def sock_path(monkeypatch):
+    monkeypatch.setattr(serve, "RELEASE_POLL_SECONDS", 0.02)
     sock_dir = Path(tempfile.mkdtemp(prefix="tgs"))
     yield sock_dir / "t.sock"
     shutil.rmtree(sock_dir, ignore_errors=True)

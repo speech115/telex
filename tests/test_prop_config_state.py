@@ -172,6 +172,9 @@ GATED = st.sampled_from(
 )
 
 
+_KILL_SWITCH_BASELINES: dict[tuple[str, ...], tuple[int, int]] = {}
+
+
 @settings(
     max_examples=300, derandomize=True, deadline=None, suppress_health_check=FIXTURES_OK
 )
@@ -198,9 +201,14 @@ def test_a_kill_switch_is_never_read_as_off_unless_it_says_off(
     monkeypatch.setattr(session, "client", record)
     for name in ("TGCLI_READONLY", "TGCLI_NO_SEND"):
         monkeypatch.delenv(name, raising=False)
-    unset = main([*argv, "--json"])
-    reached = len(opened)
-    opened.clear()
+    key = tuple(argv)
+    baseline = _KILL_SWITCH_BASELINES.get(key)
+    if baseline is None:
+        unset = main([*argv, "--json"])
+        baseline = (unset, len(opened))
+        _KILL_SWITCH_BASELINES[key] = baseline
+        opened.clear()
+    unset, reached = baseline
     monkeypatch.setenv(variable, value)
 
     code = main([*argv, "--json"])

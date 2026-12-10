@@ -149,7 +149,9 @@ def test_webhook_url_blocks_cleartext_non_loopback_and_redirects(safety_env):
 
     server = http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=lambda: server.serve_forever(poll_interval=0.01), daemon=True
+    )
     thread.start()
     try:
         with pytest.raises(PolicyError, match="redirect"):

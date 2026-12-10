@@ -24,6 +24,7 @@ def _install(module) -> None:
 
     log = Path(LOG)
     delay = log.with_name(log.name + ".delay")
+    busy = log.with_name(log.name + ".busy")
 
     class Fake(ConnectingClient):
         async def connect(self):
@@ -33,6 +34,7 @@ def _install(module) -> None:
 
         async def iter_dialogs(self, *args, **kwargs):
             if delay.exists():
+                busy.touch()
                 await asyncio.sleep(float(delay.read_text()))
             async for row in super().iter_dialogs(*args, **kwargs):
                 yield row

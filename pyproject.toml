@@ -40,6 +40,10 @@ packages = ["src/tgcli", "src/telex_mcp"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+markers = [
+    "real_sqlite: keep production WAL and synchronous=NORMAL SQLite pragmas",
+    "real_fsync: keep real os.fsync and atomic.fsync_directory calls",
+]
 
 [tool.ruff]
 line-length = 88

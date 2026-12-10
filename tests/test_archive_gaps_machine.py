@@ -13,13 +13,12 @@ step the stored list read back by ``read_account_sync``:
 
 from __future__ import annotations
 
-import tempfile
-from pathlib import Path
+import sqlite3
 
 from hypothesis import settings, strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
-from tgcli.archive import gaps as gaps_mod, store as store_mod
+from tgcli.archive import gaps as gaps_mod, schema as schema_mod, store as store_mod
 
 SCOPES = ("common", -1001111, -1002222, -1003333)
 REASONS = ("differenceTooLong", "channelDifferenceTooLong", "channelUnavailable")
@@ -34,8 +33,9 @@ GAPS = st.builds(
 class GapsMachine(RuleBasedStateMachine):
     def __init__(self):
         super().__init__()
-        self.directory = tempfile.TemporaryDirectory()
-        self.conn = store_mod.connect(Path(self.directory.name) / "archive.db")
+        self.conn = sqlite3.connect(":memory:")
+        self.conn.row_factory = sqlite3.Row
+        self.conn.executescript(schema_mod._SCHEMA_SQL)
         self.model: list[dict] = []
 
     @rule(gaps=st.lists(GAPS, max_size=4))
@@ -57,7 +57,6 @@ class GapsMachine(RuleBasedStateMachine):
 
     def teardown(self):
         self.conn.close()
-        self.directory.cleanup()
 
 
 GapsMachine.TestCase.settings = settings(

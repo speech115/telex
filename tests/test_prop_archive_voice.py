@@ -472,7 +472,7 @@ class VoiceNoteMachine(RuleBasedStateMachine):
 
     @invariant()
     def every_row_is_what_the_runs_so_far_made_it(self):
-        conn = store_mod.connect(archive_cmd.db_path("main"))
+        conn = store_mod.connect(archive_cmd.db_path("main"), verify=False)
         try:
             stored = {
                 mid: store_mod.transcript_row(conn, PEER, mid) for mid in self.rows
@@ -481,10 +481,13 @@ class VoiceNoteMachine(RuleBasedStateMachine):
                 int(row["message_id"]): row["text"]
                 for row in conn.execute("SELECT message_id, text FROM messages")
             }
+            status_counts = store_mod.transcript_status_counts(conn)
         finally:
             conn.close()
         assert captions == self.captions
+        expected = dict.fromkeys(("pending", "retryable", "done", "no_transcript"), 0)
         for mid, row in self.rows.items():
+            expected[row.status] += 1
             found = stored[mid]
             assert found is not None, mid
             assert (
@@ -498,25 +501,43 @@ class VoiceNoteMachine(RuleBasedStateMachine):
                 )
                 == row
             ), (mid, found)
-
-    @invariant()
-    def status_counts_what_the_rows_say(self):
-        code, data = self._tg("archive", "status")
-        assert code == 0
-        expected = dict.fromkeys(("pending", "retryable", "done", "no_transcript"), 0)
-        for row in self.rows.values():
-            expected[row.status] += 1
-        assert data["transcript_status"] == expected
+        assert status_counts == expected
 
     def teardown(self):
-        self.patch.undo()
-        self.directory.cleanup()
+        try:
+            code, data = self._tg("archive", "status")
+            assert code == 0
+            expected = dict.fromkeys(
+                ("pending", "retryable", "done", "no_transcript"), 0
+            )
+            for row in self.rows.values():
+                expected[row.status] += 1
+            assert data["transcript_status"] == expected
+        finally:
+            self.patch.undo()
+            self.directory.cleanup()
 
 
 VoiceNoteMachine.TestCase.settings = settings(
     max_examples=50, stateful_step_count=12, derandomize=True, deadline=None
 )
 test_voice_notes = VoiceNoteMachine.TestCase
+
+
+def _memory_archive_db():
+    import sqlite3
+
+    from tgcli.archive import schema as schema_mod
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.create_function("tgcli_casefold", 1, schema_mod._casefold)
+    conn.executescript(schema_mod._SCHEMA_SQL)
+    for statement in schema_mod._INDEX_SQL:
+        conn.execute(statement)
+    conn.execute(f"PRAGMA user_version={schema_mod.SCHEMA_VERSION}")
+    conn.commit()
+    return conn
 
 
 @settings(max_examples=300, derandomize=True, deadline=None)
@@ -530,14 +551,14 @@ test_voice_notes = VoiceNoteMachine.TestCase
     ),
 )
 def test_nothing_that_happens_to_the_media_reopens_an_ended_transcript(
-    ended, failures, events, tmp_path_factory
+    ended, failures, events
 ):
     """#407 for every order of events: a transcript that is finished, or
     given up, after any number of failed attempts, keeps its text, status
     and attempt count while its media is lost, fetched again or given up,
     its caption is edited, or a run with another attempt cap (the numbers)
     sweeps the queue."""
-    conn = store_mod.connect(tmp_path_factory.mktemp("archive") / "archive.db")
+    conn = _memory_archive_db()
     payload = {
         "id": 1,
         "date": "2026-01-02T00:00:00+00:00",

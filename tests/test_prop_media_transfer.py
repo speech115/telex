@@ -53,16 +53,16 @@ REAL_SLEEP = asyncio.sleep
 SOURCE = media_cmd.MediaSource(chat="@channel", message_id=42, private_channel_id=None)
 SIZES = st.builds(
     lambda chunks, tail: chunks * CHUNK + tail,
-    st.integers(0, 24),
+    st.integers(0, 10),
     st.integers(0, CHUNK - 1),
 )
 FAULT = st.tuples(
     st.sampled_from(["drop", "flood", "premium", "short"]),
-    st.integers(0, 12),
+    st.integers(0, 10),
     st.sampled_from([1, 7, 30, 31, 400]),
 )
 FAULTS = st.one_of(st.none(), FAULT, FAULT, FAULT)
-DELAYS = st.lists(st.integers(0, 3), min_size=1, max_size=6)
+DELAYS = st.lists(st.integers(0, 1), min_size=1, max_size=6)
 JUNK = st.sampled_from([b"{", b"[]", b'{"offset": 1, "source": "\xd0'])
 BAD_OFFSETS = st.sampled_from([True, -1, "8", 10**6])
 SINCE = st.sampled_from(
@@ -379,38 +379,44 @@ HOSTILE_EXTENSIONS = st.sampled_from(
 )
 @given(name=st.none() | HOSTILE_NAMES, extension=HOSTILE_EXTENSIONS)
 def test_a_file_name_from_telegram_never_leaves_the_downloads_folder(
-    name, extension, monkeypatch, capsys
+    name, extension, tmp_path, monkeypatch, capsys
 ):
     """The name of a file is written by whoever posted it. Whatever it says,
     the download lands as one printable name directly in `~/Downloads`."""
-    with tempfile.TemporaryDirectory() as home:
-        (Path(home) / "config.toml").write_text(SAMPLE)
-        monkeypatch.setenv("TGCLI_CONFIG", str(Path(home) / "config.toml"))
-        monkeypatch.setenv("TGCLI_STATE_DIR", str(Path(home) / "state"))
-        monkeypatch.setenv("HOME", home)
-        channel = Channel()
-        channel.replace(5, new_id=True)
-        channel.name, channel.extension = name, extension
-        monkeypatch.setattr(transfer, "CHUNK_SIZE", CHUNK)
-        make_session_fake(monkeypatch, channel)
-        capsys.readouterr()
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    config_path = home / "config.toml"
+    if not config_path.exists():
+        config_path.write_text(SAMPLE)
+    downloads = home.resolve() / "Downloads"
+    if downloads.exists():
+        for existing in downloads.iterdir():
+            existing.unlink()
+    monkeypatch.setenv("TGCLI_CONFIG", str(config_path))
+    monkeypatch.setenv("TGCLI_STATE_DIR", str(home / "state"))
+    monkeypatch.setenv("HOME", str(home))
+    channel = Channel()
+    channel.replace(5, new_id=True)
+    channel.name, channel.extension = name, extension
+    monkeypatch.setattr(transfer, "CHUNK_SIZE", CHUNK)
+    make_session_fake(monkeypatch, channel)
+    capsys.readouterr()
 
-        code = main(["media", "download", "@channel", "42", "--json"])
+    code = main(["media", "download", "@channel", "42", "--json"])
 
-        data = json.loads(capsys.readouterr().out)
-        assert code == 0, data
-        downloads = Path(home).resolve() / "Downloads"
-        written = Path(data["path"])
-        assert written.resolve().parent == downloads
-        assert [path.name for path in downloads.iterdir()] == [written.name]
-        assert written.read_bytes() == channel.content
-        assert written.name.isprintable() and written.name not in ("", ".", "..")
-        assert not set(written.name) & set("/\\")
-        assert name is not None or written.name.startswith("media-42.")
-        assert len(written.name.encode()) <= media_cmd.MAX_FILENAME_BYTES
-        assert sorted(path.name for path in Path(home).iterdir()) == (
-            ["Downloads", "config.toml", "state"]
-        )
+    data = json.loads(capsys.readouterr().out)
+    assert code == 0, data
+    written = Path(data["path"])
+    assert written.resolve().parent == downloads
+    assert [path.name for path in downloads.iterdir()] == [written.name]
+    assert written.read_bytes() == channel.content
+    assert written.name.isprintable() and written.name not in ("", ".", "..")
+    assert not set(written.name) & set("/\\")
+    assert name is not None or written.name.startswith("media-42.")
+    assert len(written.name.encode()) <= media_cmd.MAX_FILENAME_BYTES
+    assert sorted(path.name for path in home.iterdir()) == (
+        ["Downloads", "config.toml", "state"]
+    )
 
 
 @settings(

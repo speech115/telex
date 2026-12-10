@@ -25,6 +25,7 @@ def _fresh(**overrides) -> state.CloneState:
     return s
 
 
+@pytest.mark.real_sqlite
 def test_connect_applies_wal_pragmas_and_schema(tmp_path, monkeypatch):
     monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
     path = tmp_path / "clones" / "x.db"
@@ -211,6 +212,7 @@ def test_duplicate_destination_in_dirty_save_is_policy_error(
     assert dest_for(recovered, 2) is None
 
 
+@pytest.mark.real_sqlite
 def test_connect_restricts_wal_and_shm_sidecars_on_first_create(tmp_path, monkeypatch):
     """Schema creation (the first ``connect()`` for a clone) writes and
     commits before ``restrict_file`` ever touches the .db — so under a
@@ -234,6 +236,7 @@ def test_connect_restricts_wal_and_shm_sidecars_on_first_create(tmp_path, monkey
         conn.close()
 
 
+@pytest.mark.real_sqlite
 def test_persist_restricts_wal_and_shm_sidecars_before_close(tmp_path, monkeypatch):
     """Integration-level check through the public ``state.save`` seam: a
     save's sidecars must be 0600 while they exist, not just after SQLite's

@@ -234,7 +234,9 @@ def test_webhook_standard_signing_cursor_advance_and_dlq_replay(
 
     server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
     port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=lambda: server.serve_forever(poll_interval=0.01), daemon=True
+    )
     thread.start()
     try:
         store = events_mod.EventStore()

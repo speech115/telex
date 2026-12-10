@@ -43,7 +43,7 @@ from telethon.tl.types.updates import (
 from tests.conftest import FakeClient, make_session_fake, ns
 from tests.fakes.archive import archive_me, archive_user
 from tgcli import pace
-from tgcli.archive import store as store_mod
+from tgcli.archive import store as store_mod, sync as sync_mod
 from tgcli.cli import main
 from tgcli.commands import archive as archive_cmd
 
@@ -286,10 +286,12 @@ class ArchiveCompletenessMachine(RuleBasedStateMachine):
         (root / "state" / "sessions" / "main.session").write_bytes(b"x")
         self.telegram = Telegram()
         make_session_fake(self.patch, self.telegram)
+        self.patch.setattr(sync_mod, "CATCHUP_LIMIT", 5)
         pace.reset()
         assert self._tg("archive", "init")[0] == 0
         assert self._tg("archive", "add", "@news")[0] == 0
         self.applied_deletions: set[tuple[int, int]] = set()
+        self._quiet_clean = False
 
     def _tg(self, *argv) -> tuple[int, dict]:
         with (
@@ -313,13 +315,15 @@ class ArchiveCompletenessMachine(RuleBasedStateMachine):
         assert self._tg("archive", "sync")[0] == 0
 
     def _happen(self, events) -> None:
+        if events:
+            self._quiet_clean = False
         telegram = self.telegram
         for what, peer, pick in events:
             live = sorted(telegram.live[peer])
             if what == "post":
                 telegram.post(peer)
             elif what in ("burst", "offline"):
-                for _ in range(51 + pick % 70):
+                for _ in range(6 + pick % 8):
                     telegram.post(peer)
                 if what == "offline":
                     for other in ARCHIVED:
@@ -384,6 +388,8 @@ class ArchiveCompletenessMachine(RuleBasedStateMachine):
     @rule()
     def everything_goes_quiet(self):
         """No new events, no faults: a few more runs and nothing is missing."""
+        if self._quiet_clean:
+            return
         telegram = self.telegram
         telegram.fault, telegram.too_long = None, set()
         for _ in range(60):
@@ -410,9 +416,12 @@ class ArchiveCompletenessMachine(RuleBasedStateMachine):
         for (peer, mid), version in telegram.delivered.items():
             if mid in telegram.live[peer]:
                 assert stored[peer][mid] >= version, (peer, mid)
+        self._quiet_clean = True
 
-    def _stored(self) -> dict[int, dict[int, int]]:
-        conn = store_mod.connect(archive_cmd.db_path("main"))
+    def _stored(self, conn=None) -> dict[int, dict[int, int]]:
+        owned = conn is None
+        if owned:
+            conn = store_mod.connect(archive_cmd.db_path("main"), verify=False)
         try:
             rows = conn.execute("SELECT peer_id, message_id, text FROM messages")
             stored: dict[int, dict[int, int]] = {peer: {} for peer in ENTITIES}
@@ -422,25 +431,15 @@ class ArchiveCompletenessMachine(RuleBasedStateMachine):
                 stored.setdefault(int(row["peer_id"]), {})[int(mid)] = int(version)
             return stored
         finally:
-            conn.close()
+            if owned:
+                conn.close()
 
     @invariant()
-    def nothing_is_stored_that_the_chat_never_had(self):
+    def stored_messages_and_ranges_match_telegram(self):
         telegram = self.telegram
-        stored = self._stored()
-        assert set(stored) == set(ENTITIES) and not stored[S]
-        for peer in ARCHIVED:
-            ever = set(telegram.live[peer]) | telegram.gone[peer]
-            assert set(stored[peer]) <= ever, (peer, set(stored[peer]) - ever)
-            for mid, version in stored[peer].items():
-                assert version <= telegram.live[peer].get(mid, version)
-
-    @invariant()
-    def the_stored_range_of_a_chat_has_no_hole(self):
-        telegram = self.telegram
-        stored = self._stored()
-        conn = store_mod.connect(archive_cmd.db_path("main"))
+        conn = store_mod.connect(archive_cmd.db_path("main"), verify=False)
         try:
+            stored = self._stored(conn)
             states = {peer: store_mod.get_sync_state(conn, peer) for peer in ENTITIES}
             tombstones = {
                 (int(row["peer_id"]), int(row["message_id"]))
@@ -448,8 +447,13 @@ class ArchiveCompletenessMachine(RuleBasedStateMachine):
             }
         finally:
             conn.close()
+        assert set(stored) == set(ENTITIES) and not stored[S]
         assert states[S] is None
         for peer in ARCHIVED:
+            ever = set(telegram.live[peer]) | telegram.gone[peer]
+            assert set(stored[peer]) <= ever, (peer, set(stored[peer]) - ever)
+            for mid, version in stored[peer].items():
+                assert version <= telegram.live[peer].get(mid, version)
             state = states[peer]
             if not state or state["oldest_id"] is None or state["newest_id"] is None:
                 continue

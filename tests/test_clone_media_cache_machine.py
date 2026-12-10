@@ -24,9 +24,10 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 from telethon.tl import types
 
 from tests.fakes.clone import message
+from tgcli import transfer
 from tgcli.clone import reupload, state
-from tgcli.transfer import CHUNK_SIZE
 
+CHUNK_SIZE = 64
 MESSAGES = (2, 3)
 SIDECARS = (".done", ".part", ".offset")
 
@@ -85,6 +86,10 @@ class CacheMachine(RuleBasedStateMachine):
     def __init__(self):
         super().__init__()
         self.patch = pytest.MonkeyPatch()
+        self.patch.setattr(transfer, "CHUNK_SIZE", CHUNK_SIZE)
+        self.patch.setattr(reupload, "CHUNK_SIZE", CHUNK_SIZE)
+        self._runner = asyncio.Runner()
+        self._runner.__enter__()
         self.directory = tempfile.TemporaryDirectory()
         self.patch.setenv("TGCLI_STATE_DIR", self.directory.name)
         self.clone_state = state.CloneState.new(
@@ -101,7 +106,7 @@ class CacheMachine(RuleBasedStateMachine):
     def _replace(self, message_id: int, *, large: bool) -> None:
         photo_id = self.next_photo
         self.next_photo += 1
-        size = (2 * CHUNK_SIZE if large else 100) + photo_id
+        size = (2 * CHUNK_SIZE if large else CHUNK_SIZE // 2) + (photo_id % 17)
         self.tg.media[photo_id] = (size, photo_id % 251)
         self.current[message_id] = photo_id
 
@@ -120,7 +125,9 @@ class CacheMachine(RuleBasedStateMachine):
         fetches = self.tg.fetches
         self.tg.fail_after = fail_after
         try:
-            path = asyncio.run(reupload.download_for_reupload(self.tg, msg, self.cache))
+            path = self._runner.run(
+                reupload.download_for_reupload(self.tg, msg, self.cache)
+            )
         except ConnectionError:
             assert self.finished.get(message_id) != photo_id, (
                 "a finished download was fetched again"
@@ -146,6 +153,7 @@ class CacheMachine(RuleBasedStateMachine):
             assert len(data) <= 1, data
 
     def teardown(self):
+        self._runner.close()
         self.patch.undo()
         self.directory.cleanup()
 

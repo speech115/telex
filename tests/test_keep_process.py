@@ -95,20 +95,29 @@ def test_reads_in_a_row_share_one_keeper_process(world):
     assert [row["command"] for row in journal(root)] == ["dialogs", "dialogs"]
 
 
+def _wait_busy(root: Path) -> None:
+    marker = root / "connects.busy"
+    deadline = time.monotonic() + 10
+    while not marker.exists():
+        assert time.monotonic() < deadline, "busy request never started"
+        time.sleep(0.01)
+
+
 def test_the_timeout_covers_the_wait_for_a_busy_keeper(world):
     root, env = world
     assert run(env, "--json", "dialogs")[0] == 0
-    (root / "connects.delay").write_text("4")
+    (root / "connects.delay").write_text("2.6")
+    (root / "connects.busy").unlink(missing_ok=True)
     busy = tg(env, "--json", "dialogs")
-    time.sleep(0.4)
+    _wait_busy(root)
 
     started = time.monotonic()
-    code, out, _ = run(env, "--json", "--timeout", "1", "dialogs")
+    code, out, _ = run(env, "--json", "--timeout", "0.2", "dialogs")
     took = time.monotonic() - started
 
     assert code == 1
     assert json.loads(out)["error"]["code"] == "TIMEOUT"
-    assert took < 3.2, "it did not wait for the keeper to come free"
+    assert took < 2.5, "it did not wait for the keeper to come free"
     assert busy.wait(timeout=30) == 0
     run(env, "--json", "accounts", "list")
     rows = [(row["command"], row.get("error")) for row in journal(root)]
@@ -124,9 +133,10 @@ def test_an_interrupted_caller_stops_its_request_in_the_keeper(world):
     root, env = world
     assert run(env, "--json", "dialogs")[0] == 0
     (root / "connects.delay").write_text("30")
+    (root / "connects.busy").unlink(missing_ok=True)
 
     proc = tg(env, "--json", "dialogs")
-    time.sleep(0.4)
+    _wait_busy(root)
     proc.send_signal(signal.SIGINT)
     proc.communicate(timeout=10)
 
@@ -134,7 +144,7 @@ def test_an_interrupted_caller_stops_its_request_in_the_keeper(world):
     deadline = time.monotonic() + 10
     while journal(root)[-1].get("error") != "INTERRUPTED":
         assert time.monotonic() < deadline, journal(root)
-        time.sleep(0.05)
+        time.sleep(0.02)
     assert [row["command"] for row in journal(root)] == ["dialogs", "dialogs"]
 
 
@@ -151,8 +161,8 @@ def test_a_terminated_listener_leaves_no_socket(world):
     while not keep.socket_path("main").exists():
         assert proc.poll() is None, proc.communicate()
         assert time.monotonic() < deadline, "the listener never listened"
-        time.sleep(0.05)
-    time.sleep(0.3)
+        time.sleep(0.02)
+    time.sleep(0.05)
 
     proc.send_signal(signal.SIGTERM)
     proc.communicate(timeout=10)

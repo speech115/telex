@@ -100,6 +100,7 @@ async def test_login_session_file_exists_at_0600_before_telethon_opens_it(
     assert seen == [0o600]
 
 
+@pytest.mark.real_sqlite
 def test_archive_store_and_sidecars_are_created_0600(no_chmod, tmp_path):
     path = tmp_path / "archive.db"
 
@@ -112,6 +113,7 @@ def test_archive_store_and_sidecars_are_created_0600(no_chmod, tmp_path):
     assert modes == [0o600] * 3
 
 
+@pytest.mark.real_sqlite
 def test_clone_state_and_sidecars_are_created_0600(no_chmod, tmp_path):
     path = tmp_path / "clone.db"
 
