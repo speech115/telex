@@ -10,6 +10,8 @@ import pytest
 
 from tgcli import atomic
 
+pytestmark = pytest.mark.real_fsync
+
 
 def test_replace_text_fsyncs_the_parent_directory(tmp_path, monkeypatch):
     """The rename itself must reach the disk, not just the temp file's bytes.

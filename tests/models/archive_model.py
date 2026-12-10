@@ -287,10 +287,15 @@ async def _settle_missing(
     conn: sqlite3.Connection, world: World, rounds: int = 40
 ) -> tuple[int, ...]:
     """Run clean syncs and backfills on `conn` until the store stops changing."""
+    if len(world.shape[0]) == len(world.server) and set(world.shape[0]) == set(
+        world.server
+    ):
+        return ()
     _restore(conn, world.db)
     before = world.shape
     sync_all = _sync(100)
     backfill_all = _backfill(100)
+    server_set = set(world.server)
     for _ in range(rounds):
         for action in (sync_all, backfill_all):
             server = Server(world, None)
@@ -301,9 +306,11 @@ async def _settle_missing(
             finally:
                 if conn.in_transaction:
                     conn.rollback()
+        have = set(_stored_ids_from(conn))
+        if server_set <= have:
+            return ()
         after = summary(conn)
         if after == before:
-            have = set(_stored_ids_from(conn))
             return tuple(mid for mid in world.server if mid not in have)
         before = after
     raise AssertionError("the store never settled")
@@ -332,7 +339,6 @@ async def _explore(bounds: Bounds, max_states: int) -> Result:
             def key(world: World) -> tuple:
                 return (world.server, world.log, world.floor, world.shape)
 
-            settled: dict[tuple, tuple[int, ...]] = {}
             seen = {key(start)}
             queue: deque[tuple[World, tuple[str, ...]]] = deque([(start, ())])
             actions = (
@@ -343,11 +349,7 @@ async def _explore(bounds: Bounds, max_states: int) -> Result:
 
             while queue:
                 world, path = queue.popleft()
-                probe = key(world)
-                lost = settled.get(probe)
-                if lost is None:
-                    lost = await _settle_missing(conn, world)
-                    settled[probe] = lost
+                lost = await _settle_missing(conn, world)
                 if lost:
                     return Result(len(seen), path, lost)
 
@@ -442,9 +444,14 @@ class _fast_pacing:
         self.page = bounds.page
 
     def __enter__(self):
-        self.saved = (pace.PAGE_WAIT_S, sync_mod.CATCHUP_LIMIT)
+        from tgcli import safety
+
+        self.saved = (pace.PAGE_WAIT_S, sync_mod.CATCHUP_LIMIT, safety.denied_peers)
         pace.PAGE_WAIT_S = 0.0
         sync_mod.CATCHUP_LIMIT = self.page
+        safety.denied_peers = lambda *_args, **_kwargs: frozenset()
 
     def __exit__(self, *exc):
-        pace.PAGE_WAIT_S, sync_mod.CATCHUP_LIMIT = self.saved
+        from tgcli import safety
+
+        pace.PAGE_WAIT_S, sync_mod.CATCHUP_LIMIT, safety.denied_peers = self.saved

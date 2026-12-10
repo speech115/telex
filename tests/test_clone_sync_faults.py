@@ -98,6 +98,7 @@ class CloneSyncFaultMachine(RuleBasedStateMachine):
         )
 
     def _client(self, world):
+        self._cached_state = None
         seeded, plain = clone_world.build(world)
         self.clone_id = seeded.clone_id
         client = clone_faults.FaultyWorldClient(plain.messages, plain.comments)
@@ -133,12 +134,17 @@ class CloneSyncFaultMachine(RuleBasedStateMachine):
                 code = None
         self.fired, self.log = self.client.fired, self.client.log
         self.client.arm({})
+        self._cached_state = None
         self.out, self.err = out.getvalue(), err.getvalue()
         return code
 
     def _state(self) -> state.CloneState:
+        cached = getattr(self, "_cached_state", None)
+        if cached is not None:
+            return cached
         loaded = state.load(self.clone_id)
         assert loaded is not None
+        self._cached_state = loaded
         return loaded
 
     def _recorded(self) -> set[tuple[str, int, int]]:

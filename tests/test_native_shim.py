@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -245,3 +246,80 @@ def test_native_shim_routes_account_and_role_and_falls_back_cleanly(
         assert missing_sock.returncode == 42
     finally:
         keeper.stop()
+
+
+def test_native_shim_returns_timeout_instead_of_double_exec_on_recv_timeout(shim_bin):
+    tmp = Path(tempfile.mkdtemp(prefix="tgshm"))
+    try:
+        state = tmp / "st"
+        keep_dir = state / "keep"
+        keep_dir.mkdir(parents=True)
+        sock_path = keep_dir / "main.sock"
+        (keep_dir / "shim.meta").write_text(
+            f"default=main\n"
+            f"alias:main=main\n"
+            f"python={tmp / 'fallback.sh'}\n"
+            f"py_root={tmp / 'missing_root'}\n"
+            f"fingerprint=fp-test\n"
+        )
+        fallback_ran = tmp / "fallback_ran"
+        fallback = tmp / "fallback.sh"
+        fallback.write_text(f"#!/bin/sh\ntouch {fallback_ran}\necho fallback\nexit 0\n")
+        os.chmod(fallback, 0o755)
+
+        accepted = threading.Event()
+        release = threading.Event()
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(sock_path))
+        srv.listen(4)
+
+        def slow_keeper():
+            try:
+                conn, _ = srv.accept()
+                conn.recv(4096)
+                accepted.set()
+                release.wait(timeout=5.0)
+                conn.close()
+            except OSError:
+                pass
+
+        t = threading.Thread(target=slow_keeper, daemon=True)
+        t.start()
+        try:
+            env = {
+                **os.environ,
+                "TGCLI_STATE_DIR": str(state),
+                "TGCLI_PY_BIN": str(fallback),
+                "TGCLI_KEEP": " 300 ",
+            }
+            proc = subprocess.run(
+                [
+                    str(shim_bin),
+                    "--timeout",
+                    "0.2",
+                    "--json",
+                    "read",
+                    "me",
+                    "--limit",
+                    "1",
+                ],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=10.0,
+            )
+            assert accepted.is_set(), (
+                "shim did not hit fast path (check TGCLI_KEEP trim)"
+            )
+            assert not fallback_ran.exists(), (
+                "shim fell back and double-executed after timeout"
+            )
+            assert proc.returncode == 1
+            err = json.loads(proc.stdout)["error"]
+            assert err["code"] == "TIMEOUT"
+        finally:
+            release.set()
+            srv.close()
+            t.join(timeout=2.0)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

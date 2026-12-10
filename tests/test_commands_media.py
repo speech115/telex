@@ -98,6 +98,7 @@ async def test_download_never_publishes_a_short_stream(tmp_path):
     assert part_path.read_bytes() == b"only"
 
 
+@pytest.mark.real_fsync
 async def test_the_serial_part_file_is_synced_before_the_checkpoint_claims_it(
     tmp_path, monkeypatch
 ):

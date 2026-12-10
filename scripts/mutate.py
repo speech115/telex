@@ -509,8 +509,9 @@ def _run_pytest(
 
 def run_suite(tree: Path, timeout: float) -> int:
     """Run the full unskipped test suite inside scratch TREE."""
-    args = [*_BASELINE_ARGS, "-n", "auto", "--dist", "worksteal", "tests"]
-    args.append("--ignore=tests/live")
+    test_files = list((tree / "tests").rglob("test_*.py"))
+    xdist = ["-n", "auto", "--dist", "worksteal"] if len(test_files) > 4 else []
+    args = [*_BASELINE_ARGS, *xdist, "tests", "--ignore=tests/live"]
     extra_env = dict(_BASELINE_ENV) if _BASELINE_ENV else None
     return _run_pytest(tree, timeout, args, extra_env=extra_env)
 

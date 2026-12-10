@@ -58,10 +58,13 @@ def test_blocking_sync_handler_hits_the_timeout(config_env, monkeypatch, capsys)
             time.sleep(0.02)
         return {"accounts": []}
 
+    from tgcli import deadline
+
+    monkeypatch.setattr(deadline, "GRACE", 0.05)
     monkeypatch.setattr(handlers, "accounts_list", stall)
 
     started = time.monotonic()
-    assert main(["--timeout", "0.3", "--json", "accounts", "list"]) == 1
+    assert main(["--timeout", "0.05", "--json", "accounts", "list"]) == 1
     elapsed = time.monotonic() - started
 
     assert elapsed < NeverEofStdin.LIMIT

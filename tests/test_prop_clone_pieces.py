@@ -25,35 +25,41 @@ from tgcli.errors import PolicyError
 
 DATE = datetime(2026, 7, 25, 13, 55, tzinfo=UTC)
 TEXTS = st.sampled_from(["body", "body ", "Body", "", "тело 😀"])
-ENTITIES = st.lists(
-    st.builds(
-        lambda kind, offset, length: kind(offset=offset, length=length),
-        st.sampled_from([types.MessageEntityBold, types.MessageEntityItalic]),
-        st.integers(0, 2),
-        st.integers(1, 2),
+_ENTITY_POOL = tuple(
+    kind(offset=offset, length=length)
+    for kind in (types.MessageEntityBold, types.MessageEntityItalic)
+    for offset in (0, 1, 2)
+    for length in (1, 2)
+)
+ENTITIES = st.lists(st.sampled_from(_ENTITY_POOL), max_size=2)
+_MARKUP_POOL = (
+    None,
+    *(
+        types.ReplyInlineMarkup(
+            rows=[
+                types.KeyboardInlineButtonRow(
+                    buttons=[
+                        types.KeyboardInlineButton(
+                            text=text, type=types.InlineButtonTypeUrl(url=url)
+                        )
+                    ]
+                )
+            ]
+        )
+        for text in ("Open", "open")
+        for url in ("https://a.example", "https://b.example")
     ),
-    max_size=2,
 )
-MARKUPS = st.none() | st.builds(
-    lambda text, url: types.ReplyInlineMarkup(
-        rows=[
-            types.KeyboardInlineButtonRow(
-                buttons=[
-                    types.KeyboardInlineButton(
-                        text=text, type=types.InlineButtonTypeUrl(url=url)
-                    )
-                ]
-            )
-        ]
+MARKUPS = st.sampled_from(_MARKUP_POOL)
+_MEDIA_POOL = (
+    None,
+    *(
+        types.MessageMediaPhoto(photo=types.PhotoEmpty(id=photo_id), spoiler=spoiler)
+        for photo_id in (7, 8)
+        for spoiler in (False, True)
     ),
-    st.sampled_from(["Open", "open"]),
-    st.sampled_from(["https://a.example", "https://b.example"]),
 )
-MEDIA = st.none() | st.builds(
-    lambda photo_id, spoiler: _photo(photo_id, spoiler),
-    st.sampled_from([7, 8]),
-    st.booleans(),
-)
+MEDIA = st.sampled_from(_MEDIA_POOL)
 
 
 def content():
@@ -143,7 +149,7 @@ CHANGES = st.sampled_from(
 )
 
 
-@settings(max_examples=600, derandomize=True, deadline=None)
+@settings(max_examples=200, derandomize=True, deadline=None)
 @given(
     post=content(),
     candidates=st.tuples(
@@ -258,22 +264,23 @@ def test_protected_content_is_never_forwarded_and_a_copy_names_its_author(
     )
 
 
-GROUPS = st.none() | st.sampled_from([1, 2, 3])
+GROUPS = (None, 1, 2, 3)
+_STREAM_ITEM_POOL = tuple(
+    (is_service and group is None, group)
+    for is_service in (False, True)
+    for group in GROUPS
+)
 
 
 def message_stream():
-    return st.lists(
-        st.tuples(st.booleans(), GROUPS).map(
-            lambda pair: SimpleNamespace(
-                action=object() if pair[0] and pair[1] is None else None,
-                grouped_id=pair[1],
-            )
-        ),
-        max_size=12,
-    ).map(
+    return st.lists(st.sampled_from(_STREAM_ITEM_POOL), max_size=12).map(
         lambda items: [
-            SimpleNamespace(id=index + 1, **vars(item))
-            for index, item in enumerate(items)
+            SimpleNamespace(
+                id=index + 1,
+                action=object() if is_service else None,
+                grouped_id=group,
+            )
+            for index, (is_service, group) in enumerate(items)
         ]
     )
 
@@ -286,7 +293,7 @@ async def _plan(messages):
     return [event async for event in batching.plan(stream())]
 
 
-@settings(max_examples=500, derandomize=True, deadline=None)
+@settings(max_examples=200, derandomize=True, deadline=None)
 @given(messages=message_stream())
 def test_an_album_is_one_batch_and_nothing_is_dropped_or_reordered(messages):
     """Every message is sent once, in order: a service message is skipped

@@ -60,6 +60,7 @@ def test_keep_loop_serves_requests_while_listener_tick_runs(
     def fake_answer(request, parser, name, mark):
         return ({"exit_code": 0, "stdout": '{"ok": true}\n', "stderr": ""}, False)
 
+    monkeypatch.setattr(serve, "RELEASE_POLL_SECONDS", 0.02)
     monkeypatch.setattr(serve, "answer", fake_answer)
     sock_dir = Path(tempfile.mkdtemp(prefix="tgs"))
     sock_path = sock_dir / "t.sock"

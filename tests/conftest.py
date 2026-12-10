@@ -376,6 +376,24 @@ def transient_exit_code(error: Exception) -> int:
     return 5 if isinstance(error, flood) else 1
 
 
+@pytest.fixture(autouse=True)
+def _fast_test_io(request, monkeypatch):
+    """Avoid WAL sidecars and disk fsyncs in tests unless explicitly opted out."""
+    if request.node.get_closest_marker("real_sqlite") is None:
+        from tgcli.archive import schema as archive_schema
+        from tgcli.clone import statedb
+
+        monkeypatch.setattr(archive_schema, "_JOURNAL_MODE", "MEMORY")
+        monkeypatch.setattr(archive_schema, "_SYNCHRONOUS", "OFF")
+        monkeypatch.setattr(statedb, "_JOURNAL_MODE", "MEMORY")
+        monkeypatch.setattr(statedb, "_SYNCHRONOUS", "OFF")
+    if request.node.get_closest_marker("real_fsync") is None:
+        from tgcli import atomic
+
+        monkeypatch.setattr(os, "fsync", lambda _fd: None)
+        monkeypatch.setattr(atomic, "fsync_directory", lambda _path: None)
+
+
 @pytest.fixture
 def config_env(tmp_path, monkeypatch):
     from tests.fakes.clone import SAMPLE

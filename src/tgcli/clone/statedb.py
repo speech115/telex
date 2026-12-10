@@ -200,6 +200,10 @@ def open_writer(db_path: Path) -> Generator[None]:
                 conn.close()
 
 
+_JOURNAL_MODE = "WAL"
+_SYNCHRONOUS = "NORMAL"
+
+
 def connect(
     path: Path, *, create: bool = False, verify_integrity: bool = True
 ) -> sqlite3.Connection:
@@ -228,8 +232,8 @@ def connect(
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version == 0 and not create:
             raise sqlite3.DatabaseError("no clone state schema")
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute(f"PRAGMA journal_mode={_JOURNAL_MODE}")
+        conn.execute(f"PRAGMA synchronous={_SYNCHRONOUS}")
         conn.execute("PRAGMA foreign_keys=ON")
         if created or version == 0:
             conn.executescript(_SCHEMA_SQL)

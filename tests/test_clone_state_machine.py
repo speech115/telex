@@ -45,6 +45,7 @@ class _Machine(RuleBasedStateMachine):
         self.clone_id = self.state.clone_id
         self.live = self._empty()
         self.saved: dict | None = None
+        self._disk_verified = False
         self.counter = 1000
 
     def _new_state(self) -> state.CloneState:
@@ -126,6 +127,7 @@ class _Machine(RuleBasedStateMachine):
     def save(self):
         state.save(self.state)
         self.saved = copy.deepcopy(self.live)
+        self._disk_verified = False
 
     @rule()
     def crash(self):
@@ -147,23 +149,32 @@ class _Machine(RuleBasedStateMachine):
                         )
             self.state = loaded
             self.live = copy.deepcopy(self.saved)
+        self._disk_verified = True
 
-    @invariant()
-    def disk_holds_the_last_save(self):
+    def _assert_disk_holds_last_save(self) -> None:
         loaded = state.load(self.clone_id)
         if self.saved is None:
             assert loaded is None
         else:
             assert loaded is not None
             assert self._view(loaded) == self.saved
+        self._disk_verified = True
+
+    @invariant()
+    def disk_holds_the_last_save(self):
+        if not self._disk_verified:
+            self._assert_disk_holds_last_save()
 
     @invariant()
     def memory_holds_every_record(self):
         assert self._view(self.state) == self.live
 
     def teardown(self):
-        self.patch.undo()
-        self.directory.cleanup()
+        try:
+            self._assert_disk_holds_last_save()
+        finally:
+            self.patch.undo()
+            self.directory.cleanup()
 
 
 class BroadcastMachine(_Machine):

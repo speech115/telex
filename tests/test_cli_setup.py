@@ -184,7 +184,7 @@ def env(tmp_path, monkeypatch):
     state = tmp_path / "state"
     monkeypatch.setenv("TGCLI_CONFIG", str(config))
     monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
-    monkeypatch.setattr(setup_cmd, "LINGER_S", 2.0)
+    monkeypatch.setattr(setup_cmd, "LINGER_S", 0.05)
     return SimpleNamespace(tmp=tmp_path, config=config, state=state)
 
 
@@ -519,8 +519,11 @@ def test_only_one_setup_runs_at_a_time(env, world, opened, capsys):
     assert opened.empty()
 
 
-def test_setup_ends_at_the_timeout(env, world, opened, capsys):
-    run = start(["setup", "--json", "--timeout", "1"], opened)
+def test_setup_ends_at_the_timeout(env, world, opened, capsys, monkeypatch):
+    from tgcli import deadline
+
+    monkeypatch.setattr(deadline, "GRACE", 0.05)
+    run = start(["setup", "--json", "--timeout", "0.1"], opened)
     enter_keys(run.browser)
 
     assert run.exit_code() == 1

@@ -158,6 +158,10 @@ def fold_yo(text: str) -> str:
     return text.replace("ё", "е").replace("Ё", "Е")
 
 
+_JOURNAL_MODE = "WAL"
+_SYNCHRONOUS = "NORMAL"
+
+
 def connect(path: Path, *, verify: bool = True) -> sqlite3.Connection:
     """Open (or create) an archive DB with WAL pragmas and current schema.
 
@@ -178,8 +182,8 @@ def connect(path: Path, *, verify: bool = True) -> sqlite3.Connection:
     conn.create_function("tgcli_casefold", 1, _casefold)
     try:
         conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute(f"PRAGMA journal_mode={_JOURNAL_MODE}")
+        conn.execute(f"PRAGMA synchronous={_SYNCHRONOUS}")
         conn.execute("PRAGMA foreign_keys=ON")
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if created or version == 0:

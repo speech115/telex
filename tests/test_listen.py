@@ -45,7 +45,7 @@ def env(monkeypatch):
     monkeypatch.setattr(serve, "LISTEN_BURST_SECONDS", 1.0)
     monkeypatch.setattr(serve, "LISTEN_GAP_SECONDS", 0.0)
     monkeypatch.setattr(serve, "LISTEN_RETRY_SECONDS", 0.02)
-    monkeypatch.setattr(serve, "LISTEN_LEND_SECONDS", 2.0)
+    monkeypatch.setattr(serve, "LISTEN_LEND_SECONDS", 0.3)
     monkeypatch.setattr(serve, "LISTEN_POLL_SECONDS", 0.01)
     yield root
     shutil.rmtree(root, ignore_errors=True)
@@ -139,13 +139,13 @@ def test_a_pushed_message_brings_one_sync_after_pushes_go_quiet(env, monkeypatch
     wait_for(lambda: syncs(env) == 1, "no first sync")
 
     push(client, types.UpdateUserTyping(7, types.SendMessageTypingAction()))
-    time.sleep(0.2)
+    time.sleep(0.1)
     assert syncs(env) == 1, "typing is not a message"
 
     push(client, new_message(types.PeerUser(7)))
     push(client, new_message(types.PeerUser(7)))
     wait_for(lambda: syncs(env) == 2, "no sync after the pushes")
-    time.sleep(0.2)
+    time.sleep(0.1)
     assert syncs(env) == 2, "two pushes in a row are one sync"
     running.stop(monkeypatch)
 
@@ -163,7 +163,7 @@ def test_the_listener_lends_the_session_and_takes_it_back(env, monkeypatch):
         assert client.connects == 1, "the listener waits while it is lent"
 
     wait_for(lambda: client.connects == 2, "the listener never took it back")
-    time.sleep(0.2)
+    time.sleep(0.06)
     assert syncs(env) == 1, "taking the session back is not a sync of its own"
     push(client, new_message(types.PeerUser(7)))
     wait_for(lambda: syncs(env) == 2, "pushes after taking it back still sync")
@@ -171,7 +171,7 @@ def test_the_listener_lends_the_session_and_takes_it_back(env, monkeypatch):
 
 
 def test_the_listener_syncs_on_its_period_without_pushes(env, monkeypatch):
-    monkeypatch.setattr(serve, "LISTEN_PERIOD_SECONDS", 0.3)
+    monkeypatch.setattr(serve, "LISTEN_PERIOD_SECONDS", 0.08)
     install(monkeypatch, ConnectingClient())
     running = Running().start()
 
@@ -183,7 +183,7 @@ def test_a_listener_that_wakes_from_a_long_sleep_syncs_at_once(env, monkeypatch)
     install(monkeypatch, ConnectingClient())
     running = Running().start()
     wait_for(lambda: syncs(env) == 1, "no first sync")
-    time.sleep(0.2)
+    time.sleep(0.06)
     assert syncs(env) == 1
 
     real = time.time
@@ -206,6 +206,7 @@ def test_kept_reads_go_to_the_listener(env, monkeypatch, capsys):
 
 
 def test_the_listener_exits_for_new_code(env, monkeypatch):
+    monkeypatch.setattr(serve, "LISTEN_LEND_SECONDS", 2.0)
     client = ConnectingClient()
     install(monkeypatch, client)
     running = Running().start()
