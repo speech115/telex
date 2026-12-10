@@ -36,15 +36,6 @@ from tgcli.commands import archive as archive_cmd
 from tgcli.errors import PolicyError, RateLimitError
 from tgcli.transfer import DownloadBusyError
 
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-session = "main"
-"""
-
 CHANNEL = Channel(
     id=1234,
     title="News",
@@ -55,18 +46,6 @@ CHANNEL = Channel(
     username="news",
 )
 PEER = utils.get_peer_id(CHANNEL)
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    state = tmp_path / "state"
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
-    (state / "sessions").mkdir(parents=True, exist_ok=True)
-    (state / "sessions" / "main.session").write_bytes(b"x")
-    return state
 
 
 def _flood(seconds: int = 30):
@@ -176,7 +155,7 @@ def _history(message_id: int = 12) -> list[Message]:
 
 
 def test_channel_difference_flood_records_the_wait_and_exits_rate_limited(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     client = ChannelClient(
         channel_diff=_flood(30), me=archive_me(), entities={PEER: CHANNEL}
@@ -190,7 +169,7 @@ def test_channel_difference_flood_records_the_wait_and_exits_rate_limited(
 
 
 def test_channel_difference_on_a_lost_channel_reports_it_unavailable(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     client = ChannelClient(
         channel_diff=telethon_errors.ChannelPrivateError(request=None),
@@ -208,7 +187,7 @@ def test_channel_difference_on_a_lost_channel_reports_it_unavailable(
 
 
 def test_channel_difference_unresolvable_input_falls_back_to_history(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     client = ChannelClient(
         channel_diff=ValueError("no input entity"),
@@ -226,7 +205,7 @@ def test_channel_difference_unresolvable_input_falls_back_to_history(
 
 
 def test_history_catch_up_seeds_channel_pts_from_the_full_channel(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     from types import SimpleNamespace
 
@@ -245,7 +224,7 @@ def test_history_catch_up_seeds_channel_pts_from_the_full_channel(
 
 
 def test_history_catch_up_without_full_channel_keeps_no_pts(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     client = ChannelClient(
         channel_diff=AssertionError("no channel difference without pts"),
@@ -269,7 +248,7 @@ def test_history_catch_up_without_full_channel_keeps_no_pts(
     ids=["unresolvable", "channel-lost"],
 )
 def test_catch_up_of_a_chat_that_cannot_be_resolved(
-    config_env, monkeypatch, capsys, error, expected
+    archive_config_env, monkeypatch, capsys, error, expected
 ):
     client = ChannelClient(
         channel_diff=AssertionError("never asked"),

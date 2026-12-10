@@ -403,6 +403,20 @@ def config_env(tmp_path, monkeypatch):
     monkeypatch.setenv("TGCLI_CONFIG", str(path))
 
 
+@pytest.fixture
+def archive_config_env(tmp_path, monkeypatch):
+    from tests.fakes.clone import SAMPLE
+
+    path = tmp_path / "config.toml"
+    path.write_text(SAMPLE + 'session = "main"\n')
+    monkeypatch.setenv("TGCLI_CONFIG", str(path))
+    state = tmp_path / "state"
+    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    (state / "sessions").mkdir(parents=True, exist_ok=True)
+    (state / "sessions" / "main.session").write_bytes(b"x")
+    return state
+
+
 def pytest_collection_modifyitems(config, items):
     from tests import sharding
 

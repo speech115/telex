@@ -4,35 +4,12 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from tests.conftest import make_session_fake
 from tests.fakes.archive import archive_client, block_telegram_session
 from tgcli.archive import store as store_mod
 from tgcli.archive.explore import tg_link
 from tgcli.cli import main
 from tgcli.commands import archive as archive_cmd
-
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-session = "main"
-"""
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    state = tmp_path / "state"
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
-    (state / "sessions").mkdir(parents=True, exist_ok=True)
-    (state / "sessions" / "main.session").write_bytes(b"x")
-    return state
 
 
 def _seed_phase5_corpus(monkeypatch):
@@ -140,7 +117,7 @@ def _seed_phase5_corpus(monkeypatch):
 
 
 def test_archive_search_filters_ranking_paging_and_handoff(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     _seed_phase5_corpus(monkeypatch)
     capsys.readouterr()
@@ -206,7 +183,7 @@ def test_archive_search_filters_ranking_paging_and_handoff(
 
 
 def test_archive_search_casefolds_unicode_sender_names_and_rejects_bad_match(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     _seed_phase5_corpus(monkeypatch)
     capsys.readouterr()
@@ -247,7 +224,9 @@ def test_archive_tg_links_use_supported_message_forms():
     )
 
 
-def test_archive_search_rejects_invalid_phase5_filters(config_env, monkeypatch, capsys):
+def test_archive_search_rejects_invalid_phase5_filters(
+    archive_config_env, monkeypatch, capsys
+):
     _seed_phase5_corpus(monkeypatch)
     capsys.readouterr()
     for argv, text in (
@@ -260,7 +239,7 @@ def test_archive_search_rejects_invalid_phase5_filters(config_env, monkeypatch, 
 
 
 def test_archive_read_is_offline_and_can_center_on_id_or_date(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     _seed_phase5_corpus(monkeypatch)
     capsys.readouterr()
@@ -299,7 +278,9 @@ def test_archive_read_is_offline_and_can_center_on_id_or_date(
     assert [message["id"] for message in data["messages"]] == [2]
 
 
-def test_archive_read_validates_caps_and_readonly(config_env, monkeypatch, capsys):
+def test_archive_read_validates_caps_and_readonly(
+    archive_config_env, monkeypatch, capsys
+):
     _seed_phase5_corpus(monkeypatch)
     capsys.readouterr()
     assert main(["archive", "read", "@alice", "--limit", "0", "--json"]) == 2

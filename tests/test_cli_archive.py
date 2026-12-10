@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-import pytest
 from telethon.tl.types import Channel, Message, PeerUser
 
 from tests.conftest import FakeClient, make_session_fake
@@ -27,18 +26,6 @@ api_id = 12345
 api_hash = "abcdef0123456789"
 session = "main"
 """
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    state = tmp_path / "state"
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
-    (state / "sessions").mkdir(parents=True, exist_ok=True)
-    (state / "sessions" / "main.session").write_bytes(b"x")
-    return state
 
 
 def _channel(*, channel_id: int = 1234, title: str = "News", megagroup: bool = False):
@@ -63,13 +50,13 @@ def _msg(*, mid: int = 1, text: str = "hi", peer=None):
     )
 
 
-def test_archive_requires_subcommand(config_env, capsys):
+def test_archive_requires_subcommand(archive_config_env, capsys):
     assert main(["archive", "--json"]) == 1
     assert "required" in capsys.readouterr().err.lower()
 
 
 def test_transcribe_refuses_while_another_run_holds_the_account(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     import fcntl
 
@@ -84,7 +71,7 @@ def test_transcribe_refuses_while_another_run_holds_the_account(
     assert main(["archive", "transcribe", "--json"]) == 0
 
 
-def test_init_creates_store_and_binds_account(config_env, monkeypatch, capsys):
+def test_init_creates_store_and_binds_account(archive_config_env, monkeypatch, capsys):
     client = archive_client()
     make_session_fake(monkeypatch, client)
     assert main(["archive", "init", "--json"]) == 0
@@ -100,7 +87,7 @@ def test_init_creates_store_and_binds_account(config_env, monkeypatch, capsys):
     assert db.stat().st_mode & 0o777 == 0o600
 
 
-def test_init_idempotent_same_account(config_env, monkeypatch, capsys):
+def test_init_idempotent_same_account(archive_config_env, monkeypatch, capsys):
     client = archive_client()
     make_session_fake(monkeypatch, client)
     assert main(["archive", "init", "--json"]) == 0
@@ -111,7 +98,7 @@ def test_init_idempotent_same_account(config_env, monkeypatch, capsys):
     assert data["account"]["user_id"] == 42
 
 
-def test_init_mismatch_is_hard_error(config_env, monkeypatch, capsys):
+def test_init_mismatch_is_hard_error(archive_config_env, monkeypatch, capsys):
     make_session_fake(monkeypatch, archive_client(me=archive_me(user_id=42)))
     assert main(["archive", "init", "--json"]) == 0
     capsys.readouterr()
@@ -120,7 +107,9 @@ def test_init_mismatch_is_hard_error(config_env, monkeypatch, capsys):
     assert "account" in capsys.readouterr().err.lower()
 
 
-def test_add_requires_group_or_channel_and_lists(config_env, monkeypatch, capsys):
+def test_add_requires_group_or_channel_and_lists(
+    archive_config_env, monkeypatch, capsys
+):
     channel = _channel()
     user = archive_user()
     client = archive_client(entities={"@news": channel, "@alice": user, 7: user})
@@ -138,7 +127,7 @@ def test_add_requires_group_or_channel_and_lists(config_env, monkeypatch, capsys
     assert listed["explicit"][0]["kind"] == "channel"
 
 
-def test_remove_drops_explicit_scope(config_env, monkeypatch, capsys):
+def test_remove_drops_explicit_scope(archive_config_env, monkeypatch, capsys):
     channel = _channel()
     client = archive_client(entities={"@news": channel})
     make_session_fake(monkeypatch, client)
@@ -153,7 +142,7 @@ def test_remove_drops_explicit_scope(config_env, monkeypatch, capsys):
 
 
 def test_backfill_private_without_add_and_group_requires_add(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     user = archive_user()
     channel = _channel()
@@ -177,7 +166,9 @@ def test_backfill_private_without_add_and_group_requires_add(
     assert status["counts"]["messages"] == 2
 
 
-def test_refused_backfill_leaves_no_dialog_state(config_env, monkeypatch, capsys):
+def test_refused_backfill_leaves_no_dialog_state(
+    archive_config_env, monkeypatch, capsys
+):
     client = archive_client(entities={"@news": _channel()}, messages=[_msg(mid=1)])
     make_session_fake(monkeypatch, client)
     assert main(["archive", "init", "--json"]) == 0
@@ -191,7 +182,7 @@ def test_refused_backfill_leaves_no_dialog_state(config_env, monkeypatch, capsys
 
 
 def test_backfill_channel_after_add_stores_universal_shape(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     channel = _channel()
     messages = [
@@ -212,13 +203,15 @@ def test_backfill_channel_after_add_stores_universal_shape(
     assert data["dialogs"][0]["stored"] == 0
 
 
-def test_readonly_blocks_mutating_archive_commands(config_env, monkeypatch, capsys):
+def test_readonly_blocks_mutating_archive_commands(
+    archive_config_env, monkeypatch, capsys
+):
     make_session_fake(monkeypatch, archive_client())
     assert main(["--readonly", "archive", "init", "--json"]) == 2
     assert "readonly" in capsys.readouterr().err.lower()
 
 
-def test_offline_alias_store_mismatch(config_env, monkeypatch, capsys):
+def test_offline_alias_store_mismatch(archive_config_env, monkeypatch, capsys):
     import sqlite3
 
     make_session_fake(monkeypatch, archive_client())
@@ -235,7 +228,7 @@ def test_offline_alias_store_mismatch(config_env, monkeypatch, capsys):
 
 
 def test_backfill_flood_wait_persists_checkpoint_and_exits_5(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     from telethon import errors as telethon_errors
 
@@ -291,7 +284,7 @@ def test_config_archive_root_override(tmp_path, monkeypatch, capsys):
     assert not (state / "archive").exists()
 
 
-def test_archive_search_rejects_empty_query(config_env, monkeypatch, capsys):
+def test_archive_search_rejects_empty_query(archive_config_env, monkeypatch, capsys):
     seed_search_corpus(monkeypatch)
     capsys.readouterr()
     assert main(["archive", "search", "", "--json"]) == 2
@@ -300,13 +293,15 @@ def test_archive_search_rejects_empty_query(config_env, monkeypatch, capsys):
     assert "query" in capsys.readouterr().err.lower()
 
 
-def test_archive_search_missing_store_is_not_found(config_env, capsys):
+def test_archive_search_missing_store_is_not_found(archive_config_env, capsys):
     assert main(["archive", "search", "needle", "--json"]) == 4
     err = json.loads(capsys.readouterr().err)
     assert err["error"]["code"] == "NOT_FOUND"
 
 
-def test_archive_search_prefix_star_is_raw_match(config_env, monkeypatch, capsys):
+def test_archive_search_prefix_star_is_raw_match(
+    archive_config_env, monkeypatch, capsys
+):
     seed_search_corpus(monkeypatch)
     capsys.readouterr()
     block_telegram_session(monkeypatch)
@@ -318,7 +313,9 @@ def test_archive_search_prefix_star_is_raw_match(config_env, monkeypatch, capsys
     assert data["match_mode"] == "raw"
 
 
-def test_archive_search_chat_filter_and_unknown_chat(config_env, monkeypatch, capsys):
+def test_archive_search_chat_filter_and_unknown_chat(
+    archive_config_env, monkeypatch, capsys
+):
     seed_search_corpus(monkeypatch)
     capsys.readouterr()
     block_telegram_session(monkeypatch)
@@ -333,7 +330,7 @@ def test_archive_search_chat_filter_and_unknown_chat(config_env, monkeypatch, ca
     assert err["error"]["code"] == "NOT_FOUND"
 
 
-def test_archive_search_runs_readonly(config_env, monkeypatch, capsys):
+def test_archive_search_runs_readonly(archive_config_env, monkeypatch, capsys):
     seed_search_corpus(monkeypatch)
     capsys.readouterr()
     block_telegram_session(monkeypatch)
@@ -343,7 +340,7 @@ def test_archive_search_runs_readonly(config_env, monkeypatch, capsys):
 
 
 def test_backfill_takeout_uses_takeout_session_and_zero_wait_time(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     from types import SimpleNamespace
 
