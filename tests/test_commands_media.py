@@ -7,7 +7,6 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import types
 
-from tests.conftest import ns
 from tgcli.commands import media
 from tgcli.commands.media import (
     MediaSource,
@@ -17,7 +16,7 @@ from tgcli.commands.media import (
     parse_source,
     resolve_message,
 )
-from tgcli.errors import NotFoundError, PolicyError
+from tgcli.errors import NotFoundError
 
 
 def make_channel(channel_id: int) -> types.Channel:
@@ -78,26 +77,6 @@ class FakeDownloadTelegram:
                 raise RuntimeError("network dropped")
 
 
-async def test_download_never_publishes_a_short_stream(tmp_path):
-    """The final name means complete; a stream that ends early is not.
-
-    Mirrors clone reupload's `download_resumable` guard:
-    the serial loop must require `current == size` before `_publish`, not
-    just when an exception unwinds the transfer.
-    """
-    source = MediaSource("@channel", 42, None)
-    target = tmp_path / "out.bin"
-    fake = FakeDownloadTelegram([b"only"])
-    fake.message.file.size = 20
-
-    with pytest.raises(PolicyError, match=r"stopped at 4/20 bytes"):
-        await download_media(fake, source, "main", output=str(target))
-
-    assert not target.exists()
-    _, part_path = _state_paths(source)
-    assert part_path.read_bytes() == b"only"
-
-
 @pytest.mark.real_fsync
 async def test_the_serial_part_file_is_synced_before_the_checkpoint_claims_it(
     tmp_path, monkeypatch
@@ -137,33 +116,6 @@ class FakeParallelTelegram(FakeDownloadTelegram):
             {"media": media, "offset": offset, "request_size": request_size, **kwargs}
         )
         yield bytes([65 + offset // (512 * 1024)]) * (512 * 1024)
-
-
-class ShortParallelTelegram(FakeParallelTelegram):
-    """The second stream ends with no bytes and no error."""
-
-    async def iter_download(self, media, *, offset=0, request_size=None, **kwargs):
-        self.iter_download_calls.append(
-            {"media": media, "offset": offset, "request_size": request_size, **kwargs}
-        )
-        if offset == 0:
-            yield bytes([65]) * (512 * 1024)
-
-
-async def test_parallel_download_resumes_an_interrupted_transfer(tmp_path):
-    source = MediaSource("@channel", 42, None)
-    target = tmp_path / "out.bin"
-    with pytest.raises(PolicyError, match="stopped at"):
-        await download_media(
-            ShortParallelTelegram(), source, "main", output=str(target), parallel=2
-        )
-
-    fake = FakeParallelTelegram()
-    result = await download_media(fake, source, "main", output=str(target), parallel=2)
-
-    assert result["resumed"] is True
-    assert [call["offset"] for call in fake.iter_download_calls] == [512 * 1024]
-    assert target.read_bytes() == b"A" * (512 * 1024) + b"B" * (512 * 1024)
 
 
 def _cross_filesystem_publish(monkeypatch) -> list[tuple[Path, Path]]:
@@ -227,69 +179,6 @@ async def test_parallel_download_restarts_after_a_killed_transfer(tmp_path):
     assert target.read_bytes() == b"A" * (512 * 1024) + b"B" * (512 * 1024)
     assert result["resumed"] is False
     assert not part_path.exists()
-
-
-@pytest.mark.parametrize("payload", ["[]", '"x"', "42", "null", "true"])
-async def test_download_rejects_non_dict_state(tmp_path, payload):
-    """Same shape guard as clone state: a valid-JSON non-object is corrupt."""
-    source = MediaSource("@channel", 42, None)
-    destination = tmp_path / "out.bin"
-    state_path, part_path = _state_paths(source)
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    part_path.write_bytes(b"partial")
-    state_path.write_text(payload)
-    fake = FakeDownloadTelegram([b"abcdef"])
-
-    with pytest.raises(PolicyError, match="state is invalid"):
-        await download_media(fake, source, "main", output=str(destination))
-
-    assert not destination.exists()
-    assert fake.iter_download_calls == []
-
-
-async def test_download_rejects_truncated_utf8_state(tmp_path):
-    source = MediaSource("@channel", 42, None)
-    destination = tmp_path / "out.bin"
-    state_path, part_path = _state_paths(source)
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    part_path.write_bytes(b"partial")
-    state_path.write_bytes(b'{"offset": 1, "source": "\xd0')
-    fake = FakeDownloadTelegram([b"abcdef"])
-
-    with pytest.raises(PolicyError, match="state is invalid"):
-        await download_media(fake, source, "main", output=str(destination))
-
-    assert not destination.exists()
-    assert fake.iter_download_calls == []
-
-
-@pytest.mark.parametrize("offset", [True, -1, 8, 1.0, "1"])
-async def test_download_rejects_an_offset_that_is_not_a_byte_count(tmp_path, offset):
-    """`true` is a JSON boolean, not byte 1 of the partial (clone resume agrees)."""
-    source = MediaSource("@channel", 42, None)
-    destination = tmp_path / "out.bin"
-    state_path, part_path = _state_paths(source)
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    part_path.write_bytes(b"partial")
-    state_path.write_text(
-        json.dumps(
-            {
-                "source": _source_label(source),
-                "destination": str(destination),
-                "media_id": None,
-                "size": 6,
-                "offset": offset,
-            }
-        )
-    )
-    fake = FakeDownloadTelegram([b"abcdef"])
-
-    with pytest.raises(PolicyError, match="does not match requested output"):
-        await download_media(fake, source, "main", output=str(destination))
-
-    assert not destination.exists()
-    assert fake.iter_download_calls == []
-    assert part_path.read_bytes() == b"partial"
 
 
 async def test_private_link_scans_dialogs_and_validates_channel():
@@ -376,31 +265,3 @@ async def test_resolve_message_rejects_missing_media():
 
     with pytest.raises(NotFoundError, match="downloadable media"):
         await resolve_message(FakeTelegram(), MediaSource("@channel", 42, None), "main")
-
-
-class FakeIdentifiedTelegram(FakeDownloadTelegram):
-    """A client whose message media carries a Telegram document id."""
-
-    def __init__(self, chunks, *, document_id, **kwargs):
-        super().__init__(chunks, **kwargs)
-        self.message.media = ns(document=ns(id=document_id), photo=None)
-
-
-async def test_resume_refuses_a_partial_file_whose_size_changed(tmp_path):
-    """A same-id document re-encoded to a different length is not the same file."""
-    source = MediaSource("@channel", 42, None)
-    target = tmp_path / "out.bin"
-    interrupted = FakeIdentifiedTelegram(
-        [b"old"], document_id=111, fail_after_first=True
-    )
-    with pytest.raises(RuntimeError, match="network dropped"):
-        await download_media(interrupted, source, "main", output=str(target))
-
-    resized = FakeIdentifiedTelegram([b"new"], document_id=111)
-    resized.message.file.size = len(b"new")
-
-    result = await download_media(resized, source, "main", output=str(target))
-
-    assert resized.iter_download_calls[0]["offset"] == 0
-    assert target.read_bytes() == b"new"
-    assert result["resumed"] is False

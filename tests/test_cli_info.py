@@ -1,25 +1,9 @@
 import json
 
-import pytest
 from telethon.tl import functions, types
 
 from tests.conftest import FakeClient, make_session_fake, ns
 from tgcli.cli import main
-
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
 
 
 def test_info_json_projects_channel_without_access_hash(

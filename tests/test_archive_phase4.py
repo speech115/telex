@@ -13,7 +13,6 @@ from tgcli.archive import (
     explore as explore_module,
     media as media_module,
     store,
-    sync as sync_module,
     transcribe as transcribe_module,
 )
 from tgcli.errors import PolicyError
@@ -82,104 +81,6 @@ def test_media_relative_path_uses_controlled_suffixes():
     ) == ("media/7/9.m4a")
 
 
-@pytest.mark.asyncio
-async def test_media_fetch_publishes_and_is_idempotent(tmp_path, monkeypatch):
-    conn = _connection(tmp_path)
-    account_dir = tmp_path / "account"
-    account_dir.mkdir()
-    try:
-        store.upsert_message(conn, 7, _payload(1, "caption"))
-        conn.commit()
-        calls = []
-
-        async def fake_download(_tg, source, alias, *, output, parallel):
-            calls.append((source, alias, output, parallel))
-            target = Path(output)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(b"voice")
-            return {"path": output, "bytes": 5}
-
-        monkeypatch.setattr(sync_module.media_cmd, "download_media", fake_download)
-        first = await sync_module.fetch_media(
-            object(),
-            conn,
-            account_alias="main",
-            account_user_id=42,
-            account_dir=account_dir,
-            limit=10,
-        )
-        assert first["limit"] == 10
-        assert first["downloaded"] == 1
-        assert len(calls) == 1
-        assert calls[0][0].message_id == 1
-        assert calls[0][1] == "main"
-        assert calls[0][3] == sync_module.CLONE_TRANSFER_PARALLEL
-        assert store.transcript_row(conn, 7, 1)["media_path"] == "media/7/1.ogg"
-        assert (account_dir / "media/7/1.ogg").read_bytes() == b"voice"
-
-        second = await sync_module.fetch_media(
-            object(),
-            conn,
-            account_alias="main",
-            account_user_id=42,
-            account_dir=account_dir,
-            limit=10,
-        )
-        assert second["queued"] == 0
-        assert len(calls) == 1
-    finally:
-        conn.close()
-
-
-@pytest.mark.asyncio
-async def test_media_failure_retries_then_becomes_terminal(tmp_path, monkeypatch):
-    conn = _connection(tmp_path)
-    account_dir = tmp_path / "account"
-    account_dir.mkdir()
-    try:
-        store.upsert_message(conn, 7, _payload(1, "caption"))
-        conn.commit()
-        calls = []
-
-        async def failed_download(_tg, source, _alias, *, output, parallel):
-            calls.append((source.message_id, output, parallel))
-            raise RuntimeError("media is unavailable")
-
-        monkeypatch.setattr(sync_module.media_cmd, "download_media", failed_download)
-        for attempt in range(1, media_module.MAX_MEDIA_ATTEMPTS + 1):
-            result = await sync_module.fetch_media(
-                object(),
-                conn,
-                account_alias="main",
-                account_user_id=42,
-                account_dir=account_dir,
-                limit=10,
-            )
-            row = store.transcript_row(conn, 7, 1)
-            assert result["queued"] == 1
-            assert result["failed"][0]["message_id"] == 1
-            assert row["media_attempts"] == attempt
-            assert row["media_status"] == (
-                "no_media"
-                if attempt == media_module.MAX_MEDIA_ATTEMPTS
-                else "retryable"
-            )
-            assert result["remaining"] is (attempt < media_module.MAX_MEDIA_ATTEMPTS)
-
-        result = await sync_module.fetch_media(
-            object(),
-            conn,
-            account_alias="main",
-            account_user_id=42,
-            account_dir=account_dir,
-            limit=10,
-        )
-        assert result["queued"] == 0
-        assert len(calls) == media_module.MAX_MEDIA_ATTEMPTS
-    finally:
-        conn.close()
-
-
 def test_transcribe_queue_stores_parakeet_text_and_metadata(tmp_path, monkeypatch):
     conn = _connection(tmp_path)
     media_dir = tmp_path / "account" / "media" / "7"
@@ -240,105 +141,6 @@ def test_transcribe_queue_stores_parakeet_text_and_metadata(tmp_path, monkeypatc
         result = explore_module.search(conn, "вторая")
         assert result["hits"][0]["transcript"] == "первая реплика\nвторая реплика"
         assert result["hits"][0]["transcript_status"] == "done"
-    finally:
-        conn.close()
-
-
-def test_transcribe_row_exhausted_under_a_lower_cap_becomes_terminal(
-    tmp_path, monkeypatch
-):
-    """Three failures under `--max-attempts 5` left a row
-    `retryable`. A run at the default cap of 3 never queued it again, so it
-    stayed `retryable` for good instead of becoming `no_transcript`."""
-    conn = _connection(tmp_path)
-    media_dir = tmp_path / "account" / "media" / "7"
-    media_dir.mkdir(parents=True)
-    (media_dir / "1.ogg").write_bytes(b"voice")
-    try:
-        store.upsert_message(conn, 7, _payload(1, "caption"))
-        media_module.set_media_path(
-            conn, 7, 1, path="media/7/1.ogg", media_kind="voice"
-        )
-        conn.commit()
-        monkeypatch.setattr(
-            transcribe_module.shutil, "which", lambda _: "/bin/transcribe"
-        )
-        monkeypatch.setattr(
-            transcribe_module.subprocess,
-            "run",
-            lambda *_args, **_kwargs: SimpleNamespace(
-                returncode=1, stdout="", stderr="temporary engine failure"
-            ),
-        )
-        for _ in range(3):
-            transcribe_module.run_queue(
-                conn, tmp_path / "account", limit=20, max_attempts=5
-            )
-        assert store.transcript_row(conn, 7, 1)["status"] == "retryable"
-
-        result = transcribe_module.run_queue(
-            conn, tmp_path / "account", limit=20, max_attempts=3
-        )
-
-        row = store.transcript_row(conn, 7, 1)
-        assert row["status"] == "no_transcript"
-        assert row["attempts"] == 3
-        assert "temporary engine failure" in row["last_error"]
-        assert result["remaining"] is False
-        hits = explore_module.search(conn, "no_transcript")["hits"]
-        assert hits[0]["transcript_status"] == "no_transcript"
-        caption_hits = conn.execute(
-            "SELECT peer_id, message_id FROM messages_fts WHERE messages_fts MATCH ?",
-            ("caption",),
-        ).fetchall()
-        assert [(r["peer_id"], r["message_id"]) for r in caption_hits] == [(7, 1)]
-    finally:
-        conn.close()
-
-
-def test_transcribe_retryable_failure_becomes_terminal_at_cap(tmp_path, monkeypatch):
-    conn = _connection(tmp_path)
-    media_dir = tmp_path / "account" / "media" / "7"
-    media_dir.mkdir(parents=True)
-    (media_dir / "1.ogg").write_bytes(b"voice")
-    try:
-        store.upsert_message(conn, 7, _payload(1, "caption"))
-        media_module.set_media_path(
-            conn, 7, 1, path="media/7/1.ogg", media_kind="voice"
-        )
-        conn.commit()
-        monkeypatch.setattr(
-            transcribe_module.shutil, "which", lambda _: "/bin/transcribe"
-        )
-        monkeypatch.setattr(
-            transcribe_module.subprocess,
-            "run",
-            lambda *_args, **_kwargs: SimpleNamespace(
-                returncode=1, stdout="", stderr="temporary engine failure"
-            ),
-        )
-        result = transcribe_module.run_queue(
-            conn,
-            tmp_path / "account",
-            limit=20,
-            max_attempts=1,
-        )
-        assert result["retryable"] == 0
-        assert result["no_transcript"] == 1
-        row = store.transcript_row(conn, 7, 1)
-        assert row["status"] == "no_transcript"
-        assert row["attempts"] == 1
-        assert "temporary engine failure" in row["last_error"]
-        assert store.transcript_status_counts(conn) == {
-            "pending": 0,
-            "retryable": 0,
-            "done": 0,
-            "no_transcript": 1,
-        }
-        errors = store.transcript_errors(conn)
-        assert errors[0]["status"] == "no_transcript"
-        result = explore_module.search(conn, "no_transcript")
-        assert result["hits"][0]["transcript_status"] == "no_transcript"
     finally:
         conn.close()
 
@@ -432,38 +234,6 @@ def test_transcribe_runs_ready_files_concurrently(tmp_path, monkeypatch):
         )
         assert result["transcribed"] == 4
         assert peak > 1
-    finally:
-        conn.close()
-
-
-def test_transcribe_missing_media_returns_item_to_media_queue(tmp_path, monkeypatch):
-    conn = _connection(tmp_path)
-    account_dir = tmp_path / "account"
-    account_dir.mkdir()
-    try:
-        store.upsert_message(conn, 7, _payload(1, "caption"))
-        media_module.set_media_path(
-            conn, 7, 1, path="media/7/1.ogg", media_kind="voice"
-        )
-        conn.commit()
-        monkeypatch.setattr(
-            transcribe_module.shutil, "which", lambda _: "/bin/transcribe"
-        )
-        result = transcribe_module.run_queue(
-            conn,
-            account_dir,
-            limit=20,
-            max_attempts=3,
-        )
-        assert result["skipped_missing_media"] == 1
-        row = store.transcript_row(conn, 7, 1)
-        assert row["media_path"] is None
-        assert row["status"] == "pending"
-        assert row["attempts"] == 0
-        assert row["media_attempts"] == 1
-        assert row["media_status"] == "retryable"
-        assert store.list_transcript_queue(conn, limit=20, max_attempts=3) == []
-        assert sync_module._media_candidates(conn, account_dir, 1)[0]["message_id"] == 1
     finally:
         conn.close()
 

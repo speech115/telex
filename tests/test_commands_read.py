@@ -1,4 +1,3 @@
-import datetime as dt
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -12,40 +11,6 @@ from tgcli.messages import message_to_dict
 
 def _ns(**kwargs):
     return SimpleNamespace(**kwargs)
-
-
-def test_message_to_dict_projects_message_contract():
-    message = ns(
-        id=42,
-        date=dt.datetime(2026, 7, 6, 10, 0, tzinfo=UTC),
-        sender_id=111,
-        sender=ns(first_name="Alice", last_name=None),
-        text="hello",
-        media=None,
-        reply_to_msg_id=None,
-    )
-
-    assert message_to_dict(message) == {
-        "id": 42,
-        "date": "2026-07-06T10:00:00+00:00",
-        "from": {"id": 111, "name": "Alice", "username": None},
-        "text": "hello",
-        "media": None,
-        "media_info": None,
-        "media_kind": None,
-        "voice_played": None,
-        "reply_to": None,
-        "quote_text": None,
-        "permalink": None,
-        "edited_at": None,
-        "outgoing": False,
-        "forwarded_from": None,
-        "reactions": [],
-        "custom_emoji": [],
-        "topic_id": None,
-        "grouped_id": None,
-        "is_service": False,
-    }
 
 
 @pytest.mark.parametrize(

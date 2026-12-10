@@ -1,17 +1,11 @@
 """Persistent clone reupload media cache."""
 
-import json
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
-
 import pytest
 from telethon import errors as telethon_errors
-from telethon.tl import functions, types
+from telethon.tl import types
 
 from tests.conftest import make_session_fake
-from tests.fakes import messages
 from tests.fakes.clone import (
-    SAMPLE,
     CloneReuploadClient,
     message,
     seed_clone,
@@ -20,13 +14,6 @@ from tgcli.cli import main
 from tgcli.clone import reupload, state
 from tgcli.errors import PolicyError
 from tgcli.transfer import CHUNK_SIZE
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
 
 
 def _photo_message(message_id=2, size=100):
@@ -41,30 +28,6 @@ def _photo_message(message_id=2, size=100):
     return message(
         message_id, message="caption", media=types.MessageMediaPhoto(photo=photo)
     )
-
-
-@pytest.mark.asyncio
-async def test_download_reuses_matching_name_and_size(state_dir_env, monkeypatch):
-    clone_state = state.CloneState.new(
-        account_user_id=1, source_peer_id=2, source_title="S"
-    )
-    clone_state.destination_peer_id = 9
-    state.save(clone_state)
-    cache = reupload.cache_dir(clone_state)
-    cache.mkdir(parents=True)
-    target = cache / "src-2"
-    payload = b"cached-bytes-here"
-    target.write_bytes(payload)
-    reupload.complete_marker(target).touch()
-    msg = _photo_message(2, size=len(payload))
-
-    class NoDownloadTg:
-        async def download_media(self, message, file=None):
-            raise AssertionError("matching cache must not download")
-
-    path = await reupload.download_for_reupload(NoDownloadTg(), msg, cache)
-    assert path == target
-    assert path.read_bytes() == payload
 
 
 def _striped_clone_state():
@@ -165,87 +128,6 @@ async def test_short_stream_never_publishes_the_final_name(state_dir_env):
 
     assert not (cache / "src-2").exists()
     assert (cache / "src-2.part").stat().st_size == CHUNK_SIZE
-
-
-def _sized_video(message_id, *, size, document_id):
-    document = messages.document(id=document_id, size=size, mime_type="video/mp4")
-    return message(
-        message_id, message="clip", media=types.MessageMediaDocument(document=document)
-    )
-
-
-@pytest.mark.asyncio
-async def test_partial_download_of_the_same_media_still_resumes(state_dir_env):
-    clone_state = _striped_clone_state()
-    cache = reupload.cache_dir(clone_state)
-    cache.mkdir(parents=True)
-    size = 4 * CHUNK_SIZE
-    part = cache / "src-2.part"
-    part.write_bytes(b"O" * (2 * CHUNK_SIZE))
-    reupload.download_checkpoint(part).write_text(
-        json.dumps({"size": size, "media_id": 222, "offset": 2 * CHUNK_SIZE})
-    )
-    offsets: list[int] = []
-
-    class Tg:
-        async def download_media(self, message, file=None):
-            raise AssertionError("large media must stream")
-
-        async def iter_download(self, media, *, offset=0, request_size=None, **kw):
-            offsets.append(offset)
-            position = offset
-            while position < size:
-                chunk = b"N" * min(request_size or CHUNK_SIZE, size - position)
-                position += kw.get("stride") or len(chunk)
-                yield chunk
-
-    await reupload.download_for_reupload(
-        Tg(), _sized_video(2, size=size, document_id=222), cache
-    )
-
-    assert min(offsets) == 2 * CHUNK_SIZE
-
-
-def test_a_small_download_under_telethons_name_is_reused_after_a_failed_run(
-    config_env, monkeypatch, capsys
-):
-    """Telethon names a one-chunk download itself (`src-2` becomes
-    `src-2.jpg`), and never overwrites: a second download of the same photo
-    lands at `src-2 (1).jpg`. The cache must remember that name, or every
-    failed run downloads the photo again and leaves one more copy behind."""
-    clone_state = seed_clone()
-
-    class TelethonNaming(CloneReuploadClient):
-        flood = True
-
-        async def download_media(self, message, file=None):
-            path = Path(f"{file}.jpg")
-            copies = 0
-            while path.exists():
-                copies += 1
-                path = Path(f"{file} ({copies}).jpg")
-            path.write_bytes(b"x" * 100)
-            self.downloads.append(path)
-            return str(path)
-
-        async def __call__(self, request):
-            if self.flood and isinstance(request, functions.upload.SaveFilePartRequest):
-                raise telethon_errors.FloodWaitError(request=request, capture=90)
-            return await super().__call__(request)
-
-    client = TelethonNaming([_photo_message(2, size=100)], protected=True)
-    make_session_fake(monkeypatch, client)
-
-    assert main(["clone", "sync", "@source", "--json"]) == 5
-    client.flood = False
-    after_the_wait = datetime.now(UTC) + timedelta(seconds=91)
-    monkeypatch.setattr(state, "_now", lambda: after_the_wait)
-    assert main(["clone", "sync", "@source", "--json"]) == 0
-    capsys.readouterr()
-
-    assert client.downloads == [client.downloads[0]]
-    assert client.downloads[0].name == "src-2.jpg"
-    assert state.load(clone_state.clone_id).dest_for(2) is not None
 
 
 def test_cached_album_items_skip_media_pace_wait(

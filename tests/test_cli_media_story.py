@@ -20,14 +20,6 @@ CHANNEL = types.Channel(
     access_hash=123,
 )
 
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
-
 
 def make_video_document(doc_id, codec, size, name):
     return types.Document(
@@ -100,13 +92,6 @@ class EmptyStoryTelegram(StoryTelegram):
     async def __call__(self, request):
         self.requests.append(request)
         return types.stories.Stories(count=0, stories=[], chats=[], users=[])
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
 
 
 def test_parse_source_accepts_private_story_link():
