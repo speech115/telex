@@ -16,11 +16,17 @@ from dataclasses import dataclass
 from typing import Literal
 
 from tgcli import preflight
-from tgcli.archive import preflight as archive_preflight
 from tgcli.parser import command_key
 
 Predicate = Callable[[argparse.Namespace], bool]
 Hook = Callable[[argparse.ArgumentParser, argparse.Namespace], None]
+
+
+def _lazy_args_hook(module: str, attr: str) -> Hook:
+    def _hook(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+        getattr(importlib.import_module(module), attr)(args)
+
+    return _hook
 
 
 def _always(args: argparse.Namespace) -> bool:
@@ -146,14 +152,14 @@ COMMANDS: dict[str, Command] = {
         _archive("read"),
         prepare=_then(
             preflight.bounds("since", "until", "around_date"),
-            _args_only(archive_preflight.prepare_read),
+            _lazy_args_hook("tgcli.archive.preflight", "prepare_read"),
         ),
     ),
     "archive search": _archive_read(
         _archive("search"),
         prepare=_then(
             preflight.bounds("since", "until"),
-            _args_only(archive_preflight.prepare_search),
+            _lazy_args_hook("tgcli.archive.preflight", "prepare_search"),
         ),
     ),
     "archive status": _archive_read(_archive("status")),
@@ -163,7 +169,7 @@ COMMANDS: dict[str, Command] = {
         run=_archive("transcribe"),
         gate="local",
         deadline=None,
-        prepare=_args_only(archive_preflight.prepare_transcribe),
+        prepare=_lazy_args_hook("tgcli.archive.preflight", "prepare_transcribe"),
     ),
     "archive init": _archive_write(_archive("init")),
     "archive add": _archive_write(_archive("add")),
@@ -171,12 +177,12 @@ COMMANDS: dict[str, Command] = {
     "archive backfill": _archive_write(
         _archive("backfill"),
         deadline=None,
-        prepare=_args_only(archive_preflight.apply_backfill),
+        prepare=_lazy_args_hook("tgcli.archive.preflight", "apply_backfill"),
     ),
     "archive sync": _archive_write(
         _archive("sync"),
         deadline=None,
-        prepare=_args_only(archive_preflight.apply_sync),
+        prepare=_lazy_args_hook("tgcli.archive.preflight", "apply_sync"),
     ),
     "clone status": Command(
         kind="local-read", needs="none", run=_handler("clone_status")

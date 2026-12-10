@@ -4,13 +4,11 @@ Two halves: `armed` holds a SIGALRM backstop over the whole invocation, and
 `run` bounds one network coroutine. Both count plain wall time.
 """
 
-import asyncio
 import contextlib
 import math
 import signal
 import threading
 
-from tgcli import loop
 from tgcli.errors import CommandTimeoutError
 
 GRACE = 1.0
@@ -59,6 +57,9 @@ class _Expired(Exception):
 
 def run(coro, timeout):
     """Run one coroutine under `--timeout` as the documented TIMEOUT error."""
+    import asyncio
+
+    from tgcli import loop
 
     async def bounded():
         if timeout is None:

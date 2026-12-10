@@ -2,8 +2,36 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from telethon import utils
 from telethon.tl import types
+
+
+def _photo_size_rank(size: object) -> tuple[int, int]:
+    """Rank downloadable photo sizes by pixel area first, then byte count."""
+    if isinstance(
+        size, types.PhotoCachedSize | types.PhotoStrippedSize | types.PhotoPathSize
+    ):
+        return (-1, -1)
+    byte_count = utils._photo_size_byte_count(size) or 0
+    if byte_count <= 0:
+        return (-1, -1)
+    area = int(getattr(size, "w", 0) or 0) * int(getattr(size, "h", 0) or 0)
+    return (area, int(byte_count))
+
+
+def best_photo_size(photo: object) -> Any | None:
+    """Return the highest-resolution downloadable size from a ``types.Photo``."""
+    best = max(getattr(photo, "sizes", None) or (), key=_photo_size_rank, default=None)
+    return best if best is not None and _photo_size_rank(best)[1] > 0 else None
+
+
+def photo_best_byte_size(photo: object) -> int | None:
+    """Byte count of the photo size chosen by ``best_photo_size``."""
+    best = best_photo_size(photo)
+    return None if best is None else _photo_size_rank(best)[1]
+
 
 MEDIA_EXTRACTION_POLICY: dict[type, str] = {
     types.MessageMediaPhoto: "file",

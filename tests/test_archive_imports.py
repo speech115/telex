@@ -14,3 +14,14 @@ def test_importing_the_archive_store_does_not_load_telethon():
         [sys.executable, "-c", probe], capture_output=True, text=True, check=True
     )
     assert result.stdout.strip() == "False"
+
+
+def test_importing_tgcli_cli_does_not_load_asyncio_or_telethon():
+    probe = (
+        "import sys, tgcli.cli; "
+        "print('asyncio' in sys.modules, 'telethon' in sys.modules)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip() == "False False"

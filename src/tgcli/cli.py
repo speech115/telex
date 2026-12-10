@@ -8,13 +8,11 @@ invocation and nothing else.
 import argparse
 import contextlib
 import io
-import logging
 import os
 import signal
 import sys
 import threading
 import time
-import traceback
 from contextlib import contextmanager
 from typing import NoReturn
 
@@ -32,7 +30,11 @@ from tgcli.errors import CommandTimeoutError, PartialFailure, TgcliError
 from tgcli.formatting import mask_phones_in_text
 from tgcli.parser import build_parser, command_path, shared_tree
 
-LOGGER = logging.getLogger(__name__)
+
+def _logger():
+    import logging
+
+    return logging.getLogger(__name__)
 
 
 def _error_site(err: BaseException) -> str | None:
@@ -69,6 +71,8 @@ class UsageError(TgcliError):
 
 
 def _enable_verbose_diagnostics():
+    import logging
+
     configured = []
     for name in ("tgcli", "telethon"):
         logger = logging.getLogger(name)
@@ -168,16 +172,20 @@ def _execute(args, spec: registry.Command, *, config=None) -> dict:
 
 def _execute_network(args, config) -> dict:
     """Own account resolution, audit context, and one network invocation."""
-    from tgcli import dispatch
     from tgcli.archive import fast_read
 
     account = resolve_account(config, args.account)
     args.account = account.alias
     if args.verbose:
-        LOGGER.debug("resolved account=%s command=%s", account.alias, args.command)
+        _logger().debug("resolved account=%s command=%s", account.alias, args.command)
     token = safety.set_audit_role(getattr(args, "session_role", None))
     try:
         with fast_read.use_config(config):
+            cached = fast_read.try_command(args, account, config=config)
+            if cached is not None:
+                return cached
+            from tgcli import dispatch
+
             network = dispatch.run_network(args, account)
             return deadline.run(network, args.timeout)
     finally:
@@ -386,6 +394,8 @@ def main(
         error_site, error_type = _error_site(err), type(err).__name__
         exit_code = 1
         if args.verbose:
+            import traceback
+
             sys.stderr.write(mask_phones_in_text(traceback.format_exc()))
         envelope = TgcliError(str(err) or type(err).__name__)
     except BaseException as err:
@@ -396,7 +406,7 @@ def main(
     finally:
         duration_ms = int((time.monotonic() - started) * 1000)
         if args.verbose:
-            LOGGER.debug(
+            _logger().debug(
                 "completed command=%s exit_code=%s duration_ms=%s",
                 args.command,
                 exit_code,

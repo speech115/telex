@@ -8,7 +8,6 @@ here. A command that sends a handful never waits.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import time
 from collections import deque
@@ -16,7 +15,7 @@ from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from contextvars import ContextVar
 from pathlib import Path
 
-from tgcli import atomic, state_paths
+from tgcli import state_paths
 
 FLOOD_SLEEP_THRESHOLD = 30
 FLOOD_MAX_RETRIES = 2
@@ -121,6 +120,8 @@ def save_bucket_interval(
         except (OSError, ValueError, TypeError):
             data = {}
     data[bucket] = {"interval": float(interval), "updated_at": current}
+    from tgcli import atomic
+
     state_paths.ensure_parent_dir(path)
     atomic.replace_text(path, json.dumps(data, sort_keys=True))
     state_paths.restrict_file(path)
@@ -145,9 +146,13 @@ class Pace:
         backoff_factor: float = BACKOFF_FACTOR,
         recover_after: int = RECOVER_AFTER,
         recover_factor: float = RECOVER_FACTOR,
-        sleep=asyncio.sleep,
+        sleep=None,
         clock=time.monotonic,
     ) -> None:
+        if sleep is None:
+            import asyncio
+
+            sleep = asyncio.sleep
         self._interval = interval
         self._free = free
         self._min_interval = interval if min_interval is None else min_interval

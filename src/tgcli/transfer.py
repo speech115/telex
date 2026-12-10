@@ -30,6 +30,7 @@ from telethon.tl.alltlobjects import LAYER
 
 from tgcli import pace, tg_errors
 from tgcli.errors import ConfigError
+from tgcli.media_extract import best_photo_size, photo_best_byte_size
 from tgcli.state_paths import ensure_parent_dir, restrict_file
 
 CHUNK_SIZE = 512 * 1024
@@ -45,31 +46,6 @@ Progress = Callable[[int, int | None], None]
 
 def _no_progress(_done: int, _total: int | None) -> None:
     return None
-
-
-def _photo_size_rank(size: object) -> tuple[int, int]:
-    """Rank downloadable photo sizes by pixel area first, then byte count."""
-    if isinstance(
-        size, types.PhotoCachedSize | types.PhotoStrippedSize | types.PhotoPathSize
-    ):
-        return (-1, -1)
-    byte_count = utils._photo_size_byte_count(size) or 0
-    if byte_count <= 0:
-        return (-1, -1)
-    area = int(getattr(size, "w", 0) or 0) * int(getattr(size, "h", 0) or 0)
-    return (area, int(byte_count))
-
-
-def best_photo_size(photo: object) -> Any | None:
-    """Return the highest-resolution downloadable size from a ``types.Photo``."""
-    best = max(getattr(photo, "sizes", None) or (), key=_photo_size_rank, default=None)
-    return best if best is not None and _photo_size_rank(best)[1] > 0 else None
-
-
-def photo_best_byte_size(photo: object) -> int | None:
-    """Byte count of the photo size chosen by ``best_photo_size``."""
-    best = best_photo_size(photo)
-    return None if best is None else _photo_size_rank(best)[1]
 
 
 def _photo_with_largest_size_last(media):

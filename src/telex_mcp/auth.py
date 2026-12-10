@@ -9,7 +9,6 @@ import secrets
 import time
 from pathlib import Path
 
-import pyotp
 from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
@@ -66,6 +65,8 @@ def write_private(path: Path, data: dict) -> None:
 
 def setup_owner(password: str, totp: str) -> None:
     """Store the owner's password hash and TOTP secret (base32 or otpauth:// URI)."""
+    import pyotp
+
     secret = (
         pyotp.parse_uri(totp).secret
         if totp.startswith("otpauth://")
@@ -212,6 +213,8 @@ class OwnerProvider:
         self.failures = [t for t in self.failures if t > now - 3600]
         if len(self.failures) >= MAX_FAILURES_PER_HOUR:
             return False
+        import pyotp
+
         totp = pyotp.TOTP(self.owner["totp_secret"])
         counter = int(now // totp.interval)
         matched = next(
