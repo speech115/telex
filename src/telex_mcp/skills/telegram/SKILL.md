@@ -23,8 +23,10 @@ directly on Telegram; only call them when the owner explicitly asked for them.
 - Results omit empty fields: a missing flag is false, a missing counter is
   zero, a missing list is empty.
 - Message lists hoist repeated sender info into top-level `senders` keyed by
-  string id (messages reference `from_id`), and when all messages share one
-  dialog permalink prefix it appears once as `dialog.permalink_base` (full URL
+  string id (messages reference `from_id`), and multi-chat search (`tg_search`
+  without `chat`) hoists repeated chat info into `chats` (messages reference
+  `dialog_id`). When all messages in a chat share one permalink prefix it
+  appears once as `permalink_base` on `dialog` or `chats[dialog_id]` (full URL
   is `permalink_base + id`).
 
 ## Finding a chat

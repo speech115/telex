@@ -566,6 +566,29 @@ def opt(name: str, value) -> list[str]:
 EMPTY = (None, "", [], {}, False)
 ZERO_COUNTS = frozenset({"unread", "mentions", "slowmode_seconds"})
 KEEP_EMPTY_LISTS = frozenset({"accounts", "dialogs", "items", "messages", "results"})
+ISO_DATE_KEYS = frozenset(
+    {
+        "date",
+        "last_message_at",
+        "edited_at",
+        "until_date",
+        "created_at",
+        "expires_at",
+        "timestamp",
+    }
+)
+
+
+def _compact_utc(key: str, value: Any) -> Any:
+    if (
+        key in ISO_DATE_KEYS
+        and isinstance(value, str)
+        and value.endswith("+00:00")
+        and len(value) >= 25
+        and value[10] == "T"
+    ):
+        return f"{value[:-6]}Z"
+    return value
 
 
 def prune(value):
@@ -573,7 +596,7 @@ def prune(value):
     if isinstance(value, dict):
         has_media_kind = bool(value.get("media_kind"))
         kept = {
-            k: prune(v)
+            k: _compact_utc(k, prune(v))
             for k, v in value.items()
             if not (has_media_kind and k == "media")
         }
@@ -641,6 +664,47 @@ def _hoist_senders(
     return compacted, senders
 
 
+def _hoist_chats(items: list[dict]) -> tuple[list[dict], dict[str, dict]]:
+    by_chat: dict[str, list[dict]] = {}
+    chats: dict[str, dict] = {}
+    for msg in items:
+        dialog = msg.get("dialog")
+        if isinstance(dialog, dict) and dialog.get("id") is not None:
+            cid = str(dialog["id"])
+            by_chat.setdefault(cid, []).append(msg)
+            info = {k: v for k, v in dialog.items() if k != "id"}
+            if info:
+                existing = chats.get(cid)
+                chats[cid] = info if existing is None else {**info, **existing}
+    if not by_chat:
+        return items, {}
+    strip_permalinks: set[str] = set()
+    for cid, chat_msgs in by_chat.items():
+        base = _extract_permalink_base(chat_msgs)
+        if base is not None:
+            chats[cid] = {**chats.get(cid, {}), "permalink_base": base}
+            strip_permalinks.add(cid)
+    compacted: list[dict] = []
+    for msg in items:
+        dialog = msg.get("dialog")
+        dialog_id = (
+            dialog["id"]
+            if isinstance(dialog, dict) and dialog.get("id") is not None
+            else None
+        )
+        drop_link = dialog_id is not None and str(dialog_id) in strip_permalinks
+        entry: dict[str, Any] = {}
+        for k, v in msg.items():
+            if drop_link and k == "permalink":
+                continue
+            if k == "dialog" and dialog_id is not None:
+                entry["dialog_id"] = dialog_id
+            else:
+                entry[k] = v
+        compacted.append(entry)
+    return compacted, chats
+
+
 def _rebuild_with_hoisted(
     document: dict,
     *,
@@ -648,12 +712,15 @@ def _rebuild_with_hoisted(
     senders: dict[str, dict],
     target_key: str,
     replacements: dict[str, Any],
+    chats: dict[str, dict] | None = None,
 ) -> dict:
     out_doc: dict[str, Any] = {}
     for k, v in document.items():
         if k == "dialog" and dialog_base is not None and isinstance(v, dict):
             out_doc[k] = {**v, "permalink_base": dialog_base}
         elif k == target_key:
+            if chats:
+                out_doc["chats"] = chats
             if senders:
                 out_doc["senders"] = senders
             out_doc[k] = replacements[k]
@@ -665,7 +732,7 @@ def _rebuild_with_hoisted(
 
 
 def compact_messages(document: dict) -> dict:
-    """Hoist repeated senders and dialog permalink_base out of message lists."""
+    """Hoist repeated senders, chats, and permalink_base out of message lists."""
     if not isinstance(document, dict):
         return document
     raw_messages = document.get("messages")
@@ -681,10 +748,14 @@ def compact_messages(document: dict) -> dict:
         compacted, senders = _hoist_senders(
             raw_messages, strip_permalink=base is not None
         )
+        chats: dict[str, dict] = {}
+        if dialog is None:
+            compacted, chats = _hoist_chats(compacted)
         return _rebuild_with_hoisted(
             document,
             dialog_base=base,
             senders=senders,
+            chats=chats,
             target_key="messages",
             replacements={"messages": compacted},
         )
