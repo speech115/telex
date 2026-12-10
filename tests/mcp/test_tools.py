@@ -223,11 +223,65 @@ class Tools(unittest.TestCase):
                 "accounts": [],
                 "more": False,
                 "unread": 0,
+                "slowmode_seconds": 0,
                 "extra_empty": [],
                 "note": None,
             }
         )
         self.assertEqual(pruned, {"messages": [], "dialogs": [], "accounts": []})
+
+    def test_prune_drops_redundant_media_when_media_kind_is_present(self):
+        pruned = tools.prune(
+            {"id": 1, "media": "MessageMediaPhoto", "media_kind": "photo"}
+        )
+        self.assertEqual(pruned, {"id": 1, "media_kind": "photo"})
+
+    def test_out_omits_untrusted_envelope_when_nothing_wrapped(self):
+        encoded = json.loads(tools.out({"accounts": [{"alias": "main"}]}))
+        self.assertNotIn("untrusted_notice", encoded)
+        self.assertNotIn("untrusted_content", encoded)
+        self.assertEqual(encoded, {"accounts": [{"alias": "main"}]})
+
+        wrapped = json.loads(tools.out({"messages": [{"id": 1, "text": "hi"}]}))
+        self.assertIn("untrusted_notice", wrapped)
+        self.assertEqual(wrapped["untrusted_content"]["fields_wrapped"], 1)
+        self.assertNotIn("signals", wrapped["untrusted_content"])
+        self.assertNotIn("neutralized_fields", wrapped["untrusted_content"])
+
+    def test_refresh_dialogs_coalesces_concurrent_calls_and_describe_skips_refresh(
+        self,
+    ):
+        calls: list[tuple] = []
+
+        async def fake_tg(*argv, account=None):
+            calls.append(argv)
+            await asyncio.sleep(0.02)
+            if argv[0] == "dialogs":
+                return {"dialogs": [{"id": 7, "name": "Alice", "username": "alice"}]}
+            return {"peer": {"display_name": "Bob", "username": "bob"}}
+
+        old_tg = tools.tg
+        old_dialogs = tools._dialogs
+        tools.tg = fake_tg
+        tools._dialogs = (0.0, [])
+        try:
+
+            async def run():
+                label, ref = await tools.describe_chat("@bob", resolve_remote=False)
+                self.assertEqual((label, ref), ("@bob", "@bob"))
+                self.assertEqual(calls, [])
+                await asyncio.gather(
+                    tools.refresh_dialogs(min_age=60),
+                    tools.refresh_dialogs(min_age=60),
+                    tools.refresh_dialogs(min_age=60),
+                )
+
+            asyncio.run(run())
+        finally:
+            tools.tg = old_tg
+            tools._dialogs = old_dialogs
+
+        self.assertEqual(len(calls), 1)
 
 
 class Outbox(unittest.TestCase):

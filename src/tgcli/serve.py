@@ -59,7 +59,7 @@ from tgcli.archive import live_push
 from tgcli.commands import archive as archive_commands
 from tgcli.config import Account, Config, load_config, resolve_account
 from tgcli.errors import ConfigError, TgcliError
-from tgcli.parser import build_parser, command_key
+from tgcli.parser import build_parser, command_path
 from tgcli.state_paths import ensure_state_dir
 
 RESERVED_FLAGS = frozenset({"--account", "--session-role"})
@@ -99,16 +99,55 @@ def request_argv(request: object) -> list[str]:
     return argv
 
 
-def handle(line: str, prefix: list[str], parser: argparse.ArgumentParser) -> dict:
+def handle(
+    line: str,
+    prefix: list[str],
+    parser: argparse.ArgumentParser,
+    *,
+    config: Config | None = None,
+) -> dict:
     """Run one request line as a `tg` invocation and capture what it printed."""
     try:
         request = json.loads(line)
+    except json.JSONDecodeError as exc:
+        error = {"error": {"code": "USAGE", "message": f"bad request: {exc.msg}"}}
+        return {
+            "exit_code": 1,
+            "stdout": json.dumps(error, separators=(",", ":")) + "\n",
+            "stderr": "",
+        }
+    return _handle_request(request, prefix, parser, config=config)
+
+
+_DEFAULT_HANDLE = handle
+
+
+def _handle_request(
+    request: object,
+    prefix: list[str],
+    parser: argparse.ArgumentParser,
+    *,
+    parsed_argv: argparse.Namespace | None = None,
+    config: Config | None = None,
+) -> dict:
+    try:
         argv = request_argv(request)
-    except (json.JSONDecodeError, TgcliError) as exc:
-        message = exc.msg if isinstance(exc, json.JSONDecodeError) else str(exc)
-        error = {"error": {"code": "USAGE", "message": f"bad request: {message}"}}
-        return {"exit_code": 1, "stdout": json.dumps(error) + "\n", "stderr": ""}
-    return invoke([*prefix, "--json", *argv], parser, request.get("stdin", ""))
+    except TgcliError as exc:
+        error = {"error": {"code": "USAGE", "message": f"bad request: {exc}"}}
+        return {
+            "exit_code": 1,
+            "stdout": json.dumps(error, separators=(",", ":")) + "\n",
+            "stderr": "",
+        }
+    assert isinstance(request, dict)
+    return invoke(
+        [*prefix, "--json", *argv],
+        parser,
+        request.get("stdin", ""),
+        parsed=parsed_argv,
+        config=config,
+        raw=bool(request.get("raw")),
+    )
 
 
 def _fast_invoke_kept_json(
@@ -117,6 +156,7 @@ def _fast_invoke_kept_json(
     *,
     parsed: argparse.Namespace | None = None,
     config: Config | None = None,
+    raw: bool = False,
 ) -> dict | None:
     """Direct execution path for kept `--json` reads inside `tg-serve`."""
     if cli.HELP_TOKENS.intersection(argv):
@@ -127,7 +167,7 @@ def _fast_invoke_kept_json(
         except SystemExit:
             return None
     if (
-        command_key(parsed) not in keep_mod.KEPT
+        command_path(parser, parsed) not in keep_mod.KEPT
         or not getattr(parsed, "json", False)
         or getattr(parsed, "verbose", False)
     ):
@@ -135,13 +175,23 @@ def _fast_invoke_kept_json(
     spec = registry.lookup(parsed)
     if spec.emit == "none":
         return None
-    return cli.run_parsed_json(parsed, spec, parser, config=config)
+    return cli.run_parsed_json(parsed, spec, parser, config=config, raw=raw)
 
 
-def invoke(argv: list[str], parser: argparse.ArgumentParser, stdin: str = "") -> dict:
+def invoke(
+    argv: list[str],
+    parser: argparse.ArgumentParser,
+    stdin: str = "",
+    *,
+    parsed: argparse.Namespace | None = None,
+    config: Config | None = None,
+    raw: bool = False,
+) -> dict:
     """Run one `tg` invocation in this process and capture what it printed."""
     if not stdin:
-        fast = _fast_invoke_kept_json(argv, parser)
+        fast = _fast_invoke_kept_json(
+            argv, parser, parsed=parsed, config=config, raw=raw
+        )
         if fast is not None:
             return fast
     out, err = io.StringIO(), io.StringIO()
@@ -233,17 +283,21 @@ class _RWGate:
                 self._cond.notify_all()
 
 
-def _is_read_argv(parser: argparse.ArgumentParser, argv: list[str]) -> bool:
+def _parse_for_serve(
+    parser: argparse.ArgumentParser, argv: list[str]
+) -> tuple[argparse.Namespace | None, bool]:
     try:
-        return command_key(_quiet_parse(parser, argv)) in keep_mod.KEPT
+        parsed = _quiet_parse(parser, argv)
     except (SystemExit, TgcliError):
-        return False
+        return None, False
+    return parsed, command_path(parser, parsed) in keep_mod.KEPT
 
 
 def serve(
     alias: str | None, role: str | None, requests: IO[str], replies: IO[str]
 ) -> int:
-    account = resolve_account(load_config(), alias)
+    config = load_config()
+    account = resolve_account(config, alias)
     prefix = _prefix(account.alias, role)
     parser = build_parser()
     reply_lock = threading.Lock()
@@ -255,10 +309,21 @@ def serve(
         with reply_lock:
             _reply(replies, payload)
 
-    def run_mux(line: str, req_id: Any, is_read: bool) -> None:
+    def run_mux(
+        line: str,
+        request_obj: dict,
+        parsed_argv: argparse.Namespace | None,
+        req_id: Any,
+        is_read: bool,
+    ) -> None:
         scope = rw.read() if is_read else rw.write()
         with scope:
-            reply = handle(line, prefix, parser)
+            if handle is _DEFAULT_HANDLE:
+                reply = _handle_request(
+                    request_obj, prefix, parser, parsed_argv=parsed_argv, config=config
+                )
+            else:
+                reply = handle(line, prefix, parser)
         send({"id": req_id, **reply})
 
     with (
@@ -277,11 +342,16 @@ def serve(
                 parsed = json.loads(line)
             if isinstance(parsed, dict) and "id" in parsed:
                 req_id = parsed["id"]
+                parsed_argv: argparse.Namespace | None = None
                 is_read = False
                 with contextlib.suppress(TgcliError):
                     argv = request_argv(parsed)
-                    is_read = _is_read_argv(parser, [*prefix, "--json", *argv])
-                fut = executor.submit(run_mux, line, req_id, is_read)
+                    parsed_argv, is_read = _parse_for_serve(
+                        parser, [*prefix, "--json", *argv]
+                    )
+                fut = executor.submit(
+                    run_mux, line, parsed, parsed_argv, req_id, is_read
+                )
                 with pending_lock:
                     pending.add(fut)
                 fut.add_done_callback(
@@ -290,7 +360,10 @@ def serve(
             else:
                 _wait_pending(pending, pending_lock)
                 with rw.write():
-                    reply = handle(line, prefix, parser)
+                    if handle is _DEFAULT_HANDLE and parsed is not None:
+                        reply = _handle_request(parsed, prefix, parser, config=config)
+                    else:
+                        reply = handle(line, prefix, parser)
                 send(reply)
         _wait_pending(pending, pending_lock)
     return 0
@@ -445,7 +518,10 @@ def _keep_loop(
 
 def _send(conn: socket.socket, payload: dict) -> None:
     with contextlib.suppress(OSError):
-        conn.sendall(json.dumps(payload, ensure_ascii=False).encode() + b"\n")
+        conn.sendall(
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+            + b"\n"
+        )
 
 
 class _Keeper:
@@ -1244,7 +1320,7 @@ def _parse_kept(
 ) -> tuple[argparse.Namespace, Config] | None:
     try:
         args = _quiet_parse(parser, argv)
-        if command_key(args) not in keep_mod.KEPT:
+        if command_path(parser, args) not in keep_mod.KEPT:
             return None
         config = load_config()
         account = resolve_account(config, getattr(args, "account", None))
@@ -1256,7 +1332,7 @@ def _parse_kept(
 
 
 def _reply(replies: IO[str], payload: dict) -> None:
-    replies.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    replies.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
     replies.flush()
 
 

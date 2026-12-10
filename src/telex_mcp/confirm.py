@@ -328,7 +328,9 @@ async def _ask_send(
         cached = _cache_get(key)
         if cached is not None:
             return Elicit(cached, Approval)
-    chat_label, ref = await tools.describe_chat(chat, strict=True, account=acct)
+    chat_label, ref = await tools.describe_chat(
+        chat, strict=True, account=acct, resolve_remote=(reply_to is None)
+    )
     reply_preview = None
     if reply_to is not None:
         reply_msg, dialog_title = await tools.fetch_message_snapshot(
@@ -370,7 +372,9 @@ async def _ask_edit(
         cached = _cache_get(key)
         if cached is not None:
             return Elicit(cached, Approval)
-    chat_label, ref = await tools.describe_chat(chat, strict=True, account=acct)
+    chat_label, ref = await tools.describe_chat(
+        chat, strict=True, account=acct, resolve_remote=False
+    )
     old_msg, dialog_title = await tools.fetch_message_snapshot(
         ref, message_id, account=acct
     )
@@ -402,7 +406,9 @@ async def _ask_delete(
         cached = _cache_get(key)
         if cached is not None:
             return Elicit(cached, Approval)
-    chat_label, ref = await tools.describe_chat(chat, strict=True, account=acct)
+    chat_label, ref = await tools.describe_chat(
+        chat, strict=True, account=acct, resolve_remote=False
+    )
     msg, dialog_title = await tools.fetch_message_snapshot(
         ref, message_id, account=acct
     )
@@ -437,7 +443,7 @@ async def _ask_forward(
         if cached is not None:
             return Elicit(cached, Approval)
     (from_label, from_ref), (to_label, _) = await asyncio.gather(
-        tools.describe_chat(from_chat, account=acct),
+        tools.describe_chat(from_chat, account=acct, resolve_remote=False),
         tools.describe_chat(to_chat, strict=True, account=acct),
     )
     msg, dialog_title = await tools.fetch_message_snapshot(

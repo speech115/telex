@@ -100,7 +100,7 @@ _JSON_CONTROL_ESCAPES = {code: f"\\u{code:04x}" for code in range(0x7F, 0xA0)}
 
 
 def _json_line(data) -> str:
-    text = json.dumps(data, ensure_ascii=False, default=str)
+    text = json.dumps(data, ensure_ascii=False, default=str, separators=(",", ":"))
     return text.translate(_JSON_CONTROL_ESCAPES) + "\n"
 
 
@@ -110,12 +110,7 @@ def sanitize(text: str) -> str:
 
 
 def emit_json(data) -> None:
-    encoder = json.JSONEncoder(ensure_ascii=False, default=str)
-    chunks = [
-        chunk.translate(_JSON_CONTROL_ESCAPES) for chunk in encoder.iterencode(data)
-    ]
-    sys.stdout.writelines(chunks)
-    sys.stdout.write("\n")
+    sys.stdout.write(_json_line(data))
     sys.stdout.flush()
 
 
