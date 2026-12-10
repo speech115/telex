@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 import stat
 from pathlib import Path
@@ -352,3 +353,70 @@ def test_probe_path_handles_database_error_during_integrity_check(
     report = statedb.probe_path(db_path)
     assert report["schema_version"] is None
     assert "malformed" in report["integrity"]
+
+
+@pytest.mark.parametrize(
+    "intents",
+    [
+        '{"posts": {"kind": "batch", "sources": []}}',
+        '{"posts": {"kind": "rest", "sources": [1, 2]}}',
+        '{"elsewhere": {"kind": "batch", "sources": [1]}}',
+        '{"posts": {"kind": "batch", "sources": ["1"]}}',
+        '["posts"]',
+        "not json",
+    ],
+)
+def test_impossible_send_intent_is_refused(tmp_path, monkeypatch, intents):
+    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    s = _fresh()
+    state.save(s)
+    conn = sqlite3.connect(state.path_for(s.clone_id))
+    conn.execute("UPDATE meta SET send_intents = ?", (intents,))
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(PolicyError, match="manual repair"):
+        state.load(s.clone_id)
+
+
+def _install_fixture(name: str, source_peer_id: int, kind: str) -> str:
+    fixtures = Path(__file__).parent / "fixtures"
+    clone_id = state.clone_id(100000001, source_peer_id, kind)
+    state.ensure_clones_dir()
+    shutil.copyfile(fixtures / f"clone_state_{name}.db", state.path_for(clone_id))
+    return clone_id
+
+
+def test_a_forum_clone_written_by_the_previous_build_loads_whole():
+    loaded = state.load(_install_fixture("forum", 1234567891, "forum"))
+
+    assert loaded is not None
+    assert (loaded.source_kind, loaded.destination_kind) == ("forum", "forum")
+    assert loaded.destination_peer_id == 1987654322
+    assert loaded.cursor == 3
+    assert loaded.pin_occupied is True
+    assert loaded.pinned_dest_id is None
+    assert [loaded.topic_dest_for(n) for n in (2, 9, 3)] == [1002, 1009, None]
+    assert loaded.dest_for(1) == 11
+    assert loaded.max_destination_id() == 1009
+    assert loaded.comments == "none"
+
+
+def test_a_previous_builds_database_takes_this_builds_writes():
+    clone_id = _install_fixture("broadcast", 1234567890, "broadcast")
+    loaded = state.load(clone_id)
+    assert loaded is not None
+    loaded.record_mapping(43, 430)
+    loaded.record_discussion_mapping(7, 8)
+    loaded.record_anchor(12, 500)
+    loaded.cursor = 43
+    state.save(loaded)
+
+    again = state.load(clone_id)
+
+    assert again is not None
+    assert [again.dest_for(n) for n in (7, 43)] == [70, 430]
+    assert again.discussion_dest_for(7) == 8
+    assert again.anchor_dest_for(12) == 500
+    assert again.cursor == 43
+    assert len(again.id_map) == 4

@@ -19,28 +19,6 @@ from tests.fakes.archive import (
 )
 from tgcli.cli import main
 
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-session = "main"
-"""
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    state = tmp_path / "state"
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
-    (state / "sessions").mkdir(parents=True, exist_ok=True)
-    (state / "sessions" / "main.session").write_bytes(b"x")
-    return state
-
-
 _TWENTY_ONE_CHATS = [f"@c{i}" for i in range(21)]
 
 REFUSALS = [
@@ -138,7 +116,9 @@ REFUSALS = [
 @pytest.mark.parametrize(
     ("argv", "message"), REFUSALS, ids=[" ".join(a[:4]) for a, _ in REFUSALS]
 )
-def test_archive_bound_refusals_are_exact_and_exit_2(config_env, capsys, argv, message):
+def test_archive_bound_refusals_are_exact_and_exit_2(
+    archive_config_env, capsys, argv, message
+):
     assert main(["archive", *argv, "--json"]) == 2
     captured = capsys.readouterr()
     error = json.loads(captured.out)["error"]
@@ -148,7 +128,9 @@ def test_archive_bound_refusals_are_exact_and_exit_2(config_env, capsys, argv, m
 
 
 @pytest.mark.parametrize(("extra", "limit"), [([], 20), (["--limit", "50"], 50)])
-def test_archive_read_default_and_cap(config_env, monkeypatch, capsys, extra, limit):
+def test_archive_read_default_and_cap(
+    archive_config_env, monkeypatch, capsys, extra, limit
+):
     seed_search_corpus(monkeypatch)
     capsys.readouterr()
     assert main(["archive", "read", "7", *extra, "--json"]) == 0
@@ -157,7 +139,7 @@ def test_archive_read_default_and_cap(config_env, monkeypatch, capsys, extra, li
 
 @pytest.mark.parametrize(("extra", "limit"), [([], 100), (["--limit", "1000"], 1000)])
 def test_archive_backfill_chats_default_and_cap(
-    config_env, monkeypatch, capsys, extra, limit
+    archive_config_env, monkeypatch, capsys, extra, limit
 ):
     alice = archive_user()
     make_session_fake(monkeypatch, archive_client(entities={"@alice": alice, 7: alice}))
@@ -172,7 +154,7 @@ def test_archive_backfill_chats_default_and_cap(
     [([], 100, 20), (["--limit", "1000", "--max-dialogs", "100"], 1000, 100)],
 )
 def test_archive_backfill_private_default_and_cap(
-    config_env, monkeypatch, capsys, extra, limit, max_dialogs
+    archive_config_env, monkeypatch, capsys, extra, limit, max_dialogs
 ):
     make_session_fake(monkeypatch, archive_client())
     assert main(["archive", "init", "--json"]) == 0

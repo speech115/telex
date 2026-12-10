@@ -17,33 +17,12 @@ from tgcli.archive import schema
 from tgcli.cli import main
 from tgcli.commands import archive as archive_cmd
 
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-session = "main"
-"""
-
 READS = [
     ["--json", "archive", "search", "елка"],
     ["--json", "archive", "read", "7"],
     ["--json", "archive", "status"],
     ["--json", "archive", "list"],
 ]
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    state = tmp_path / "state"
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
-    (state / "sessions").mkdir(parents=True, exist_ok=True)
-    (state / "sessions" / "main.session").write_bytes(b"x")
-    return state
 
 
 @pytest.fixture
@@ -61,7 +40,7 @@ def full_scans(monkeypatch):
 
 @pytest.mark.parametrize("argv", READS)
 def test_an_offline_read_does_not_scan_the_whole_store(
-    config_env, monkeypatch, capsys, full_scans, argv
+    archive_config_env, monkeypatch, capsys, full_scans, argv
 ):
     seed_search_corpus(monkeypatch)
     block_telegram_session(monkeypatch)
@@ -73,7 +52,7 @@ def test_an_offline_read_does_not_scan_the_whole_store(
 
 
 def test_a_writer_still_checks_the_whole_store(
-    config_env, monkeypatch, capsys, full_scans
+    archive_config_env, monkeypatch, capsys, full_scans
 ):
     seed_search_corpus(monkeypatch)
     full_scans.clear()
@@ -96,7 +75,9 @@ def _damage(path) -> None:
 
 
 @pytest.mark.parametrize("argv", READS)
-def test_a_damaged_store_is_refused_by_a_read(config_env, monkeypatch, capsys, argv):
+def test_a_damaged_store_is_refused_by_a_read(
+    archive_config_env, monkeypatch, capsys, argv
+):
     seed_search_corpus(monkeypatch)
     block_telegram_session(monkeypatch)
     _damage(archive_cmd.db_path("main"))
@@ -110,7 +91,7 @@ def test_a_damaged_store_is_refused_by_a_read(config_env, monkeypatch, capsys, a
 
 
 def test_archive_sync_and_transcribe_skip_full_integrity_scan(
-    config_env, monkeypatch, capsys, full_scans
+    archive_config_env, monkeypatch, capsys, full_scans
 ):
     from datetime import UTC, datetime
 

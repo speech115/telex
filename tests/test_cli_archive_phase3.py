@@ -50,27 +50,6 @@ from tgcli.archive.changes_cursor import ChangesCursor
 from tgcli.cli import main
 from tgcli.commands import archive as archive_cmd, media as media_cmd
 
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-session = "main"
-"""
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    state = tmp_path / "state"
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
-    (state / "sessions").mkdir(parents=True, exist_ok=True)
-    (state / "sessions" / "main.session").write_bytes(b"x")
-    return state
-
 
 def _state(pts=10, qts=1, seq=2, date=None):
     return State(
@@ -82,7 +61,9 @@ def _state(pts=10, qts=1, seq=2, date=None):
     )
 
 
-def test_backfill_persists_identity_for_private_peer(config_env, monkeypatch, capsys):
+def test_backfill_persists_identity_for_private_peer(
+    archive_config_env, monkeypatch, capsys
+):
     user = archive_user()
     client = archive_client(
         entities={"@alice": user, 7: user},
@@ -106,7 +87,7 @@ def test_backfill_persists_identity_for_private_peer(config_env, monkeypatch, ca
 
 
 def test_backfill_max_runtime_does_not_start_media_tail(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     user = archive_user()
     client = archive_client(
@@ -172,7 +153,9 @@ def test_backfill_max_runtime_does_not_start_media_tail(
         conn.close()
 
 
-def test_backfill_private_requires_flag_and_caps(config_env, monkeypatch, capsys):
+def test_backfill_private_requires_flag_and_caps(
+    archive_config_env, monkeypatch, capsys
+):
     assert main(["archive", "backfill", "--json"]) == 2
     err = capsys.readouterr().err.lower()
     assert "chat" in err or "private" in err
@@ -194,7 +177,7 @@ def test_backfill_private_requires_flag_and_caps(config_env, monkeypatch, capsys
 
 
 def test_backfill_private_resumes_unfinished_dialog_before_a_finished_one(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     class PerPeerClient(FakeClient):
         async def iter_messages(self, entity, limit=None, offset_id=0, **_kwargs):
@@ -238,7 +221,7 @@ def test_backfill_private_resumes_unfinished_dialog_before_a_finished_one(
 
 
 def test_backfill_private_reuses_walked_dialog_entities(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     """The walk already holds each dialog's entity. Resolving its @username
     again costs a contacts.ResolveUsername, which Telegram caps at about 200 a
@@ -266,7 +249,7 @@ def test_backfill_private_reuses_walked_dialog_entities(
 
 
 def test_sync_applies_edit_revision_and_private_delete_tombstone(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     user = archive_user()
     path_holder = {}
@@ -417,7 +400,7 @@ def _stored_ids(peer: int) -> list[int]:
 
 
 def test_a_gap_stays_until_its_recovery_reads_the_chat_that_moved(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     """A recovery cut short by the budget keeps the gap and the chat's
     `newest_id`: a message the next pass delivers is stored but does not
@@ -462,7 +445,7 @@ def test_a_gap_stays_until_its_recovery_reads_the_chat_that_moved(
     "stored", ["{not json", '"a string"', "[1, 2]", '[{"reason":"x"}, 3]']
 )
 def test_an_unreadable_gap_reads_as_a_loss_until_sync_clears_it(
-    config_env, monkeypatch, capsys, stored
+    archive_config_env, monkeypatch, capsys, stored
 ):
     """A malformed stored gap must not crash the store, and must still read
     as a loss until a sync recovers it."""
@@ -500,7 +483,7 @@ def test_an_unreadable_gap_reads_as_a_loss_until_sync_clears_it(
     assert json.loads(capsys.readouterr().out)["gaps"] == []
 
 
-def test_sync_verifies_live_account_id(config_env, monkeypatch, capsys):
+def test_sync_verifies_live_account_id(archive_config_env, monkeypatch, capsys):
     make_session_fake(monkeypatch, archive_client(me=archive_me(user_id=42)))
     assert main(["archive", "init", "--json"]) == 0
     capsys.readouterr()
@@ -559,7 +542,7 @@ def test_private_delete_tombstones_every_peer_sharing_message_id(tmp_path):
 
 
 def test_sync_channel_delete_outside_archive_scope_does_not_tombstone(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     channel = Channel(
         id=1234,
@@ -642,7 +625,7 @@ def test_sync_channel_delete_outside_archive_scope_does_not_tombstone(
 
 
 def test_sync_channel_activity_catchup_for_scoped_channel(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     channel = Channel(
         id=1234,
@@ -744,7 +727,7 @@ def test_sync_channel_activity_catchup_for_scoped_channel(
 
 
 def test_sync_max_runtime_stops_before_catchup_and_media(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     channel = Channel(
         id=1234,
@@ -845,7 +828,9 @@ def test_sync_max_runtime_stops_before_catchup_and_media(
     assert downloads == []
 
 
-def test_sync_new_private_dialog_enters_sync_state(config_env, monkeypatch, capsys):
+def test_sync_new_private_dialog_enters_sync_state(
+    archive_config_env, monkeypatch, capsys
+):
     user = archive_user(user_id=9, username="carol", first="Carol")
 
     class NewPeerClient(FakeClient):
@@ -954,7 +939,7 @@ def _server_error():
     ],
 )
 def test_sync_media_rate_limit_still_advances_the_changes_cursor(
-    config_env, monkeypatch, capsys, make_error, exit_code, code
+    archive_config_env, monkeypatch, capsys, make_error, exit_code, code
 ):
     """The difference was applied, then media download hit a rate limit and
     the run exited 5 before the cursor checkpoint. Every run during the
@@ -1062,7 +1047,7 @@ def test_sync_media_rate_limit_still_advances_the_changes_cursor(
 
 
 def test_sync_catch_up_of_a_channel_without_history_keeps_its_newest_page(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     """A scoped channel that was never backfilled has no `newest_id`. Reading
     it oldest first would store the channel's first messages and crawl its
@@ -1157,7 +1142,7 @@ def test_sync_catch_up_of_a_channel_without_history_keeps_its_newest_page(
 
 
 def test_sync_channel_difference_captures_edits_and_deletes_and_advances_channel_pts(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     from telethon.tl.functions.updates import GetChannelDifferenceRequest
     from telethon.tl.types import UpdateEditChannelMessage
@@ -1306,7 +1291,7 @@ def test_sync_channel_difference_captures_edits_and_deletes_and_advances_channel
 
 
 def test_sync_channel_difference_too_long_falls_back_to_history_and_reanchors_pts(
-    config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys
 ):
     from types import SimpleNamespace
 
