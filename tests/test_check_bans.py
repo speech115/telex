@@ -1,19 +1,32 @@
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "check-bans.py"
 
 
-def _run(root: Path, *extra: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, str(SCRIPT), "--root", str(root), *extra],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def _load_script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("tgcli_check_bans_script", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_CHECK_BANS = _load_script()
+
+
+def _run(root: Path, *extra: str) -> SimpleNamespace:
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = _CHECK_BANS.main(["--root", str(root), *extra])
+    return SimpleNamespace(returncode=code, stdout=buf.getvalue())
 
 
 def _write_minimal_tree(
@@ -74,7 +87,12 @@ def test_ban_check_rejects_a_history_read_with_no_page_wait(tmp_path):
 
 
 def test_repository_passes_ban_checks():
-    result = _run(Path(__file__).parents[1])
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--root", str(Path(__file__).parents[1])],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
     assert result.returncode == 0, result.stdout
 
