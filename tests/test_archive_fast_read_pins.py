@@ -14,6 +14,8 @@ from tgcli.archive import dialogs_cache, fast_read, store as store_mod
 from tgcli.cli import main
 from tgcli.commands import archive as archive_cmd
 
+pytestmark = pytest.mark.real_sqlite
+
 CONFIG = """
 default_account = "main"
 

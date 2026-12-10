@@ -336,7 +336,7 @@ def serve(
         with scope:
             if handle is _DEFAULT_HANDLE:
                 reply = _handle_request(
-                    request_obj, prefix, parser, parsed_argv=parsed_argv, config=config
+                    request_obj, prefix, parser, parsed_argv=parsed_argv
                 )
             else:
                 reply = handle(line, prefix, parser)
@@ -377,7 +377,7 @@ def serve(
                 _wait_pending(pending, pending_lock)
                 with rw.write():
                     if handle is _DEFAULT_HANDLE and parsed is not None:
-                        reply = _handle_request(parsed, prefix, parser, config=config)
+                        reply = _handle_request(parsed, prefix, parser)
                     else:
                         reply = handle(line, prefix, parser)
                 send(reply)
@@ -535,7 +535,9 @@ def _keep_loop(
 def _send(conn: socket.socket, payload: dict) -> None:
     with contextlib.suppress(OSError):
         conn.sendall(
-            json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+            json.dumps(
+                payload, ensure_ascii=False, separators=(",", ":"), default=str
+            ).encode()
             + b"\n"
         )
 
@@ -1358,7 +1360,10 @@ def _parse_kept(
 
 
 def _reply(replies: IO[str], payload: dict) -> None:
-    replies.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
+    replies.write(
+        json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+        + "\n"
+    )
     replies.flush()
 
 

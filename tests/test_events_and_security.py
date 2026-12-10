@@ -128,6 +128,38 @@ def test_archive_fast_read_blocks_777000_and_deny_chats(env, monkeypatch, capsys
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "BLOCKED"
 
 
+def test_resolve_with_skips_fetch_for_denied_cached_peer(env):
+    import asyncio
+
+    from tgcli import chatref
+    from tgcli.errors import PolicyError
+
+    denied_entity = types.User(id=999111, first_name="Secret", username="secret")
+
+    class FakeSession:
+        def get_entity_rows_by_username(self, username):
+            return (999111, 12345) if username == "secret" else None
+
+        def get_entity_rows_by_name(self, name):
+            return (999111, 12345) if name == "Secret" else None
+
+    class FakeClient:
+        session = FakeSession()
+
+        async def get_entity(self, ref):
+            return denied_entity
+
+    fetch_calls: list[object] = []
+
+    async def fetch(peer):
+        fetch_calls.append(peer)
+        return ("payload", denied_entity)
+
+    with pytest.raises(PolicyError):
+        asyncio.run(chatref.resolve_with(FakeClient(), "@secret", fetch))
+    assert fetch_calls == []
+
+
 def test_normalize_update_drops_777000_and_covers_core_update_types(env):
     now = dt.datetime(2026, 12, 6, 10, 0, tzinfo=dt.UTC)
     code_msg = types.UpdateShortMessage(
