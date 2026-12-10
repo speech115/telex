@@ -184,7 +184,7 @@ def env(tmp_path, monkeypatch):
     state = tmp_path / "state"
     monkeypatch.setenv("TGCLI_CONFIG", str(config))
     monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
-    monkeypatch.setattr(setup_cmd, "LINGER_S", 0.05)
+    monkeypatch.setattr(setup_cmd, "LINGER_S", 2.0)
     return SimpleNamespace(tmp=tmp_path, config=config, state=state)
 
 
@@ -559,6 +559,7 @@ def test_doctor_does_not_send_a_busy_session_to_setup(env, capsys):
 def test_a_local_failure_after_the_scan_ends_setup(
     env, world, opened, capsys, monkeypatch
 ):
+    monkeypatch.setattr(setup_cmd, "LINGER_S", 0.05)
     blocker = env.tmp / "not-a-directory"
     blocker.write_text("")
     monkeypatch.setenv("TGCLI_CONFIG", str(blocker / "config.toml"))
@@ -571,7 +572,10 @@ def test_a_local_failure_after_the_scan_ends_setup(
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "RUNTIME"
 
 
-def test_an_account_set_up_meanwhile_keeps_its_session(env, world, opened, capsys):
+def test_an_account_set_up_meanwhile_keeps_its_session(
+    env, world, opened, capsys, monkeypatch
+):
+    monkeypatch.setattr(setup_cmd, "LINGER_S", 0.05)
     run = start(["setup", "--json"], opened)
     enter_keys(run.browser)
     env.config.parent.mkdir(parents=True)
