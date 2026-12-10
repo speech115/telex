@@ -93,13 +93,35 @@ def validate_role_name(role: str) -> str:
     return role
 
 
+_CONFIG_CACHE: dict[tuple[str, int, int, int, int], Config] = {}
+
+
 def load_config(path: Path | None = None) -> Config:
     path = path or default_config_path()
-    if not path.exists():
+    try:
+        st = path.stat()
+    except FileNotFoundError:
         raise ConfigError(
             f"config not found: {path}; to connect Telegram, run: tg setup"
-        )
-    restrict_file(path)
+        ) from None
+    cache_key = (str(path), st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    if (st.st_mode & 0o777) == 0o600:
+        cached = _CONFIG_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+    else:
+        restrict_file(path)
+        try:
+            st = path.stat()
+            cache_key = (
+                str(path),
+                st.st_ino,
+                st.st_mtime_ns,
+                st.st_ctime_ns,
+                st.st_size,
+            )
+        except OSError:
+            pass
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
@@ -132,12 +154,16 @@ def load_config(path: Path | None = None) -> Config:
     _reject_colliding_sessions(accounts)
     archive_root = _parse_archive_root(raw.get("archive"))
     deny_chats = _parse_deny_chats(raw.get("safety"))
-    return Config(
+    config = Config(
         default_account=raw.get("default_account"),
         accounts=accounts,
         archive_root=archive_root,
         deny_chats=deny_chats,
     )
+    if len(_CONFIG_CACHE) >= 64:
+        _CONFIG_CACHE.clear()
+    _CONFIG_CACHE[cache_key] = config
+    return config
 
 
 def _parse_deny_chats(raw_safety: object) -> frozenset[int]:

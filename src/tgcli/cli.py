@@ -238,6 +238,7 @@ def run_parsed_json(
     parser: argparse.ArgumentParser,
     *,
     config=None,
+    raw: bool = False,
 ) -> dict:
     """Direct `--json` execution for pre-parsed kept reads inside `tg-serve`."""
     _apply_global_defaults(args)
@@ -257,7 +258,8 @@ def run_parsed_json(
                 preflight.prepare(parser, args, spec)
                 data = _execute(args, spec, config=config)
             result_data = data
-            stdout_text = output._json_line(data)
+            if not raw:
+                stdout_text = output._json_line(data)
             exit_code = 0
         except SystemExit:
             error_code = "USAGE"
@@ -309,7 +311,13 @@ def run_parsed_json(
                 retry_after=retry_after,
                 stop_reason=stop_reason,
             )
-    return {"exit_code": exit_code, "stdout": stdout_text, "stderr": err_buf.getvalue()}
+    err_text = err_buf.getvalue()
+    if raw and exit_code == 0:
+        reply: dict = {"exit_code": 0, "data": result_data}
+        if err_text:
+            reply["stderr"] = err_text
+        return reply
+    return {"exit_code": exit_code, "stdout": stdout_text, "stderr": err_text}
 
 
 def main(

@@ -159,7 +159,7 @@ def ask(
     )
     try:
         conn.connect(str(socket_path(name)))
-        conn.sendall(json.dumps(payload).encode() + b"\n")
+        conn.sendall(json.dumps(payload, separators=(",", ":")).encode() + b"\n")
         conn.settimeout(wait)
         chunks = []
         while chunk := conn.recv(65536):

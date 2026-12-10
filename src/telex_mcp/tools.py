@@ -169,7 +169,7 @@ class Worker:
             if not fut.done():
                 fut.set_exception(ConnectionError("tg-serve exited"))
 
-    async def call(self, args: list[str]) -> tuple[int, bytes, bytes] | None:
+    async def _send_request(self, args: list[str], *, raw: bool = False) -> dict | None:
         proc = await self.ensure()
         if proc is None:
             return None
@@ -178,18 +178,45 @@ class Worker:
         req_id = self._next_id
         fut: asyncio.Future = loop.create_future()
         self._pending[req_id] = fut
+        req: dict[str, Any] = {"id": req_id, "argv": args}
+        if raw:
+            req["raw"] = True
         try:
             stdin = proc.stdin
             assert stdin is not None
             async with self._write_lock:
-                stdin.write(json.dumps({"id": req_id, "argv": args}).encode() + b"\n")
+                stdin.write(json.dumps(req, separators=(",", ":")).encode() + b"\n")
                 await stdin.drain()
-            reply = await asyncio.wait_for(fut, TIMEOUT_S)
+            return await asyncio.wait_for(fut, TIMEOUT_S)
         except (TimeoutError, json.JSONDecodeError, ConnectionError, OSError):
             self._pending.pop(req_id, None)
             self.stop()
             raise ToolError(f"tg {args[0]} did not finish") from None
-        return reply["exit_code"], reply["stdout"].encode(), reply["stderr"].encode()
+
+    async def call(self, args: list[str]) -> tuple[int, bytes, bytes] | None:
+        reply = await self._send_request(args)
+        if reply is None:
+            return None
+        return (
+            reply["exit_code"],
+            reply.get("stdout", "").encode(),
+            reply.get("stderr", "").encode(),
+        )
+
+    async def call_json(self, args: list[str]) -> tuple[int, dict | list, bytes] | None:
+        reply = await self._send_request(args, raw=True)
+        if reply is None:
+            return None
+        code = reply["exit_code"]
+        err = reply.get("stderr", "").encode()
+        if "data" in reply:
+            return code, reply["data"], err
+        out = reply.get("stdout", "").encode()
+        try:
+            result = json.loads(out) if out.strip() else {}
+        except json.JSONDecodeError:
+            result = {"output": out.decode(errors="replace")}
+        return code, result, err
 
 
 worker = Worker()
@@ -241,15 +268,16 @@ async def tg(*argv: str | int | None, account: str | None = None) -> dict | list
     acct = _resolve_account(account)
     args = [str(a) for a in argv if a is not None]
     w = _worker_for(acct)
-    res = await w.call(args)
-    if res is None:
+    raw_res = await w.call_json(args)
+    if raw_res is not None:
+        code, result, err = raw_res
+    else:
         async with _fallback_lock(acct):
-            res = await run_process(args, account=acct)
-    code, out, err = res
-    try:
-        result = json.loads(out) if out.strip() else {}
-    except json.JSONDecodeError:
-        result = {"output": out.decode(errors="replace")}
+            code, out, err = await run_process(args, account=acct)
+        try:
+            result = json.loads(out) if out.strip() else {}
+        except json.JSONDecodeError:
+            result = {"output": out.decode(errors="replace")}
     if code:
         error = result.get("error") if isinstance(result, dict) else None
         detail = err.decode(errors="replace").strip()
@@ -265,6 +293,7 @@ async def tg(*argv: str | int | None, account: str | None = None) -> dict | list
 
 _dialogs: tuple[float, list[dict]] = (0.0, [])
 _extra_dialogs: dict[str, tuple[float, list[dict]]] = {}
+_refresh_locks: dict[str, asyncio.Lock] = {}
 SELF = frozenset({"me", "self", "я", "избранное", "saved messages"})
 REF = re.compile(r"^(@\w+|https?://\S+|t\.me/\S+|\+?\d[\d ]{4,}|-?\d+)$")
 _INT_REF = re.compile(r"^-?\d+$")
@@ -314,11 +343,11 @@ async def chat_ref(
         return chat.strip(), None
     cached_at, _ = _dialogs_cache(acct)
     if time.time() - cached_at > DIALOG_CACHE_S:
-        await refresh_dialogs(account=acct)
+        await refresh_dialogs(account=acct, min_age=DIALOG_CACHE_S)
     matches = match_dialogs(chat, account=acct)
     cached_at, _ = _dialogs_cache(acct)
     if not matches and time.time() - cached_at >= 60:
-        await refresh_dialogs(account=acct)
+        await refresh_dialogs(account=acct, min_age=60)
         matches = match_dialogs(chat, account=acct)
     if not matches:
         raise ToolError(
@@ -343,18 +372,32 @@ async def chat_ref(
     }
 
 
-async def refresh_dialogs(*, account: str | None = None) -> None:
+def _set_dialogs_cache(acct: str, rows: list[dict]) -> None:
     global _dialogs
-    acct = _resolve_account(account)
-    listed = await tg("dialogs", "--limit", 300, account=acct)
-    entry = (
-        time.time(),
-        listed.get("dialogs", []) if isinstance(listed, dict) else listed,
-    )
+    entry = (time.time(), rows)
     if acct == ACCOUNT:
         _dialogs = entry
     else:
         _extra_dialogs[acct] = entry
+
+
+def _refresh_lock(acct: str) -> asyncio.Lock:
+    lock = _refresh_locks.get(acct)
+    if lock is None:
+        lock = asyncio.Lock()
+        _refresh_locks[acct] = lock
+    return lock
+
+
+async def refresh_dialogs(*, account: str | None = None, min_age: float = 0.0) -> None:
+    acct = _resolve_account(account)
+    async with _refresh_lock(acct):
+        cached_at, _ = _dialogs_cache(acct)
+        if min_age > 0 and time.time() - cached_at < min_age:
+            return
+        listed = await tg("dialogs", "--limit", 300, account=acct)
+        rows = listed.get("dialogs", []) if isinstance(listed, dict) else listed
+        _set_dialogs_cache(acct, rows)
 
 
 async def warm_up() -> None:
@@ -415,19 +458,17 @@ def _cached_dialog_by_ref(stripped: str, *, account: str | None = None) -> dict 
 
 
 async def describe_chat(
-    chat: str, *, strict: bool = False, account: str | None = None
+    chat: str,
+    *,
+    strict: bool = False,
+    account: str | None = None,
+    resolve_remote: bool = True,
 ) -> tuple[str, str | None]:
     """Resolve a chat reference to display name and tgcli ref for confirmation."""
     acct = _resolve_account(account)
     stripped = chat.strip()
     if stripped.casefold() in SELF:
         return "Избранное", "me"
-    cached_at, _ = _dialogs_cache(acct)
-    if time.time() - cached_at > DIALOG_CACHE_S:
-        try:
-            await refresh_dialogs(account=acct)
-        except ToolError:
-            pass
     if REF.match(stripped):
         hit = _cached_dialog_by_ref(stripped, account=acct)
         if hit and (hit.get("name") or hit.get("username")):
@@ -441,6 +482,8 @@ async def describe_chat(
             lookup_ref = f"@{pub.group(1)}"
         else:
             lookup_ref = stripped
+        if not resolve_remote:
+            return stripped, lookup_ref
         try:
             resolved = await tg("resolve", "--", lookup_ref, account=acct)
         except ToolError:
@@ -453,11 +496,17 @@ async def describe_chat(
             if label:
                 return str(label), lookup_ref
         return stripped, lookup_ref
+    cached_at, _ = _dialogs_cache(acct)
+    if time.time() - cached_at > DIALOG_CACHE_S:
+        try:
+            await refresh_dialogs(account=acct, min_age=DIALOG_CACHE_S)
+        except ToolError:
+            pass
     matches = match_dialogs(chat, account=acct)
     cached_at, _ = _dialogs_cache(acct)
     if not matches and time.time() - cached_at >= 60:
         try:
-            await refresh_dialogs(account=acct)
+            await refresh_dialogs(account=acct, min_age=60)
         except ToolError:
             pass
         matches = match_dialogs(chat, account=acct)
@@ -515,14 +564,19 @@ def opt(name: str, value) -> list[str]:
 
 
 EMPTY = (None, "", [], {}, False)
-ZERO_COUNTS = frozenset({"unread", "mentions"})
+ZERO_COUNTS = frozenset({"unread", "mentions", "slowmode_seconds"})
 KEEP_EMPTY_LISTS = frozenset({"accounts", "dialogs", "items", "messages", "results"})
 
 
 def prune(value):
     """Drop empty fields (nulls, false, zero counts), keeping primary result lists."""
     if isinstance(value, dict):
-        kept = {k: prune(v) for k, v in value.items()}
+        has_media_kind = bool(value.get("media_kind"))
+        kept = {
+            k: prune(v)
+            for k, v in value.items()
+            if not (has_media_kind and k == "media")
+        }
         return {
             k: v
             for k, v in kept.items()
@@ -545,6 +599,8 @@ def out(result: dict | list, note: dict | None = None) -> str:
     if note:
         document = {"chat_match": note, **document}
     wrapped, report = untrusted.wrap(document)
+    if report.wrapped == 0:
+        return json.dumps(wrapped, ensure_ascii=False, separators=(",", ":"))
     body = {
         "untrusted_notice": untrusted.notice(report.nonce),
         **wrapped,
@@ -592,6 +648,21 @@ async def _download_first_image_from_dir(
         shutil.rmtree(target, ignore_errors=True)
 
 
+def _maybe_cache_dialogs(
+    listed: dict | list,
+    *,
+    limit: int,
+    unread_only: bool,
+    kind: str | None,
+    account: str | None,
+) -> None:
+    if unread_only or kind is not None or not isinstance(listed, dict):
+        return
+    rows = listed.get("dialogs")
+    if isinstance(rows, list) and (limit >= 300 or not listed.get("more")):
+        _set_dialogs_cache(_resolve_account(account), rows)
+
+
 def _register_read_tools(server: MCPServer) -> None:
     @server.tool(annotations=READ, structured_output=False)
     async def tg_accounts() -> str:
@@ -622,15 +693,21 @@ def _register_read_tools(server: MCPServer) -> None:
         `tg_edit`, `tg_delete`, `tg_forward`) or when a chat name is ambiguous.
         Returns `dialogs: []` on empty matches and `more: true` if more rows exist.
         """
-        return out(
-            await tg(
-                "dialogs",
-                *opt("--limit", limit),
-                flag("--unread-only", unread_only),
-                *opt("--kind", kind),
-                account=account,
-            )
+        listed = await tg(
+            "dialogs",
+            *opt("--limit", limit),
+            flag("--unread-only", unread_only),
+            *opt("--kind", kind),
+            account=account,
         )
+        _maybe_cache_dialogs(
+            listed,
+            limit=limit,
+            unread_only=unread_only,
+            kind=kind,
+            account=account,
+        )
+        return out(listed)
 
     @server.tool(annotations=READ, structured_output=False)
     async def tg_read(
