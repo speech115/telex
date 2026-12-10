@@ -593,9 +593,127 @@ def prune(value):
     return value
 
 
+def _extract_permalink_base(items: list[dict]) -> str | None:
+    if not items:
+        return None
+    base: str | None = None
+    for msg in items:
+        link = msg.get("permalink")
+        msg_id = msg.get("id")
+        if (
+            not isinstance(link, str)
+            or not isinstance(msg_id, int)
+            or isinstance(msg_id, bool)
+        ):
+            return None
+        suffix = f"/{msg_id}"
+        if not link.endswith(suffix):
+            return None
+        candidate = link[: -len(suffix) + 1]
+        if base is None:
+            base = candidate
+        elif base != candidate:
+            return None
+    return base
+
+
+def _hoist_senders(
+    items: list[dict], *, strip_permalink: bool
+) -> tuple[list[dict], dict[str, dict]]:
+    senders: dict[str, dict] = {}
+    compacted: list[dict] = []
+    for msg in items:
+        entry: dict[str, Any] = {}
+        for k, v in msg.items():
+            if strip_permalink and k == "permalink":
+                continue
+            if k == "from" and isinstance(v, dict) and v.get("id") is not None:
+                sender_id = v["id"]
+                sid = str(sender_id)
+                info = {sk: sv for sk, sv in v.items() if sk != "id"}
+                if info:
+                    existing = senders.get(sid)
+                    senders[sid] = info if existing is None else {**info, **existing}
+                entry["from_id"] = sender_id
+            else:
+                entry[k] = v
+        compacted.append(entry)
+    return compacted, senders
+
+
+def _rebuild_with_hoisted(
+    document: dict,
+    *,
+    dialog_base: str | None,
+    senders: dict[str, dict],
+    target_key: str,
+    replacements: dict[str, Any],
+) -> dict:
+    out_doc: dict[str, Any] = {}
+    for k, v in document.items():
+        if k == "dialog" and dialog_base is not None and isinstance(v, dict):
+            out_doc[k] = {**v, "permalink_base": dialog_base}
+        elif k == target_key:
+            if senders:
+                out_doc["senders"] = senders
+            out_doc[k] = replacements[k]
+        elif k in replacements:
+            out_doc[k] = replacements[k]
+        else:
+            out_doc[k] = v
+    return out_doc
+
+
+def compact_messages(document: dict) -> dict:
+    """Hoist repeated senders and dialog permalink_base out of message lists."""
+    if not isinstance(document, dict):
+        return document
+    raw_messages = document.get("messages")
+    if (
+        isinstance(raw_messages, list)
+        and raw_messages
+        and all(isinstance(m, dict) for m in raw_messages)
+    ):
+        dialog = document.get("dialog")
+        base = (
+            _extract_permalink_base(raw_messages) if isinstance(dialog, dict) else None
+        )
+        compacted, senders = _hoist_senders(
+            raw_messages, strip_permalink=base is not None
+        )
+        return _rebuild_with_hoisted(
+            document,
+            dialog_base=base,
+            senders=senders,
+            target_key="messages",
+            replacements={"messages": compacted},
+        )
+    raw_context = document.get("context")
+    raw_message = document.get("message")
+    if (
+        isinstance(raw_context, list)
+        and raw_context
+        and isinstance(raw_message, dict)
+        and all(isinstance(m, dict) for m in raw_context)
+    ):
+        combined = [raw_message, *raw_context]
+        dialog = document.get("dialog")
+        base = _extract_permalink_base(combined) if isinstance(dialog, dict) else None
+        compacted, senders = _hoist_senders(combined, strip_permalink=base is not None)
+        return _rebuild_with_hoisted(
+            document,
+            dialog_base=base,
+            senders=senders,
+            target_key="message",
+            replacements={"message": compacted[0], "context": compacted[1:]},
+        )
+    return document
+
+
 def out(result: dict | list, note: dict | None = None) -> str:
     """Compact JSON for the model with empty fields dropped and strings fenced."""
     document = prune(result if isinstance(result, dict) else {"result": result})
+    document = compact_messages(document)
     if note:
         document = {"chat_match": note, **document}
     wrapped, report = untrusted.wrap(document)
