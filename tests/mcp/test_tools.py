@@ -215,6 +215,20 @@ class Tools(unittest.TestCase):
             fast_dt, 0.2, "fast call must finish before slow call (multiplexed)"
         )
 
+    def test_prune_preserves_empty_primary_result_lists(self):
+        pruned = tools.prune(
+            {
+                "messages": [],
+                "dialogs": [],
+                "accounts": [],
+                "more": False,
+                "unread": 0,
+                "extra_empty": [],
+                "note": None,
+            }
+        )
+        self.assertEqual(pruned, {"messages": [], "dialogs": [], "accounts": []})
+
 
 class Outbox(unittest.TestCase):
     def test_refuses_local_addresses(self):
