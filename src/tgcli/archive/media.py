@@ -150,30 +150,74 @@ def prune_transcribed_media(
         "warnings": [],
     }
 
-    rows = conn.execute(
-        "SELECT peer_id, message_id, updated_at, media_path "
-        "FROM transcripts "
-        "WHERE status = 'done' "
-        "AND media_status = 'done' "
-        "AND media_path IS NOT NULL AND media_path <> '' "
-        "AND length(trim(coalesce(text, ''))) > 0"
-    ).fetchall()
+    if not dry_run:
+        with conn:
+            rows = conn.execute(
+                "SELECT peer_id, message_id, updated_at, media_path "
+                "FROM transcripts "
+                "WHERE status = 'done' "
+                "AND media_status = 'done' "
+                "AND media_path IS NOT NULL AND media_path <> '' "
+                "AND length(trim(coalesce(text, ''))) > 0"
+            ).fetchall()
+            to_clear: list[tuple[int, int]] = []
+            to_unlink: list[Path] = []
+            for row in rows:
+                ts = _parse_iso(row["updated_at"])
+                if ts is None or ts > cutoff:
+                    continue
+                target = _safe_media_target(account_dir, str(row["media_path"]))
+                if target is None:
+                    stats["skipped_unsafe"] += 1
+                    continue
+                stats["candidates"] += 1
+                to_clear.append((int(row["peer_id"]), int(row["message_id"])))
+                to_unlink.append(target)
 
-    to_clear: list[tuple[int, int]] = []
-    to_unlink: list[Path] = []
-    for row in rows:
-        ts = _parse_iso(row["updated_at"])
-        if ts is None or ts > cutoff:
-            continue
-        target = _safe_media_target(account_dir, str(row["media_path"]))
-        if target is None:
-            stats["skipped_unsafe"] += 1
-            continue
-        stats["candidates"] += 1
-        to_clear.append((int(row["peer_id"]), int(row["message_id"])))
-        to_unlink.append(target)
-
-    if dry_run:
+            cleared_count = 0
+            if to_clear:
+                cur = conn.executemany(
+                    "UPDATE transcripts SET media_path = NULL "
+                    "WHERE peer_id = ? AND message_id = ? "
+                    "AND status = 'done' AND media_status = 'done' "
+                    "AND media_path IS NOT NULL AND media_path <> ''",
+                    to_clear,
+                )
+                cleared_count = cur.rowcount if cur.rowcount >= 0 else len(to_clear)
+            raw_still_ref = [
+                str(r["media_path"])
+                for r in conn.execute(
+                    "SELECT media_path FROM transcripts "
+                    "WHERE media_path IS NOT NULL AND media_path <> ''"
+                ).fetchall()
+            ]
+        stats["db_cleared"] = cleared_count
+        still_referenced = {
+            _safe_media_target(account_dir, raw_p) for raw_p in raw_still_ref
+        }
+        still_referenced.discard(None)
+    else:
+        rows = conn.execute(
+            "SELECT peer_id, message_id, updated_at, media_path "
+            "FROM transcripts "
+            "WHERE status = 'done' "
+            "AND media_status = 'done' "
+            "AND media_path IS NOT NULL AND media_path <> '' "
+            "AND length(trim(coalesce(text, ''))) > 0"
+        ).fetchall()
+        to_clear = []
+        to_unlink = []
+        for row in rows:
+            ts = _parse_iso(row["updated_at"])
+            if ts is None or ts > cutoff:
+                continue
+            target = _safe_media_target(account_dir, str(row["media_path"]))
+            if target is None:
+                stats["skipped_unsafe"] += 1
+                continue
+            stats["candidates"] += 1
+            to_clear.append((int(row["peer_id"]), int(row["message_id"])))
+            to_unlink.append(target)
         seen_inodes: set[tuple[int, int]] = set()
         for target in to_unlink:
             try:
@@ -191,24 +235,6 @@ def prune_transcribed_media(
                 stats["warnings"].append(f"{target.name}: {exc}")
         stats["db_cleared"] = len(to_clear)
         return stats
-
-    with conn:
-        if to_clear:
-            conn.executemany(
-                "UPDATE transcripts SET media_path = NULL "
-                "WHERE peer_id = ? AND message_id = ? "
-                "AND status = 'done' AND media_status = 'done'",
-                to_clear,
-            )
-        still_referenced = {
-            _safe_media_target(account_dir, str(r["media_path"]))
-            for r in conn.execute(
-                "SELECT media_path FROM transcripts "
-                "WHERE media_path IS NOT NULL AND media_path <> ''"
-            ).fetchall()
-        }
-        still_referenced.discard(None)
-    stats["db_cleared"] = len(to_clear)
 
     seen_inodes = set()
     for target in to_unlink:

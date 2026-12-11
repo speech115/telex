@@ -176,6 +176,7 @@ COMMANDS: dict[str, Command] = {
         needs="config",
         run=_archive("prune_media"),
         gate="local",
+        gated=lambda a: not getattr(a, "dry_run", False),
         deadline=None,
         prepare=_lazy_args_hook("tgcli.archive.preflight", "prepare_prune_media"),
     ),

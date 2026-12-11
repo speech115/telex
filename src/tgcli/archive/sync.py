@@ -424,7 +424,10 @@ def _media_candidates(
         params = [value for pair in chunk for value in pair]
         missing_rows.extend(
             conn.execute(
-                base + f"AND ({clauses}) " + order,
+                base
+                + "AND t.media_path IS NOT NULL AND t.media_path <> '' "
+                + f"AND ({clauses}) "
+                + order,
                 params,
             ).fetchall()
         )

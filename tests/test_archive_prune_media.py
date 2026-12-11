@@ -169,3 +169,9 @@ def test_prune_media_preflight_bounds():
     args_neg = parser.parse_args(["archive", "prune-media", "--keep-days", "-1"])
     with pytest.raises(PolicyError, match="non-negative"):
         preflight.prepare_prune_media(args_neg)
+
+    from tgcli.registry import COMMANDS
+
+    spec = COMMANDS["archive prune-media"]
+    assert spec.gated(args) is True
+    assert spec.gated(args_zero) is False
