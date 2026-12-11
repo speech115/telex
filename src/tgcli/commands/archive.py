@@ -371,7 +371,6 @@ def prune_media(
                     conn, directory, keep_days=keep_days, dry_run=True
                 )
             else:
-                # Deterministic lock ordering: sync -> transcribe.
                 with (
                     _one_run_per_account(directory, "sync", "archive sync"),
                     _one_run_per_account(directory, "transcribe", "archive transcribe"),

@@ -70,7 +70,6 @@ def test_prune_media_never_triggers_redownload_in_media_candidates(tmp_path: Pat
     ]:
         _seed_msg(conn, 100, mid, ts)
 
-    # Row 1: old, done, non-empty text -> MUST be pruned
     media_mod.set_media_path(conn, 100, 1, path="media/100/1.ogg", media_kind="voice")
     store_mod.record_transcript_success(
         conn, 100, 1, text="Расшифровка", model="parakeet", model_version="v1"
@@ -80,7 +79,6 @@ def test_prune_media_never_triggers_redownload_in_media_candidates(tmp_path: Pat
         (old_iso,),
     )
 
-    # Row 2: recent (< keep_days), done -> MUST stay
     media_mod.set_media_path(conn, 100, 2, path="media/100/2.ogg", media_kind="voice")
     store_mod.record_transcript_success(
         conn, 100, 2, text="Свежая", model="parakeet", model_version="v1"
@@ -90,14 +88,12 @@ def test_prune_media_never_triggers_redownload_in_media_candidates(tmp_path: Pat
         (recent_iso,),
     )
 
-    # Row 3: pending transcription -> MUST stay
     media_mod.set_media_path(conn, 100, 3, path="media/100/3.ogg", media_kind="voice")
     conn.execute(
         "UPDATE transcripts SET updated_at = ? WHERE peer_id = 100 AND message_id = 3",
         (old_iso,),
     )
 
-    # Row 4: whitespace-only text -> MUST stay
     media_mod.set_media_path(conn, 100, 4, path="media/100/4.ogg", media_kind="voice")
     store_mod.record_transcript_success(
         conn, 100, 4, text="   ", model="parakeet", model_version="v1"
@@ -107,7 +103,6 @@ def test_prune_media_never_triggers_redownload_in_media_candidates(tmp_path: Pat
         (old_iso,),
     )
 
-    # Row 5: traversal attempt -> MUST be skipped_unsafe and file untouched
     media_mod.set_media_path(conn, 100, 5, path="../secret.txt", media_kind="voice")
     store_mod.record_transcript_success(
         conn, 100, 5, text="Traversal", model="parakeet", model_version="v1"
@@ -117,11 +112,9 @@ def test_prune_media_never_triggers_redownload_in_media_candidates(tmp_path: Pat
         (old_iso,),
     )
 
-    # Row 6: pending media download -> MUST still appear in _media_candidates
     store_mod.ensure_transcript_queue(conn, 100, 6, media_kind="voice")
     conn.commit()
 
-    # Dry run modifies nothing
     dry = media_mod.prune_transcribed_media(
         conn, directory, keep_days=3, dry_run=True, now=now
     )
@@ -130,7 +123,6 @@ def test_prune_media_never_triggers_redownload_in_media_candidates(tmp_path: Pat
     assert dry["skipped_unsafe"] == 1
     assert f_old_done.is_file()
 
-    # Real prune clears row 1 and unlinks only 1.ogg
     res = media_mod.prune_transcribed_media(
         conn, directory, keep_days=3, dry_run=False, now=now
     )
@@ -143,7 +135,6 @@ def test_prune_media_never_triggers_redownload_in_media_candidates(tmp_path: Pat
     assert f_empty.is_file()
     assert outside.is_file()
 
-    # Verify DB state of row 1
     row1 = store_mod.transcript_row(conn, 100, 1)
     assert row1 is not None
     assert row1["status"] == "done"
@@ -151,7 +142,6 @@ def test_prune_media_never_triggers_redownload_in_media_candidates(tmp_path: Pat
     assert row1["media_path"] is None
     assert row1["text"] == "Расшифровка"
 
-    # CRITICAL INVARIANT: sync._media_candidates must NOT re-queue pruned row 1.
     candidates = sync_mod._media_candidates(conn, directory, limit=50)
     cand_mids = {int(r["message_id"]) for r in candidates}
     assert 1 not in cand_mids
@@ -193,12 +183,10 @@ def test_prune_media_respects_still_referenced_and_locks(tmp_path: Path):
     conn.commit()
     conn.close()
 
-    # Refuses when sync lock is held
     with archive_cmd._one_run_per_account(directory, "sync", "archive sync"):
         with pytest.raises(ConfigError, match="archive sync is already running"):
             archive_cmd.prune_media("main", keep_days=3, dry_run=False, config=cfg)
 
-    # Shared file must NOT be unlinked while row 11 still references it
     res = archive_cmd.prune_media("main", keep_days=3, dry_run=False, config=cfg)
     assert res["db_cleared"] == 1
     assert res["files_removed"] == 0
