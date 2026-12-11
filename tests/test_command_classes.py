@@ -44,6 +44,7 @@ GATED_WRITES = {
     "archive remove": ["archive", "remove", "@chat"],
     "archive sync": ["archive", "sync"],
     "archive transcribe": ["archive", "transcribe"],
+    "archive prune-media": ["archive", "prune-media"],
     "clone init": ["clone", "init", "@chat"],
     "clone sync": ["clone", "sync", "@chat"],
     "delete": ["delete", "@chat", "1"],

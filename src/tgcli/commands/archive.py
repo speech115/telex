@@ -350,6 +350,40 @@ def transcribe(
     return data
 
 
+def prune_media(
+    alias: str,
+    *,
+    keep_days: int = 3,
+    dry_run: bool = False,
+    config: Config | None = None,
+) -> dict:
+    """Remove on-disk voice/video files whose transcripts are already done."""
+    from tgcli.archive import media as media_mod
+
+    path = db_path(alias, config)
+    with store_mod.reading(path):
+        conn = _open_existing(alias, config, verify=False)
+        try:
+            store_mod.require_bound_alias(conn, alias)
+            directory = account_dir(alias, config)
+            if dry_run:
+                data = media_mod.prune_transcribed_media(
+                    conn, directory, keep_days=keep_days, dry_run=True
+                )
+            else:
+                with (
+                    _one_run_per_account(directory, "sync", "archive sync"),
+                    _one_run_per_account(directory, "transcribe", "archive transcribe"),
+                ):
+                    data = media_mod.prune_transcribed_media(
+                        conn, directory, keep_days=keep_days, dry_run=False
+                    )
+        finally:
+            conn.close()
+    data["account"] = {"alias": alias}
+    return data
+
+
 def resolve_alias(account_flag: str | None, config: Config | None = None) -> str:
     cfg = config if config is not None else load_config()
     return resolve_account(cfg, account_flag).alias

@@ -125,3 +125,18 @@ def add_to(sub, global_flags) -> None:
         type=int,
         help="retryable attempts before no transcript (default 3, hard cap 5)",
     )
+    prune_media = commands.add_parser(
+        "prune-media",
+        help="Remove on-disk media files for already-transcribed voice/video notes",
+        parents=[global_flags],
+    )
+    prune_media.add_argument(
+        "--keep-days",
+        type=int,
+        help="keep transcribed media touched in the last N days (default 3, 0 = all)",
+    )
+    prune_media.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="report files and bytes that would be freed without modifying DB or disk",
+    )

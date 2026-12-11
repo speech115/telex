@@ -58,6 +58,17 @@ def prepare_transcribe(args) -> None:
     )
 
 
+def prepare_prune_media(args) -> None:
+    keep_days = getattr(args, "keep_days", None)
+    if keep_days is None:
+        args.keep_days = 3
+    elif keep_days < 0:
+        raise PolicyError("archive prune-media --keep-days must be non-negative")
+    elif keep_days > 3650:
+        raise PolicyError("archive prune-media --keep-days accepts at most 3650")
+    args.dry_run = bool(getattr(args, "dry_run", False))
+
+
 def apply_backfill(args) -> None:
     from tgcli.archive import backfill as backfill_mod
 
