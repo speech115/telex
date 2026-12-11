@@ -32,6 +32,10 @@ from telethon.tl.types import (
     UpdateEditMessage,
     UpdateNewChannelMessage,
     UpdateNewMessage,
+    UpdateReadChannelInbox,
+    UpdateReadChannelOutbox,
+    UpdateReadHistoryInbox,
+    UpdateReadHistoryOutbox,
 )
 from telethon.tl.types.updates import (
     ChannelDifference,
@@ -132,6 +136,33 @@ def _map_update(
     if isinstance(update, UpdateChannelTooLong):
         peer = _peer_id(types.PeerChannel(update.channel_id))
         return [{"type": "channel_activity", "peer": peer}]
+    if isinstance(update, (UpdateReadHistoryInbox, UpdateReadChannelInbox)):
+        peer = (
+            _peer_id(types.PeerChannel(update.channel_id))
+            if isinstance(update, UpdateReadChannelInbox)
+            else _peer_id(update.peer)
+        )
+        return [
+            {
+                "type": "read_inbox",
+                "peer": peer,
+                "max_id": int(update.max_id),
+                "still_unread_count": int(update.still_unread_count),
+            }
+        ]
+    if isinstance(update, (UpdateReadHistoryOutbox, UpdateReadChannelOutbox)):
+        peer = (
+            _peer_id(types.PeerChannel(update.channel_id))
+            if isinstance(update, UpdateReadChannelOutbox)
+            else _peer_id(update.peer)
+        )
+        return [
+            {
+                "type": "read_outbox",
+                "peer": peer,
+                "max_id": int(update.max_id),
+            }
+        ]
     _bump_skipped(skipped, type(update).__name__)
     return []
 

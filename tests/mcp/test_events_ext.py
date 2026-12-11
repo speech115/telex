@@ -297,6 +297,7 @@ class EventsExtensionTests(unittest.TestCase):
         by_name = {e["name"]: e for e in listed["events"]}
         self.assertIn("telegram.message_new", by_name)
         self.assertIn("telegram.read_inbox", by_name)
+        self.assertIn("telegram.read_outbox", by_name)
         msg_new = by_name["telegram.message_new"]
         self.assertEqual(msg_new["delivery"], ["webhook"])
         self.assertIn("direction", msg_new["inputSchema"]["properties"])

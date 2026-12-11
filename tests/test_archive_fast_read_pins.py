@@ -166,13 +166,23 @@ def _dialog(chat: str) -> dict:
 
 
 def test_dialog_ids_use_the_bot_api_shape_by_kind(archive):
-    assert _dialog("7") == {"id": 7, "name": "Alice"}
+    assert _dialog("7") == {
+        "id": 7,
+        "name": "Alice",
+        "read_inbox_max_id": None,
+        "read_outbox_max_id": None,
+    }
     assert _dialog("-1001234")["id"] == -1001234
     assert _dialog("-1000000000099")["id"] == 99
     assert _dialog("-66")["id"] == 66
     with archive:
         archive.execute("UPDATE sync_state SET kind = NULL, title = NULL")
-    assert _dialog("-66") == {"id": -66, "name": "-66"}
+    assert _dialog("-66") == {
+        "id": -66,
+        "name": "-66",
+        "read_inbox_max_id": None,
+        "read_outbox_max_id": None,
+    }
 
 
 @pytest.mark.parametrize(
@@ -239,7 +249,10 @@ def _cache(archive, *, age: int = 5, fetched_limit: int = 3, has_more: bool) -> 
             ((7, "user", "2026-01-03"), (-55, "group", None), (777000, "user", "z"))
         ):
             archive.execute(
-                "INSERT INTO dialogs_cache VALUES (?, ?, ?, ?, NULL, 1, 0, ?, ?)",
+                "INSERT INTO dialogs_cache("
+                "peer_id, rank, name, kind, username, unread, mentions, "
+                "last_message_at, updated_at"
+                ") VALUES (?, ?, ?, ?, NULL, 1, 0, ?, ?)",
                 (peer_id, rank, f"d{peer_id}", kind, last, stamp),
             )
         archive.execute(

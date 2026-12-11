@@ -18,6 +18,11 @@ from tgcli.archive import (
     search as archive_search_mod,
 )
 from tgcli.config import Account, Config, load_config
+from tgcli.read_receipts import (
+    annotate_message,
+    attach_dialog_watermarks,
+    is_broadcast_kind,
+)
 
 ARCHIVE_FRESH_SECONDS = 120
 LISTENER_FRESH_SECONDS = 1020
@@ -211,10 +216,15 @@ def _read_page(
         covered = hit_since or len(messages) >= limit
     if peer["more"] and not covered:
         return None
-    ids = [int(item["id"]) for item in messages]
+    watermarks = dialogs_cache_mod.get_watermarks(conn, peer_id)
+    broadcast = is_broadcast_kind(peer["kind"])
+    annotated = [
+        annotate_message(item, watermarks, is_broadcast=broadcast) for item in messages
+    ]
+    ids = [int(item["id"]) for item in annotated]
     return {
-        "dialog": _dialog(peer, chat),
-        "messages": messages,
+        "dialog": attach_dialog_watermarks(_dialog(peer, chat), watermarks),
+        "messages": annotated,
         "page": {
             "oldest_id": min(ids) if ids else None,
             "newest_id": max(ids) if ids else None,
@@ -348,7 +358,8 @@ def _cached_dialogs(
     denied = safety.denied_peers(config.deny_chats if config else None)
     rows = conn.execute(
         "SELECT peer_id, name, kind, username, unread, mentions, "
-        "last_message_at FROM dialogs_cache WHERE (? IS NULL OR kind = ?) "
+        "last_message_at, read_inbox_max_id, read_outbox_max_id "
+        "FROM dialogs_cache WHERE (? IS NULL OR kind = ?) "
         "ORDER BY COALESCE(last_message_at, '') DESC, rank ASC LIMIT ?",
         (kind, kind, limit + 1 + len(denied)),
     ).fetchall()
@@ -361,6 +372,8 @@ def _cached_dialogs(
             "unread": int(row["unread"]),
             "mentions": int(row["mentions"]),
             "last_message_at": row["last_message_at"],
+            "read_inbox_max_id": row["read_inbox_max_id"],
+            "read_outbox_max_id": row["read_outbox_max_id"],
         }
         for row in rows
         if int(row["peer_id"]) not in denied

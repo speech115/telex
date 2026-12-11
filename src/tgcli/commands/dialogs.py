@@ -1,4 +1,5 @@
 from tgcli import safety
+from tgcli.read_receipts import watermarks_from_dialog
 
 
 def _kind(dialog) -> str:
@@ -37,6 +38,7 @@ async def fetch_dialogs(
         if len(dialogs) >= limit:
             more = True
             break
+        watermarks = watermarks_from_dialog(getattr(dialog, "dialog", None))
         dialogs.append(
             {
                 "id": dialog.id,
@@ -46,6 +48,8 @@ async def fetch_dialogs(
                 "unread": dialog.unread_count,
                 "mentions": mentions,
                 "last_message_at": dialog.date.isoformat() if dialog.date else None,
+                "read_inbox_max_id": watermarks.read_inbox_max_id,
+                "read_outbox_max_id": watermarks.read_outbox_max_id,
             }
         )
         if unfiltered and len(dialogs) >= limit:

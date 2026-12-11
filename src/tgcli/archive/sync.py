@@ -26,6 +26,7 @@ from tgcli import pace
 from tgcli.archive import (
     changes as changes_engine,
     changes_cursor,
+    dialogs_cache,
     gaps as gaps_mod,
     media as media_mod,
     scope as scope_mod,
@@ -156,6 +157,32 @@ def apply_events(
                         counts = ("channel_activity",)
                     else:
                         counts = ("skipped_out_of_scope",)
+                case "read_inbox":
+                    peer = event.get("peer")
+                    max_id = event.get("max_id")
+                    still_unread = event.get("still_unread_count")
+                    if (
+                        peer is not None
+                        and max_id is not None
+                        and still_unread is not None
+                    ):
+                        dialogs_cache.mark_read(
+                            conn,
+                            int(peer),
+                            still_unread_count=int(still_unread),
+                            max_id=int(max_id),
+                        )
+                    counts = ()
+                case "read_outbox":
+                    peer = event.get("peer")
+                    max_id = event.get("max_id")
+                    if peer is not None and max_id is not None:
+                        dialogs_cache.mark_outbox_read(
+                            conn,
+                            int(peer),
+                            max_id=int(max_id),
+                        )
+                    counts = ()
                 case _:
                     counts = ()
             for name in ("events", *counts):

@@ -18,6 +18,7 @@ from tgcli import safety
 from tgcli.archive import store as store_mod
 from tgcli.commands import archive as archive_commands
 from tgcli.errors import ConfigError, PolicyError
+from tgcli.read_receipts import ReadWatermarks
 
 DIALOGS_CACHE_FRESH_SECONDS = 300
 
@@ -31,7 +32,9 @@ CREATE TABLE IF NOT EXISTS dialogs_cache (
     unread INTEGER NOT NULL DEFAULT 0,
     mentions INTEGER NOT NULL DEFAULT 0,
     last_message_at TEXT,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    read_inbox_max_id INTEGER,
+    read_outbox_max_id INTEGER
 );
 CREATE TABLE IF NOT EXISTS dialogs_cache_meta (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -42,8 +45,20 @@ CREATE TABLE IF NOT EXISTS dialogs_cache_meta (
 """
 
 
+def _opt_watermark(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
 def ensure_tables(conn: sqlite3.Connection) -> None:
     conn.executescript(_CACHE_SQL)
+    existing = {
+        row[1] for row in conn.execute("PRAGMA table_info(dialogs_cache)").fetchall()
+    }
+    for column in ("read_inbox_max_id", "read_outbox_max_id"):
+        if column not in existing:
+            conn.execute(f"ALTER TABLE dialogs_cache ADD COLUMN {column} INTEGER")
 
 
 def save_dialogs(
@@ -74,8 +89,8 @@ def save_dialogs(
         conn.executemany(
             "INSERT INTO dialogs_cache("
             "peer_id, rank, name, kind, username, unread, mentions, "
-            "last_message_at, updated_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "last_message_at, updated_at, read_inbox_max_id, read_outbox_max_id"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     int(item["id"]),
@@ -87,6 +102,8 @@ def save_dialogs(
                     int(item.get("mentions") or 0),
                     item.get("last_message_at"),
                     now,
+                    _opt_watermark(item.get("read_inbox_max_id")),
+                    _opt_watermark(item.get("read_outbox_max_id")),
                 )
                 for index, item in enumerate(dialogs)
             ],
@@ -135,11 +152,68 @@ def mark_read(
     peer_id: int,
     *,
     still_unread_count: int,
+    max_id: int | None = None,
 ) -> None:
-    """Update cached unread count on an inbox read-receipt push (inside caller tx)."""
+    """Update cached unread count and inbox watermark (inside caller tx)."""
     now = datetime.now(UTC).isoformat()
+    unread = max(int(still_unread_count), 0)
+    if max_id is not None:
+        wm = max(int(max_id), 0)
+        try:
+            conn.execute(
+                "UPDATE dialogs_cache SET unread = ?, "
+                "read_inbox_max_id = CASE "
+                "WHEN read_inbox_max_id IS NULL OR ? > read_inbox_max_id THEN ? "
+                "ELSE read_inbox_max_id END, "
+                "updated_at = ? WHERE peer_id = ?",
+                (unread, wm, wm, now, peer_id),
+            )
+            return
+        except sqlite3.OperationalError:
+            pass
     with contextlib.suppress(sqlite3.OperationalError):
         conn.execute(
             "UPDATE dialogs_cache SET unread = ?, updated_at = ? WHERE peer_id = ?",
-            (max(int(still_unread_count), 0), now, peer_id),
+            (unread, now, peer_id),
         )
+
+
+def mark_outbox_read(
+    conn: sqlite3.Connection,
+    peer_id: int,
+    *,
+    max_id: int,
+) -> None:
+    """Advance cached outbox watermark on an outbox read push (inside caller tx)."""
+    now = datetime.now(UTC).isoformat()
+    wm = max(int(max_id), 0)
+    with contextlib.suppress(sqlite3.OperationalError):
+        conn.execute(
+            "UPDATE dialogs_cache SET "
+            "read_outbox_max_id = CASE "
+            "WHEN read_outbox_max_id IS NULL OR ? > read_outbox_max_id THEN ? "
+            "ELSE read_outbox_max_id END, "
+            "updated_at = ? WHERE peer_id = ?",
+            (wm, wm, now, peer_id),
+        )
+
+
+def get_watermarks(
+    conn: sqlite3.Connection,
+    peer_id: int,
+) -> ReadWatermarks | None:
+    """Read cached inbox and outbox watermarks for one peer without modifying the DB."""
+    try:
+        row = conn.execute(
+            "SELECT read_inbox_max_id, read_outbox_max_id "
+            "FROM dialogs_cache WHERE peer_id = ?",
+            (peer_id,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if row is None:
+        return None
+    return ReadWatermarks(
+        read_inbox_max_id=_opt_watermark(row[0]),
+        read_outbox_max_id=_opt_watermark(row[1]),
+    )

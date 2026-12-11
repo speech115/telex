@@ -156,7 +156,11 @@ async def message(tg, args, account) -> dict:
     from tgcli.commands import read as read_cmd
 
     return await read_cmd.fetch_message(
-        tg, args.chat, args.message_id, context=args.context
+        tg,
+        args.chat,
+        args.message_id,
+        context=args.context,
+        read_by=bool(getattr(args, "read_by", False)),
     )
 
 

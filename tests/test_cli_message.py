@@ -29,7 +29,12 @@ def test_message_json_matches_contract(config_env, monkeypatch, capsys):
 
     assert code == 0
     assert json.loads(capsys.readouterr().out) == {
-        "dialog": {"id": -1001234, "name": "Channel"},
+        "dialog": {
+            "id": -1001234,
+            "name": "Channel",
+            "read_inbox_max_id": None,
+            "read_outbox_max_id": None,
+        },
         "message": {
             "id": 42,
             "date": "2026-07-06T10:00:00+00:00",
@@ -50,6 +55,7 @@ def test_message_json_matches_contract(config_env, monkeypatch, capsys):
             "topic_id": None,
             "grouped_id": None,
             "is_service": False,
+            "read": None,
         },
     }
 

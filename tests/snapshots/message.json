@@ -3,7 +3,9 @@
   "stdout": {
     "dialog": {
       "id": -1001234,
-      "name": "Channel"
+      "name": "Channel",
+      "read_inbox_max_id": null,
+      "read_outbox_max_id": null
     },
     "message": {
       "custom_emoji": [],
@@ -25,6 +27,7 @@
       "permalink": "https://t.me/chan/42",
       "quote_text": null,
       "reactions": [],
+      "read": null,
       "reply_to": null,
       "text": "hello again",
       "topic_id": null,

@@ -38,12 +38,14 @@ _DIRECT_PRIVATE = (
     types.UpdateShortMessage,
     types.UpdateShortChatMessage,
     types.UpdateReadHistoryInbox,
+    types.UpdateReadHistoryOutbox,
 )
 _DIRECT_CHANNEL = (
     types.UpdateNewChannelMessage,
     types.UpdateEditChannelMessage,
     types.UpdateDeleteChannelMessages,
     types.UpdateReadChannelInbox,
+    types.UpdateReadChannelOutbox,
 )
 
 
@@ -102,7 +104,12 @@ def _channel_peer_id(update: object) -> int | None:
         peer = getattr(update.message, "peer_id", None)
         return telethon_utils.get_peer_id(peer) if peer is not None else None
     if isinstance(
-        update, (types.UpdateDeleteChannelMessages, types.UpdateReadChannelInbox)
+        update,
+        (
+            types.UpdateDeleteChannelMessages,
+            types.UpdateReadChannelInbox,
+            types.UpdateReadChannelOutbox,
+        ),
     ):
         return telethon_utils.get_peer_id(types.PeerChannel(update.channel_id))
     return None
@@ -155,11 +162,23 @@ def _apply_private(conn: sqlite3.Connection, update: object) -> str:
         if pts != cursor.pts + pts_count:
             conn.rollback()
             return "fallback"
-        if isinstance(update, types.UpdateReadHistoryInbox):
+        if isinstance(
+            update, (types.UpdateReadHistoryInbox, types.UpdateReadHistoryOutbox)
+        ):
             peer_id = telethon_utils.get_peer_id(update.peer)
-            dialogs_cache.mark_read(
-                conn, peer_id, still_unread_count=update.still_unread_count
-            )
+            if isinstance(update, types.UpdateReadHistoryInbox):
+                dialogs_cache.mark_read(
+                    conn,
+                    peer_id,
+                    still_unread_count=update.still_unread_count,
+                    max_id=int(update.max_id),
+                )
+            else:
+                dialogs_cache.mark_outbox_read(
+                    conn,
+                    peer_id,
+                    max_id=int(update.max_id),
+                )
             new_cursor = ChangesCursor(
                 pts=pts,
                 qts=cursor.qts,
@@ -220,12 +239,24 @@ def _apply_channel(
     peer_id = _channel_peer_id(update)
     if peer_id is None:
         return "ignore"
-    if isinstance(update, types.UpdateReadChannelInbox):
+    if isinstance(
+        update, (types.UpdateReadChannelInbox, types.UpdateReadChannelOutbox)
+    ):
         conn.execute("BEGIN IMMEDIATE")
         try:
-            dialogs_cache.mark_read(
-                conn, peer_id, still_unread_count=update.still_unread_count
-            )
+            if isinstance(update, types.UpdateReadChannelInbox):
+                dialogs_cache.mark_read(
+                    conn,
+                    peer_id,
+                    still_unread_count=update.still_unread_count,
+                    max_id=int(update.max_id),
+                )
+            else:
+                dialogs_cache.mark_outbox_read(
+                    conn,
+                    peer_id,
+                    max_id=int(update.max_id),
+                )
             conn.commit()
         except Exception:
             if conn.in_transaction:

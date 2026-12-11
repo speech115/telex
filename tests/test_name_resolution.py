@@ -63,6 +63,18 @@ class SessionFileClient(Client):
             return [self._fetch(item) for item in request.id]
         if isinstance(request, functions.channels.GetChannelsRequest):
             return types.messages.Chats(chats=[self._fetch(i) for i in request.id])
+        if isinstance(request, functions.messages.GetPeerDialogsRequest):
+            for peer_dialog in request.peers:
+                self._fetch(peer_dialog.peer)
+            return types.messages.PeerDialogs(
+                dialogs=[],
+                messages=[],
+                chats=[],
+                users=[],
+                state=types.updates.State(
+                    pts=0, qts=0, date=DATE, seq=0, unread_count=0
+                ),
+            )
         if isinstance(
             request,
             functions.messages.SendMessageRequest
@@ -127,4 +139,9 @@ def test_a_name_whose_every_peer_refuses_is_not_found(
 
     output = capsys.readouterr()
     assert json.loads(output.out)["error"]["code"] == "NOT_FOUND"
-    assert _request_kinds(client) == ["GetChannelsRequest"]
+    expected = (
+        ["GetPeerDialogsRequest", "GetChannelsRequest"]
+        if argv[0] == "read"
+        else ["GetChannelsRequest"]
+    )
+    assert _request_kinds(client) == expected

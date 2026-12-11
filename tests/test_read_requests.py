@@ -158,27 +158,35 @@ def test_a_known_chat_is_read_with_one_history_request(
 
     payload = _read(capsys, "--", chat)
 
-    assert telegram.sent == [*OPENING, "GetHistoryRequest"]
-    assert payload["dialog"] == {"id": 7, "name": "Channel 7"}
+    assert telegram.sent == [*OPENING, "GetHistoryRequest", "GetPeerDialogsRequest"]
+    assert payload["dialog"] == {
+        "id": 7,
+        "name": "Channel 7",
+        "read_inbox_max_id": None,
+        "read_outbox_max_id": None,
+    }
     assert [message["id"] for message in payload["messages"]] == [3, 2, 1]
 
 
 @pytest.mark.parametrize(
-    "argv,request_name",
+    "argv,expected_requests",
     [
-        (["search", "--", "@news", "message"], "SearchRequest"),
-        (["message", "--", "@news", "3"], "GetMessagesRequest"),
+        (["search", "--", "@news", "message"], ["SearchRequest"]),
+        (
+            ["message", "--", "@news", "3"],
+            ["GetMessagesRequest", "GetPeerDialogsRequest"],
+        ),
     ],
 )
 def test_search_and_message_send_only_their_own_request(
-    account, monkeypatch, capsys, argv, request_name
+    account, monkeypatch, capsys, argv, expected_requests
 ):
     telegram = Telegram(now_named=CACHED, history={7: CACHED})
     _install(monkeypatch, telegram)
 
     assert main(["--json", *argv]) == 0
 
-    assert telegram.sent == [*OPENING, request_name]
+    assert telegram.sent == [*OPENING, *expected_requests]
     assert json.loads(capsys.readouterr().out)["dialog"]["id"] == 7
 
 
@@ -188,8 +196,18 @@ def test_a_chat_with_no_new_messages_is_looked_up_once(account, monkeypatch, cap
 
     payload = _read(capsys, "--after-id", "3", "--", "@news")
 
-    assert telegram.sent == [*OPENING, "GetHistoryRequest", "GetChannelsRequest"]
-    assert payload["dialog"] == {"id": 7, "name": "Channel 7"}
+    assert telegram.sent == [
+        *OPENING,
+        "GetHistoryRequest",
+        "GetPeerDialogsRequest",
+        "GetChannelsRequest",
+    ]
+    assert payload["dialog"] == {
+        "id": 7,
+        "name": "Channel 7",
+        "read_inbox_max_id": None,
+        "read_outbox_max_id": None,
+    }
     assert payload["messages"] == []
 
 
@@ -204,7 +222,14 @@ def test_a_username_that_moved_reads_its_new_owner(account, monkeypatch, capsys)
     assert telegram.sent == [
         *OPENING,
         "GetHistoryRequest",
+        "GetPeerDialogsRequest",
         "ResolveUsernameRequest",
         "GetHistoryRequest",
+        "GetPeerDialogsRequest",
     ]
-    assert payload["dialog"] == {"id": 8, "name": "Channel 8"}
+    assert payload["dialog"] == {
+        "id": 8,
+        "name": "Channel 8",
+        "read_inbox_max_id": None,
+        "read_outbox_max_id": None,
+    }

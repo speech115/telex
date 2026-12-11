@@ -567,7 +567,10 @@ def opt(name: str, value) -> list[str]:
 
 EMPTY = (None, "", [], {}, False)
 ZERO_COUNTS = frozenset({"unread", "mentions", "slowmode_seconds"})
-KEEP_EMPTY_LISTS = frozenset({"accounts", "dialogs", "items", "messages", "results"})
+KEEP_EMPTY_LISTS = frozenset(
+    {"accounts", "dialogs", "items", "messages", "participants", "results"}
+)
+KEEP_FALSE_KEYS = frozenset({"read"})
 REDUNDANT_MEDIA_TYPES = frozenset({"MessageMediaPhoto", "MessageMediaDocument"})
 ISO_DATE_KEYS = frozenset(
     {
@@ -578,6 +581,7 @@ ISO_DATE_KEYS = frozenset(
         "created_at",
         "expires_at",
         "timestamp",
+        "read_at",
     }
 )
 
@@ -595,7 +599,7 @@ def _compact_utc(key: str, value: Any) -> Any:
 
 
 def prune(value):
-    """Drop empty fields (nulls, false, zero counts), keeping primary result lists."""
+    """Drop empty fields (nulls, false, zeros), keeping lists and `read: false`."""
     if isinstance(value, dict):
         drop_media = (
             bool(value.get("media_kind"))
@@ -611,6 +615,7 @@ def prune(value):
             for k, v in kept.items()
             if (
                 (k in KEEP_EMPTY_LISTS and isinstance(v, list))
+                or (k in KEEP_FALSE_KEYS and v is False)
                 or (
                     not any(v is e or v == e and type(v) is type(e) for e in EMPTY)
                     and not (k in ZERO_COUNTS and v == 0)
@@ -886,7 +891,9 @@ def _register_read_tools(server: MCPServer) -> None:
 
         Use this to find exact numeric dialog IDs before calling write tools (`tg_send`,
         `tg_edit`, `tg_delete`, `tg_forward`) or when a chat name is ambiguous.
-        Returns `dialogs: []` on empty matches and `more: true` if more rows exist.
+        Each dialog includes `read_inbox_max_id` and `read_outbox_max_id` watermarks
+        when available. Returns `dialogs: []` on empty matches and `more: true` if
+        more rows exist.
         """
         listed = await tg(
             "dialogs",
@@ -917,8 +924,10 @@ def _register_read_tools(server: MCPServer) -> None:
         """Read recent messages of one dialog (`chat` can be id, @user, link, or name).
 
         `since`/`until` take ISO dates; `before_id`/`after_id` page by message id (check
-        `page.oldest_id` when `more: true`). If a display name matches multiple dialogs,
-        reads the most recently active one and includes `chat_match` with alternatives.
+        `page.oldest_id` when `more: true`). Includes dialog read watermarks and
+        per-message `read` (`true`/`false`, omitted when unknown). If a display name
+        matches multiple dialogs, reads the most recently active one and includes
+        `chat_match` with alternatives.
         """
         ref, note = await chat_ref(chat, account=account)
         return out(
@@ -984,18 +993,25 @@ def _register_read_tools(server: MCPServer) -> None:
 
     @server.tool(annotations=READ, structured_output=False)
     async def tg_message(
-        chat: Chat, message_id: int, context: int = 0, account: AccountParam = None
+        chat: Chat,
+        message_id: int,
+        context: int = 0,
+        read_by: bool = False,
+        account: AccountParam = None,
     ) -> str:
-        """Read one message by `chat` and `message_id`, with optional `context`.
+        """Read one message by `chat` and `message_id`, with `context` and `read_by`.
 
-        Returns full message text and media metadata (not image pixels — use `tg_media`
-        to view photos). Raises an error if the message id does not exist in the chat.
+        Returns full message text, derived `read` status, and media metadata (not image
+        pixels — use `tg_media` to view photos). Pass `read_by=true` for exact read time
+        (outgoing DM) or readers list (group). Raises an error if the message id does
+        not exist in the chat.
         """
         ref, note = await chat_ref(chat, account=account)
         return out(
             await tg(
                 "message",
                 *opt("--context", context or None),
+                flag("--read-by", read_by),
                 "--",
                 ref,
                 message_id,
