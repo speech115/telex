@@ -162,6 +162,15 @@ EVENT_CATALOG: list[dict[str, Any]] = [
         "payloadSchema": _GENERIC_PAYLOAD_SCHEMA,
     },
     {
+        "name": "telegram.read_outbox",
+        "description": (
+            "The recipient read outgoing messages up to max_id in a Telegram chat."
+        ),
+        "delivery": ["webhook"],
+        "inputSchema": _CHAT_FILTER_INPUT_SCHEMA,
+        "payloadSchema": _GENERIC_PAYLOAD_SCHEMA,
+    },
+    {
         "name": "telegram.reactions",
         "description": "Emoji reactions on a Telegram message changed.",
         "delivery": ["webhook"],

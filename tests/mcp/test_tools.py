@@ -230,6 +230,57 @@ class Tools(unittest.TestCase):
         )
         self.assertEqual(pruned, {"messages": [], "dialogs": [], "accounts": []})
 
+    def test_prune_preserves_read_false_drops_read_none_and_compacts_read_at(self):
+        pruned = tools.prune(
+            {
+                "messages": [
+                    {"id": 1, "read": True},
+                    {"id": 2, "read": False},
+                    {"id": 3, "read": None},
+                ],
+                "read_by": {
+                    "status": "ok",
+                    "read_at": "2026-07-06T10:05:30+00:00",
+                    "participants": [],
+                },
+                "more": False,
+            }
+        )
+        self.assertEqual(
+            pruned,
+            {
+                "messages": [
+                    {"id": 1, "read": True},
+                    {"id": 2, "read": False},
+                    {"id": 3},
+                ],
+                "read_by": {
+                    "status": "ok",
+                    "read_at": "2026-07-06T10:05:30Z",
+                    "participants": [],
+                },
+            },
+        )
+
+    def test_message_forwards_read_by_flag(self):
+        log = Path(TMP) / "message-read-by.log"
+        log.unlink(missing_ok=True)
+        old = os.environ.get("TG_FAKE_LOG")
+        os.environ["TG_FAKE_LOG"] = str(log)
+        try:
+            call("tg_message", chat="Anna", message_id=9, read_by=True)
+            call("tg_message", chat="Anna", message_id=9)
+        finally:
+            if old is None:
+                os.environ.pop("TG_FAKE_LOG", None)
+            else:
+                os.environ["TG_FAKE_LOG"] = old
+        lines = log.read_text().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertIn("message --read-by -- 3003 9", lines[0])
+        self.assertIn("message -- 3003 9", lines[1])
+        self.assertNotIn("--read-by", lines[1])
+
     def test_prune_drops_redundant_media_when_media_kind_is_present(self):
         pruned = tools.prune(
             {"id": 1, "media": "MessageMediaPhoto", "media_kind": "photo"}

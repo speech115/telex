@@ -63,9 +63,9 @@ pass `--live` to force Telegram. Every flag of a command is in
 
 | Task | Command |
 |---|---|
-| Dialogs | `tg --json dialogs [--unread-only] [--kind channel] --limit 50 [--live]` |
-| Read | `tg --json read CHAT --limit 20 [--before-id ID] [--after-id ID] [--since ISO] [--until ISO] [--topic ID] [--live]` |
-| One message | `tg --json message CHAT ID [--context 3]` |
+| Dialogs | `tg --json dialogs [--unread-only] [--kind channel] --limit 50 [--live]` (includes `read_inbox_max_id`, `read_outbox_max_id`) |
+| Read | `tg --json read CHAT --limit 20 [--before-id ID] [--after-id ID] [--since ISO] [--until ISO] [--topic ID] [--live]` (messages carry derived `read`) |
+| One message | `tg --json message CHAT ID [--context 3] [--read-by]` (`--read-by` fetches exact read timestamp or group readers) |
 | Search one chat | `tg --json search CHAT "query" [--from @user] [--since ISO] [--live]` |
 | Search everywhere | `tg --json search --all "query"` |
 | Chat details | `tg --json info CHAT [--full]` |
