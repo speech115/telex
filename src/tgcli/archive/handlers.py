@@ -33,6 +33,16 @@ def transcribe(args, config: Config) -> dict:
     )
 
 
+def prune_media(args, config: Config) -> dict:
+    alias = archive_cmd.resolve_alias(args.account, config)
+    return archive_cmd.prune_media(
+        alias,
+        keep_days=args.keep_days,
+        dry_run=args.dry_run,
+        config=config,
+    )
+
+
 def read(args, config: Config) -> dict:
     alias = archive_cmd.resolve_alias(args.account, config)
     return archive_cmd.offline_read(
