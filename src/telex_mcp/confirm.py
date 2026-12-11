@@ -8,6 +8,7 @@ only when the client resumes with the owner's acceptance. Every other client
 
 import asyncio
 import hashlib
+import os
 import re
 import time
 from typing import Annotated, Any
@@ -34,6 +35,13 @@ class Approval(BaseModel):
 
 def asks(ctx: Context) -> bool:
     """Whether request elicits (>= 2026-07-28 and form elicitation, bare `{}` ok)."""
+    if os.environ.get("TG_MCP_ELICITATION", "1").strip().lower() in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }:
+        return False
     version = ctx.protocol_version
     if version is None or not is_version_at_least(version, "2026-07-28"):
         return False
