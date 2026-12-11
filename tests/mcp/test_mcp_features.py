@@ -2,11 +2,13 @@
 
 import asyncio
 import hashlib
+import os
 import re
 import threading
 import time
 import unittest
 from typing import Literal
+from unittest import mock
 
 from mcp.client.extension import ClaimContext, ClientExtension, ResultClaim
 from mcp.shared.exceptions import MCPError
@@ -286,6 +288,32 @@ class Elicitation(unittest.TestCase):
                         )
 
                 result = run(go())
+                self.assertFalse(result.is_error, result.content)
+                self.assertEqual(self.asked, [])
+                self.assertEqual(
+                    write_calls(),
+                    [
+                        "--account main --session-role mcp --json send "
+                        "--format plain -- 3003 hi there"
+                    ],
+                )
+
+    def test_env_disable_elicitation_writes_directly(self):
+        for val in ("0", "false", "no", "off", " OFF "):
+            with self.subTest(val=val):
+                reset_tg_calls()
+                self.asked.clear()
+                with mock.patch.dict(os.environ, {"TG_MCP_ELICITATION": val}):
+
+                    async def go():
+                        async with live().client(
+                            "auto", elicitation_callback=self.answer("decline")
+                        ) as c:
+                            return await c.call_tool(
+                                "tg_send", {"chat": "Anna", "text": "hi there"}
+                            )
+
+                    result = run(go())
                 self.assertFalse(result.is_error, result.content)
                 self.assertEqual(self.asked, [])
                 self.assertEqual(
