@@ -4,6 +4,10 @@ Only for a 2026-07-28 request whose client declares form elicitation: the write
 tool first returns an InputRequiredResult showing what will happen, and runs
 only when the client resumes with the owner's acceptance. Every other client
 (2025-11-25, ChatGPT, Grok, no elicitation capability) runs directly.
+
+Set ``TG_MCP_ELICITATION=0`` (or ``false``/``no``/``off``) to disable server-side
+elicitation when the client confirms writes natively (e.g. Claude Duet with
+``Always ask`` tool permissions).
 """
 
 import asyncio
