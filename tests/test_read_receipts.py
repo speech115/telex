@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
-from telethon.tl.types.updates import Difference, State
+from telethon.tl.types.updates import Difference, DifferenceTooLong, State
 
 from tests.conftest import FakeClient, make_session_fake, ns
 from tests.fakes.archive import (
@@ -23,6 +23,7 @@ from tgcli.archive import (
     changes as changes_mod,
     changes_cursor,
     dialogs_cache,
+    fast_read,
     live_push,
     store as store_mod,
     sync as sync_mod,
@@ -861,3 +862,239 @@ def test_run_aborting_errors_are_reraised_not_swallowed(
     err2 = json.loads(capsys.readouterr().out)["error"]
     assert err2["code"] == "FLOOD_WAIT"
     assert err2["retry_after"] == 25
+
+
+def test_difference_too_long_refreshes_and_invalidates_cached_watermarks(
+    tmp_path, monkeypatch, capsys
+):
+    _seed_archive_env(tmp_path, monkeypatch, age_seconds=5)
+    capsys.readouterr()
+    conn = store_mod.connect(archive_cmd.db_path("main"))
+    try:
+        with conn:
+            store_mod.upsert_message(
+                conn,
+                7,
+                {
+                    "id": 10,
+                    "date": "2026-01-02T00:05:00+00:00",
+                    "text": "outgoing to alice",
+                    "outgoing": True,
+                    "from": {"id": 999, "name": "Me", "username": "me"},
+                },
+            )
+            store_mod.upsert_sync_state(
+                conn,
+                7,
+                oldest_id=1,
+                newest_id=10,
+                more=False,
+                kind="user",
+                title="Alice",
+                username="alice",
+                chat_ref="@alice",
+                touch_sync=True,
+            )
+            store_mod.upsert_message(
+                conn,
+                8,
+                {
+                    "id": 20,
+                    "date": "2026-01-02T00:06:00+00:00",
+                    "text": "outgoing to bob",
+                    "outgoing": True,
+                    "from": {"id": 999, "name": "Me", "username": "me"},
+                },
+            )
+            store_mod.upsert_sync_state(
+                conn,
+                8,
+                oldest_id=20,
+                newest_id=20,
+                more=False,
+                kind="user",
+                title="Bob",
+                username="bob",
+                chat_ref="@bob",
+                touch_sync=True,
+            )
+            cursor = ChangesCursor(pts=10, qts=1, date=1_735_689_600, seq=1)
+            store_mod.write_account_sync(
+                conn, changes_cursor=changes_cursor.encode(cursor), touch_sync=True
+            )
+    finally:
+        conn.close()
+
+    dialogs_cache.save_dialogs(
+        "main",
+        [
+            {
+                "id": 7,
+                "name": "Alice",
+                "kind": "user",
+                "username": "alice",
+                "unread": 1,
+                "mentions": 0,
+                "last_message_at": "2026-01-02T00:05:00+00:00",
+                "read_inbox_max_id": 1,
+                "read_outbox_max_id": 5,
+            },
+            {
+                "id": 8,
+                "name": "Bob",
+                "kind": "user",
+                "username": "bob",
+                "unread": 0,
+                "mentions": 0,
+                "last_message_at": "2026-01-02T00:06:00+00:00",
+                "read_inbox_max_id": 19,
+                "read_outbox_max_id": 15,
+            },
+        ],
+        fetched_limit=50,
+        has_more=False,
+    )
+
+    alice = archive_user(user_id=7, username="alice", first="Alice")
+    refreshed_alice = ns(
+        id=7,
+        name="Alice",
+        is_channel=False,
+        is_group=False,
+        entity=alice,
+        unread_count=0,
+        message=ns(id=10, date=WHEN),
+        dialog=ns(
+            unread_mentions_count=0,
+            read_inbox_max_id=1,
+            read_outbox_max_id=10,
+        ),
+        date=WHEN,
+    )
+
+    class _TooLongClient(FakeClient):
+        async def __call__(self, request):
+            self.call_requests.append(request)
+            if isinstance(request, functions.updates.GetDifferenceRequest):
+                return DifferenceTooLong(pts=99)
+            if isinstance(request, functions.updates.GetStateRequest):
+                return State(pts=99, qts=1, date=WHEN, seq=2, unread_count=0)
+            return await super().__call__(request)
+
+    tg = _TooLongClient(dialogs=[refreshed_alice], entities={7: alice})
+    conn = store_mod.connect(archive_cmd.db_path("main"))
+    try:
+        asyncio.run(
+            sync_mod.sync_archive(
+                tg,
+                conn,
+                account_user_id=999,
+                max_events=100,
+                max_dialogs=10,
+                max_media=0,
+                account_alias="main",
+                account_dir=archive_cmd.db_path("main").parent,
+            )
+        )
+    finally:
+        conn.close()
+
+    block_telegram_session(monkeypatch)
+    assert main(["--json", "read", "@alice", "--limit", "5"]) == 0
+    alice_payload = json.loads(capsys.readouterr().out)
+    assert alice_payload["source"] == "archive"
+    assert alice_payload["dialog"]["read_outbox_max_id"] == 10
+    by_id = {item["id"]: item for item in alice_payload["messages"]}
+    assert by_id[10]["read"] is True
+
+    assert main(["--json", "read", "@bob", "--limit", "5"]) == 0
+    bob_payload = json.loads(capsys.readouterr().out)
+    assert bob_payload["source"] == "archive"
+    assert bob_payload["dialog"]["read_inbox_max_id"] is None
+    assert bob_payload["dialog"]["read_outbox_max_id"] is None
+    assert bob_payload["messages"][0]["read"] is None
+
+
+def test_fast_read_group_with_stale_dialogs_cache_and_no_listener_returns_read_null(
+    tmp_path, monkeypatch, capsys
+):
+    _seed_archive_env(tmp_path, monkeypatch, age_seconds=5)
+    capsys.readouterr()
+    group_id = -1005555
+    conn = store_mod.connect(archive_cmd.db_path("main"))
+    try:
+        with conn:
+            store_mod.add_scope(
+                conn,
+                peer_id=group_id,
+                kind="group",
+                title="Team",
+                username="team",
+                chat_ref="@team",
+            )
+            store_mod.upsert_message(
+                conn,
+                group_id,
+                {
+                    "id": 10,
+                    "date": "2026-01-02T00:05:00+00:00",
+                    "text": "outgoing group msg",
+                    "outgoing": True,
+                    "from": {"id": 999, "name": "Me", "username": "me"},
+                },
+            )
+            store_mod.upsert_sync_state(
+                conn,
+                group_id,
+                oldest_id=10,
+                newest_id=10,
+                more=False,
+                kind="group",
+                title="Team",
+                username="team",
+                chat_ref="@team",
+                touch_sync=True,
+            )
+    finally:
+        conn.close()
+
+    dialogs_cache.save_dialogs(
+        "main",
+        [
+            {
+                "id": group_id,
+                "name": "Team",
+                "kind": "group",
+                "username": "team",
+                "unread": 0,
+                "mentions": 0,
+                "last_message_at": "2026-01-02T00:05:00+00:00",
+                "read_inbox_max_id": 9,
+                "read_outbox_max_id": 5,
+            }
+        ],
+        fetched_limit=50,
+        has_more=False,
+    )
+    stale_ts = (
+        datetime.now(UTC)
+        - timedelta(seconds=dialogs_cache.DIALOGS_CACHE_FRESH_SECONDS + 60)
+    ).isoformat()
+    conn = store_mod.connect(archive_cmd.db_path("main"))
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE dialogs_cache_meta SET updated_at = ? WHERE id = 1", (stale_ts,)
+            )
+            conn.execute(
+                "UPDATE dialogs_cache SET updated_at = ? WHERE peer_id = ?",
+                (stale_ts, group_id),
+            )
+    finally:
+        conn.close()
+
+    result = fast_read.try_read("main", "@team", limit=5, listener_live=False)
+    assert result is not None
+    assert result["source"] == "archive"
+    assert result["dialog"]["read_outbox_max_id"] is None
+    assert result["messages"][0]["read"] is None

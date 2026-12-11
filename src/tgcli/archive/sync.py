@@ -37,6 +37,7 @@ from tgcli.commands import media as media_cmd
 from tgcli.errors import PolicyError, RateLimitError
 from tgcli.messages import message_to_dict
 from tgcli.output import note
+from tgcli.read_receipts import watermarks_from_dialog
 from tgcli.tg_errors import FLOOD_ERRORS, RUN_ABORTING_ERRORS
 from tgcli.transfer import CLONE_TRANSFER_PARALLEL, DownloadBusyError
 
@@ -676,11 +677,15 @@ async def _dialogs_behind(
     The recovery for a lost stretch of updates: one GetDialogs page per 100
     chats, then a catch-up for each chat that moved. ``stored_only`` leaves
     out a chat the archive has never seen: one with no messages stored and
-    no backfill.
+    no backfill. Also refreshes cached read watermarks for every dialog seen.
     """
     moved: list[int] = []
+    refreshed: list[tuple[int, int, int | None, int | None]] = []
     async for dialog in pace.paged(tg.iter_dialogs(), pace.DIALOGS_PAGE):
         peer_id = int(dialog.id)
+        wm = watermarks_from_dialog(getattr(dialog, "dialog", None))
+        unread = int(getattr(dialog, "unread_count", 0) or 0)
+        refreshed.append((peer_id, unread, wm.read_inbox_max_id, wm.read_outbox_max_id))
         top = int(getattr(getattr(dialog, "message", None), "id", 0) or 0)
         if not top or not _scoped(conn, peer_id):
             continue
@@ -688,6 +693,7 @@ async def _dialogs_behind(
         newest = int((state or {}).get("newest_id") or 0)
         if top > newest and (state is not None or not stored_only):
             moved.append(peer_id)
+    dialogs_cache.refresh_watermarks(conn, refreshed)
     return moved
 
 
@@ -788,6 +794,7 @@ async def sync_archive(
     await _enrich_private_identity(tg, conn, events, known_users=doc.get("users") or {})
     recovered: list[int] = []
     if new_gaps or initialized:
+        dialogs_cache.invalidate_watermarks(conn)
         recovered = await _dialogs_behind(tg, conn, stored_only=not new_gaps)
     catchups, unfinished, stopped = await _run_catchups(
         tg,
