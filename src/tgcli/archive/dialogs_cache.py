@@ -198,6 +198,42 @@ def mark_outbox_read(
         )
 
 
+def invalidate_watermarks(conn: sqlite3.Connection) -> None:
+    """Clear cached read watermarks after an update gap so reads return unknown."""
+    with contextlib.suppress(sqlite3.OperationalError):
+        with conn:
+            conn.execute(
+                "UPDATE dialogs_cache SET "
+                "read_inbox_max_id = NULL, read_outbox_max_id = NULL"
+            )
+
+
+def refresh_watermarks(
+    conn: sqlite3.Connection,
+    updates: list[tuple[int, int, int | None, int | None]],
+) -> None:
+    """Refresh unread counts and watermarks on cached rows from a live dialogs pass."""
+    if not updates:
+        return
+    now = datetime.now(UTC).isoformat()
+    with contextlib.suppress(sqlite3.OperationalError):
+        with conn:
+            conn.executemany(
+                "UPDATE dialogs_cache SET unread = ?, read_inbox_max_id = ?, "
+                "read_outbox_max_id = ?, updated_at = ? WHERE peer_id = ?",
+                [
+                    (
+                        max(int(unread), 0),
+                        _opt_watermark(read_inbox),
+                        _opt_watermark(read_outbox),
+                        now,
+                        int(peer_id),
+                    )
+                    for peer_id, unread, read_inbox, read_outbox in updates
+                ],
+            )
+
+
 def get_watermarks(
     conn: sqlite3.Connection,
     peer_id: int,

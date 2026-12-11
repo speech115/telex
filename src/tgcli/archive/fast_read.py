@@ -170,6 +170,22 @@ def _dialog(peer: sqlite3.Row, chat: str) -> dict[str, Any]:
     }
 
 
+def _watermarks_fresh_for_peer(
+    conn: sqlite3.Connection, peer_id: int, *, listener_live: bool
+) -> bool:
+    if peer_id > 0 or listener_live:
+        return True
+    try:
+        row = conn.execute(
+            "SELECT updated_at FROM dialogs_cache WHERE peer_id = ?", (peer_id,)
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return False
+    if row is None:
+        return False
+    return _fresh(row["updated_at"], dialogs_cache_mod.DIALOGS_CACHE_FRESH_SECONDS)
+
+
 def _read_page(
     conn: sqlite3.Connection,
     chat: str,
@@ -179,6 +195,7 @@ def _read_page(
     after_id: int | None,
     since: datetime | None,
     until: datetime | None,
+    listener_live: bool = False,
 ) -> dict[str, Any] | None:
     peer = _resolve_peer(conn, chat)
     if peer is None:
@@ -216,7 +233,11 @@ def _read_page(
         covered = hit_since or len(messages) >= limit
     if peer["more"] and not covered:
         return None
-    watermarks = dialogs_cache_mod.get_watermarks(conn, peer_id)
+    watermarks = (
+        dialogs_cache_mod.get_watermarks(conn, peer_id)
+        if _watermarks_fresh_for_peer(conn, peer_id, listener_live=listener_live)
+        else None
+    )
     broadcast = is_broadcast_kind(peer["kind"])
     annotated = [
         annotate_message(item, watermarks, is_broadcast=broadcast) for item in messages
@@ -261,6 +282,7 @@ def try_read(
             after_id=after_id,
             since=since,
             until=until,
+            listener_live=listener_live,
         ),
     )
 
