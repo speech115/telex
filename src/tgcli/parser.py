@@ -224,6 +224,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_message.add_argument("chat", help="@username, t.me link, or dialog id")
     p_message.add_argument("message_id", type=int)
     p_message.add_argument("--context", type=int, default=0)
+    p_message.add_argument(
+        "--read-by",
+        action="store_true",
+        help="fetch exact read timestamp (outgoing DM) or readers list (group)",
+    )
 
     p_info = sub.add_parser("info", help="Show dialog metadata", parents=[global_flags])
     p_info.add_argument("chat", help="@username, t.me link, or dialog id")

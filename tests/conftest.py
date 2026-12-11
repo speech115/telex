@@ -25,6 +25,9 @@ class FakeClient:
         replies=None,
         resolve_phone_result=None,
         common_chats_result=None,
+        peer_dialogs=None,
+        outbox_read_date=None,
+        read_participants=None,
     ):
         self._dialogs = list(dialogs)
         self._messages = list(messages)
@@ -38,6 +41,9 @@ class FakeClient:
         self._replies = dict(replies or {})
         self._resolve_phone_result = resolve_phone_result
         self._common_chats_result = common_chats_result
+        self._peer_dialogs = peer_dialogs
+        self._outbox_read_date = outbox_read_date
+        self._read_participants = read_participants
         self.session = ns(
             takeout_id=None,
             get_entity_rows_by_username=lambda username: None,
@@ -252,6 +258,36 @@ class FakeClient:
                     "common_chats_result was configured"
                 )
             return self._common_chats_result
+        if isinstance(request, functions.messages.GetPeerDialogsRequest):
+            if self._peer_dialogs is None:
+                return ns(dialogs=[], messages=[], chats=[], users=[])
+            if isinstance(self._peer_dialogs, BaseException):
+                raise self._peer_dialogs
+            if callable(self._peer_dialogs):
+                return self._peer_dialogs(request)
+            return self._peer_dialogs
+        if isinstance(request, functions.messages.GetOutboxReadDateRequest):
+            if self._outbox_read_date is None:
+                raise AssertionError(
+                    "FakeClient received GetOutboxReadDateRequest but no "
+                    "outbox_read_date was configured"
+                )
+            if isinstance(self._outbox_read_date, BaseException):
+                raise self._outbox_read_date
+            if callable(self._outbox_read_date):
+                return self._outbox_read_date(request)
+            return self._outbox_read_date
+        if isinstance(request, functions.messages.GetMessageReadParticipantsRequest):
+            if self._read_participants is None:
+                raise AssertionError(
+                    "FakeClient received GetMessageReadParticipantsRequest but no "
+                    "read_participants was configured"
+                )
+            if isinstance(self._read_participants, BaseException):
+                raise self._read_participants
+            if callable(self._read_participants):
+                return self._read_participants(request)
+            return self._read_participants
         if isinstance(
             request,
             (

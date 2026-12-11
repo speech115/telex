@@ -73,7 +73,12 @@ def test_read_json_matches_contract(config_env, monkeypatch, capsys):
     assert code == 0
     data = json.loads(capsys.readouterr().out)
     assert data == {
-        "dialog": {"id": -1001234, "name": "Channel"},
+        "dialog": {
+            "id": -1001234,
+            "name": "Channel",
+            "read_inbox_max_id": None,
+            "read_outbox_max_id": None,
+        },
         "messages": [
             {
                 "id": 42,
@@ -95,6 +100,7 @@ def test_read_json_matches_contract(config_env, monkeypatch, capsys):
                 "topic_id": None,
                 "grouped_id": None,
                 "is_service": False,
+                "read": None,
             }
         ],
         "page": {"oldest_id": 42, "newest_id": 42},

@@ -784,7 +784,12 @@ def _update_peer_id(update: object) -> int | None:
     return None
 
 
-_READ_INBOX_UPDATES = (types.UpdateReadHistoryInbox, types.UpdateReadChannelInbox)
+_READ_UPDATES = (
+    types.UpdateReadHistoryInbox,
+    types.UpdateReadHistoryOutbox,
+    types.UpdateReadChannelInbox,
+    types.UpdateReadChannelOutbox,
+)
 _SCOPED_UPDATES = (*_CHANNEL_UPDATES, types.UpdateDeleteChannelMessages)
 
 
@@ -904,8 +909,8 @@ class Listener:
         await self._publish(update)
 
     async def _push_archive(self, update: object, now: float) -> None:
-        is_read_inbox = isinstance(update, _READ_INBOX_UPDATES)
-        if not is_read_inbox and not archivable(update, self.channels):
+        is_read_update = isinstance(update, _READ_UPDATES)
+        if not is_read_update and not archivable(update, self.channels):
             return
         with self.guard:
             syncing = self._syncing
@@ -917,7 +922,7 @@ class Listener:
                 outcome = await asyncio.to_thread(
                     live_push.apply_push, self.alias, update, self.channels
                 )
-        if not is_read_inbox and outcome not in ("applied", "duplicate"):
+        if not is_read_update and outcome not in ("applied", "duplicate"):
             with self.guard:
                 self.first = self.first if self.first is not None else now
                 self.last = now

@@ -57,6 +57,8 @@ def test_dialogs_json_matches_contract(config_env, monkeypatch, capsys):
                 "unread": 3,
                 "mentions": 0,
                 "last_message_at": "2026-07-06T11:59:00+00:00",
+                "read_inbox_max_id": None,
+                "read_outbox_max_id": None,
             }
         ],
         "more": False,
@@ -85,6 +87,8 @@ def test_dialogs_unread_only_and_kind_filter(config_env, monkeypatch, capsys):
             "unread": 0,
             "mentions": 2,
             "last_message_at": "2026-07-06T12:00:00+00:00",
+            "read_inbox_max_id": None,
+            "read_outbox_max_id": None,
         }
     ]
 
@@ -106,6 +110,8 @@ def test_dialogs_kind_group_includes_megagroup_but_not_broadcast(
             "unread": 0,
             "mentions": 0,
             "last_message_at": "2026-07-06T12:01:00+00:00",
+            "read_inbox_max_id": None,
+            "read_outbox_max_id": None,
         }
     ]
 
@@ -143,5 +149,7 @@ def test_dialogs_lists_community_as_channel(config_env, monkeypatch, capsys):
             "unread": 1,
             "mentions": 0,
             "last_message_at": "2026-07-06T12:02:00+00:00",
+            "read_inbox_max_id": None,
+            "read_outbox_max_id": None,
         }
     ]

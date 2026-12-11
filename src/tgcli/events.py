@@ -56,6 +56,7 @@ type EventName = Literal[
     "telegram.message_edit",
     "telegram.message_delete",
     "telegram.read_inbox",
+    "telegram.read_outbox",
     "telegram.reactions",
     "telegram.pinned",
 ]
@@ -188,6 +189,12 @@ def _update_parts(update: object) -> _Parts | None:
                     "max_id": int(update.max_id),
                     "still_unread_count": int(update.still_unread_count),
                 },
+            )
+        case types.UpdateReadHistoryOutbox() | types.UpdateReadChannelOutbox():
+            return (
+                "telegram.read_outbox",
+                _update_peer(update),
+                {"max_id": int(update.max_id)},
             )
         case types.UpdateMessageReactions():
             return (

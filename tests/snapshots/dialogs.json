@@ -8,6 +8,8 @@
         "last_message_at": "2026-07-06T10:00:00+00:00",
         "mentions": 0,
         "name": "Channel",
+        "read_inbox_max_id": null,
+        "read_outbox_max_id": null,
         "unread": 3,
         "username": "chan"
       },
@@ -17,6 +19,8 @@
         "last_message_at": "2026-07-06T10:00:00+00:00",
         "mentions": 0,
         "name": "Alice Smith",
+        "read_inbox_max_id": null,
+        "read_outbox_max_id": null,
         "unread": 1,
         "username": "alice"
       }
