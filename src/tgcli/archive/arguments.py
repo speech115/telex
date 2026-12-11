@@ -133,7 +133,7 @@ def add_to(sub, global_flags) -> None:
     prune_media.add_argument(
         "--keep-days",
         type=int,
-        help="keep transcribed media touched within the last N days (default 3, 0 = all)",
+        help="keep transcribed media touched in the last N days (default 3, 0 = all)",
     )
     prune_media.add_argument(
         "--dry-run",

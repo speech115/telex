@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from tgcli.archive import media as media_mod, store as store_mod, sync as sync_mod
+from tgcli.archive import (
+    media as media_mod,
+    preflight,
+    store as store_mod,
+    sync as sync_mod,
+)
 from tgcli.commands import archive as archive_cmd
 from tgcli.config import Config
 from tgcli.errors import ConfigError, PolicyError
 from tgcli.parser import build_parser
-from tgcli.archive import preflight
 
 
 def _seed_msg(conn, peer_id: int, msg_id: int, date_iso: str) -> None:
@@ -57,46 +60,80 @@ def test_prune_media_never_triggers_redownload_in_media_candidates(tmp_path: Pat
     outside = tmp_path / "secret.txt"
     outside.write_bytes(b"keep-me")
 
-    for mid, ts in [(1, old_iso), (2, recent_iso), (3, old_iso), (4, old_iso), (5, old_iso), (6, old_iso)]:
+    for mid, ts in [
+        (1, old_iso),
+        (2, recent_iso),
+        (3, old_iso),
+        (4, old_iso),
+        (5, old_iso),
+        (6, old_iso),
+    ]:
         _seed_msg(conn, 100, mid, ts)
 
     # Row 1: old, done, non-empty text -> MUST be pruned
     media_mod.set_media_path(conn, 100, 1, path="media/100/1.ogg", media_kind="voice")
-    store_mod.record_transcript_success(conn, 100, 1, text="Расшифровка", model="parakeet", model_version="v1")
-    conn.execute("UPDATE transcripts SET updated_at = ? WHERE peer_id = 100 AND message_id = 1", (old_iso,))
+    store_mod.record_transcript_success(
+        conn, 100, 1, text="Расшифровка", model="parakeet", model_version="v1"
+    )
+    conn.execute(
+        "UPDATE transcripts SET updated_at = ? WHERE peer_id = 100 AND message_id = 1",
+        (old_iso,),
+    )
 
     # Row 2: recent (< keep_days), done -> MUST stay
     media_mod.set_media_path(conn, 100, 2, path="media/100/2.ogg", media_kind="voice")
-    store_mod.record_transcript_success(conn, 100, 2, text="Свежая", model="parakeet", model_version="v1")
-    conn.execute("UPDATE transcripts SET updated_at = ? WHERE peer_id = 100 AND message_id = 2", (recent_iso,))
+    store_mod.record_transcript_success(
+        conn, 100, 2, text="Свежая", model="parakeet", model_version="v1"
+    )
+    conn.execute(
+        "UPDATE transcripts SET updated_at = ? WHERE peer_id = 100 AND message_id = 2",
+        (recent_iso,),
+    )
 
     # Row 3: pending transcription -> MUST stay
     media_mod.set_media_path(conn, 100, 3, path="media/100/3.ogg", media_kind="voice")
-    conn.execute("UPDATE transcripts SET updated_at = ? WHERE peer_id = 100 AND message_id = 3", (old_iso,))
+    conn.execute(
+        "UPDATE transcripts SET updated_at = ? WHERE peer_id = 100 AND message_id = 3",
+        (old_iso,),
+    )
 
     # Row 4: whitespace-only text -> MUST stay
     media_mod.set_media_path(conn, 100, 4, path="media/100/4.ogg", media_kind="voice")
-    store_mod.record_transcript_success(conn, 100, 4, text="   ", model="parakeet", model_version="v1")
-    conn.execute("UPDATE transcripts SET updated_at = ? WHERE peer_id = 100 AND message_id = 4", (old_iso,))
+    store_mod.record_transcript_success(
+        conn, 100, 4, text="   ", model="parakeet", model_version="v1"
+    )
+    conn.execute(
+        "UPDATE transcripts SET updated_at = ? WHERE peer_id = 100 AND message_id = 4",
+        (old_iso,),
+    )
 
     # Row 5: traversal attempt -> MUST be skipped_unsafe and file untouched
     media_mod.set_media_path(conn, 100, 5, path="../secret.txt", media_kind="voice")
-    store_mod.record_transcript_success(conn, 100, 5, text="Traversal", model="parakeet", model_version="v1")
-    conn.execute("UPDATE transcripts SET updated_at = ? WHERE peer_id = 100 AND message_id = 5", (old_iso,))
+    store_mod.record_transcript_success(
+        conn, 100, 5, text="Traversal", model="parakeet", model_version="v1"
+    )
+    conn.execute(
+        "UPDATE transcripts SET updated_at = ? WHERE peer_id = 100 AND message_id = 5",
+        (old_iso,),
+    )
 
     # Row 6: pending media download -> MUST still appear in _media_candidates
     store_mod.ensure_transcript_queue(conn, 100, 6, media_kind="voice")
     conn.commit()
 
     # Dry run modifies nothing
-    dry = media_mod.prune_transcribed_media(conn, directory, keep_days=3, dry_run=True, now=now)
+    dry = media_mod.prune_transcribed_media(
+        conn, directory, keep_days=3, dry_run=True, now=now
+    )
     assert dry["db_cleared"] == 1
     assert dry["files_removed"] == 1
     assert dry["skipped_unsafe"] == 1
     assert f_old_done.is_file()
 
     # Real prune clears row 1 and unlinks only 1.ogg
-    res = media_mod.prune_transcribed_media(conn, directory, keep_days=3, dry_run=False, now=now)
+    res = media_mod.prune_transcribed_media(
+        conn, directory, keep_days=3, dry_run=False, now=now
+    )
     assert res["db_cleared"] == 1
     assert res["files_removed"] == 1
     assert res["skipped_unsafe"] == 1
@@ -114,7 +151,7 @@ def test_prune_media_never_triggers_redownload_in_media_candidates(tmp_path: Pat
     assert row1["media_path"] is None
     assert row1["text"] == "Расшифровка"
 
-    # CRITICAL INVARIANT: sync._media_candidates must NOT queue pruned row 1 for re-download!
+    # CRITICAL INVARIANT: sync._media_candidates must NOT re-queue pruned row 1.
     candidates = sync_mod._media_candidates(conn, directory, limit=50)
     cand_mids = {int(r["message_id"]) for r in candidates}
     assert 1 not in cand_mids
@@ -133,12 +170,26 @@ def test_prune_media_respects_still_referenced_and_locks(tmp_path: Path):
     shared.write_bytes(b"x" * 4096)
     _seed_msg(conn, 100, 10, old_iso)
     _seed_msg(conn, 100, 11, recent_iso)
-    media_mod.set_media_path(conn, 100, 10, path="media/100/shared.ogg", media_kind="voice")
-    store_mod.record_transcript_success(conn, 100, 10, text="old", model="parakeet", model_version="v1")
-    conn.execute("UPDATE transcripts SET updated_at = ? WHERE peer_id = 100 AND message_id = 10", (old_iso,))
-    media_mod.set_media_path(conn, 100, 11, path="media/100/shared.ogg", media_kind="voice")
-    store_mod.record_transcript_success(conn, 100, 11, text="recent", model="parakeet", model_version="v1")
-    conn.execute("UPDATE transcripts SET updated_at = ? WHERE peer_id = 100 AND message_id = 11", (recent_iso,))
+    media_mod.set_media_path(
+        conn, 100, 10, path="media/100/shared.ogg", media_kind="voice"
+    )
+    store_mod.record_transcript_success(
+        conn, 100, 10, text="old", model="parakeet", model_version="v1"
+    )
+    conn.execute(
+        "UPDATE transcripts SET updated_at = ? WHERE peer_id = 100 AND message_id = 10",
+        (old_iso,),
+    )
+    media_mod.set_media_path(
+        conn, 100, 11, path="media/100/shared.ogg", media_kind="voice"
+    )
+    store_mod.record_transcript_success(
+        conn, 100, 11, text="recent", model="parakeet", model_version="v1"
+    )
+    conn.execute(
+        "UPDATE transcripts SET updated_at = ? WHERE peer_id = 100 AND message_id = 11",
+        (recent_iso,),
+    )
     conn.commit()
     conn.close()
 
@@ -161,7 +212,9 @@ def test_prune_media_preflight_bounds():
     assert args.keep_days == 3
     assert args.dry_run is False
 
-    args_zero = parser.parse_args(["archive", "prune-media", "--keep-days", "0", "--dry-run"])
+    args_zero = parser.parse_args(
+        ["archive", "prune-media", "--keep-days", "0", "--dry-run"]
+    )
     preflight.prepare_prune_media(args_zero)
     assert args_zero.keep_days == 0
     assert args_zero.dry_run is True
