@@ -503,7 +503,8 @@ def _seq_bounds(db_path: Path | None = None) -> tuple[int, int]:
             sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
         ) as conn:
             row = conn.execute(
-                "SELECT COALESCE(MIN(seq), 0), COALESCE(MAX(seq), 0) FROM events"
+                "SELECT COALESCE((SELECT MIN(seq) FROM events), 0), "
+                "COALESCE((SELECT MAX(seq) FROM events), 0)"
             ).fetchone()
             return (int(row[0]), int(row[1])) if row else (0, 0)
     except sqlite3.Error:
@@ -515,7 +516,11 @@ def latest_event_seq(db_path: Path | None = None) -> int:
 
 
 def read_events_after(
-    cursor: int, *, limit: int = 100, db_path: Path | None = None
+    cursor: int,
+    *,
+    limit: int = 100,
+    db_path: Path | None = None,
+    include_service: bool = False,
 ) -> list[dict[str, Any]]:
     """Read stored events with `seq > cursor` from tgcli's SQLite WAL event log."""
     path = db_path or events_db_path()
@@ -535,7 +540,7 @@ def read_events_after(
         return []
     out: list[dict[str, Any]] = []
     for seq, event_id, name, ts, account, peer_id, chat_kind, payload_json in rows:
-        if peer_id is not None and int(peer_id) in SERVICE_PEER_IDS:
+        if not include_service and peer_id in SERVICE_PEER_IDS:
             continue
         try:
             parsed = json.loads(payload_json)
@@ -840,22 +845,14 @@ async def _verify_webhook(
     store.mark_verified(principal, url)
 
 
-async def deliver_event_to_subscription(
+async def _deliver_matching_event(
     sub: Subscription,
     event: dict[str, Any],
     http_client: httpx2.AsyncClient | None = None,
 ) -> bool:
-    """Deliver one signed event to a webhook, advancing cursor only after HTTP 2xx."""
-    if sub.delivery_mode != "webhook" or not sub.webhook_url or not sub.secret:
-        return False
-    seq = int(event.get("seq", 0))
-    if seq <= sub.cursor_seq:
-        return True
-    if not sub.matches(event):
-        sub.cursor_seq = seq
-        store.save()
-        return True
-
+    """Persist the outcome of one matching event before delivering the next."""
+    assert sub.webhook_url and sub.secret
+    seq = int(event["seq"])
     payload = build_event_payload(event)
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
         "utf-8"
@@ -919,16 +916,40 @@ async def deliver_event_to_subscription(
 
 
 async def sweep_once(http_client: httpx2.AsyncClient | None = None) -> int:
-    """Deliver pending events from `events.db` to all active webhook subscriptions."""
+    """Deliver a bounded snapshot of the journal in subscriber cursor order."""
     delivered = 0
     subs = [
-        s for s in store.list_all() if s.delivery_mode == "webhook" and s.webhook_url
+        s
+        for s in store.list_all()
+        if s.delivery_mode == "webhook" and s.webhook_url and s.secret
     ]
+    if not subs:
+        return 0
+
+    through = latest_event_seq()
     for sub in subs:
-        events = read_events_after(sub.cursor_seq, limit=100)
-        for event in events:
-            if await deliver_event_to_subscription(sub, event, http_client=http_client):
-                delivered += 1
+        while sub.cursor_seq < through and not sub.expired():
+            page_start = checkpoint = sub.cursor_seq
+            for event in read_events_after(checkpoint, include_service=True):
+                seq = event["seq"]
+                if seq > through:
+                    break
+                if sub.cursor_seq > 0 and seq > sub.cursor_seq + 1:
+                    logger.warning(
+                        "MCP event journal gap for %s: expected %d, found %d",
+                        sub.id,
+                        sub.cursor_seq + 1,
+                        seq,
+                    )
+                if sub.matches(event):
+                    delivered += await _deliver_matching_event(sub, event, http_client)
+                    checkpoint = sub.cursor_seq
+                else:
+                    sub.cursor_seq = seq
+            if sub.cursor_seq != checkpoint:
+                store.save()
+            if sub.cursor_seq <= page_start:
+                break
     return delivered
 
 
@@ -982,32 +1003,15 @@ class EventPump:
                 await asyncio.wait_for(self._stop.wait(), timeout=poll_s)
             return
         try:
-            subs = [s for s in store.list_all() if s.delivery_mode == "webhook"]
-            min_cursor = min((s.cursor_seq for s in subs), default=latest_event_seq())
-            writer.write((json.dumps({"since_seq": min_cursor}) + "\n").encode("utf-8"))
+            writer.write(b'{"since_seq":-1}\n')
             await writer.drain()
             while not self._stop.is_set():
+                await sweep_once(http_client=client)
                 try:
-                    line = await asyncio.wait_for(reader.readline(), timeout=poll_s)
+                    if not await asyncio.wait_for(reader.read(65536), timeout=poll_s):
+                        break
                 except TimeoutError:
-                    await sweep_once(http_client=client)
                     continue
-                if not line:
-                    break
-                try:
-                    frame = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(frame, dict) or frame.get("type") in ("gap", "lag"):
-                    await sweep_once(http_client=client)
-                    continue
-                if "seq" not in frame:
-                    continue
-                for sub in store.list_all():
-                    if sub.delivery_mode == "webhook" and sub.webhook_url:
-                        await deliver_event_to_subscription(
-                            sub, frame, http_client=client
-                        )
         finally:
             writer.close()
             with contextlib.suppress(OSError):
