@@ -567,11 +567,7 @@ def opt(name: str, value) -> list[str]:
 
 
 def opts(name: str, values: Sequence[Any] | None) -> list[str]:
-    args: list[str] = []
-    for value in values or ():
-        if value not in (None, ""):
-            args.extend([name, str(value)])
-    return args
+    return [arg for value in values or () for arg in opt(name, value)]
 
 
 EMPTY = (None, "", [], {}, False)

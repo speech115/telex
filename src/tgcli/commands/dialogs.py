@@ -12,22 +12,27 @@ def format_preview(text: str | None) -> str | None:
     if not isinstance(text, str) or not text:
         return None
     collapsed = " ".join(text.split())
-    if not collapsed:
+    return collapsed[:PREVIEW_MAX_CHARS] or None
+
+
+def match_dialog(
+    dialog,
+    unread_only: bool,
+    unanswered_only: bool,
+    kind: str | None,
+    excluded: Collection[str],
+) -> tuple[str, int, bool | None] | None:
+    """Select a dialog without rendering the top message."""
+    mentions = getattr(getattr(dialog, "dialog", None), "unread_mentions_count", 0) or 0
+    if unread_only and not (dialog.unread_count or mentions):
         return None
-    if len(collapsed) <= PREVIEW_MAX_CHARS:
-        return collapsed
-    return collapsed[:PREVIEW_MAX_CHARS]
-
-
-def top_message_fields(dialog) -> tuple[bool | None, str | None]:
-    """Return ``(last_message_out, last_message_preview)`` from a Telethon Dialog."""
-    top_msg = getattr(dialog, "message", None)
-    if top_msg is None:
-        return None, None
-    raw_out = getattr(top_msg, "out", None)
-    last_message_out = raw_out if isinstance(raw_out, bool) else None
-    preview = format_preview(body_text(top_msg))
-    return last_message_out, preview
+    actual = _kind(dialog)
+    if (kind is not None and kind != actual) or actual in excluded:
+        return None
+    outgoing = getattr(getattr(dialog, "message", None), "out", None)
+    if unanswered_only and outgoing is not False:
+        return None
+    return actual, mentions, outgoing if isinstance(outgoing, bool) else None
 
 
 def _kind(dialog) -> str:
@@ -65,23 +70,15 @@ async def fetch_dialogs(
         if dialog.id in denied:
             skipped_denied += 1
             continue
-        mentions = (
-            getattr(getattr(dialog, "dialog", None), "unread_mentions_count", 0) or 0
-        )
-        if unread_only and not (dialog.unread_count or mentions):
+        match = match_dialog(dialog, unread_only, unanswered_only, kind, excluded)
+        if match is None:
             continue
-        dialog_kind = _kind(dialog)
-        if kind is not None and dialog_kind != kind:
-            continue
-        if dialog_kind in excluded:
-            continue
-        last_message_out, last_message_preview = top_message_fields(dialog)
-        if unanswered_only and last_message_out is not False:
-            continue
+        dialog_kind, mentions, last_message_out = match
         if len(dialogs) >= limit:
             more = True
             break
         watermarks = watermarks_from_dialog(getattr(dialog, "dialog", None))
+        top = getattr(dialog, "message", None)
         dialogs.append(
             {
                 "id": dialog.id,
@@ -92,7 +89,9 @@ async def fetch_dialogs(
                 "mentions": mentions,
                 "last_message_at": dialog.date.isoformat() if dialog.date else None,
                 "last_message_out": last_message_out,
-                "last_message_preview": last_message_preview,
+                "last_message_preview": format_preview(body_text(top))
+                if top is not None
+                else None,
                 "read_inbox_max_id": watermarks.read_inbox_max_id,
                 "read_outbox_max_id": watermarks.read_outbox_max_id,
             }

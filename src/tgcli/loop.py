@@ -1,6 +1,6 @@
 """Where a synchronous command step runs its coroutine.
 
-A `tg` process runs each one with `asyncio.run`: a fresh loop per step. `tg-serve`
+A `tg` process uses a fresh loop per step. `tg-serve`
 keeps one Telegram client connected across many commands, and a Telethon client
 belongs to the loop it connected on, so the server points `run` at its own
 long-lived loop instead.
@@ -148,28 +148,21 @@ def _run_oneshot[T](coro: Coroutine[Any, Any, T], timeout: float | None) -> T:
         if done:
             return task.result()
         task.cancel()
-        _, still = ev_loop.run_until_complete(
-            asyncio.wait({task}, timeout=DRAIN_TIMEOUT)
-        )
-        if still:
+        if not ev_loop.run_until_complete(_drain([task])):
             abandon(task)
             output.note(f"loop: cancelled task did not exit within {DRAIN_TIMEOUT:g}s")
         raise TimeoutError
     finally:
         try:
             _cancel_remaining(ev_loop)
-            with contextlib.suppress(TimeoutError):
-                ev_loop.run_until_complete(
-                    asyncio.wait_for(
-                        ev_loop.shutdown_asyncgens(), timeout=DRAIN_TIMEOUT
+            for shutdown in (
+                ev_loop.shutdown_asyncgens,
+                ev_loop.shutdown_default_executor,
+            ):
+                with contextlib.suppress(TimeoutError):
+                    ev_loop.run_until_complete(
+                        asyncio.wait_for(shutdown(), DRAIN_TIMEOUT)
                     )
-                )
-            with contextlib.suppress(TimeoutError):
-                ev_loop.run_until_complete(
-                    asyncio.wait_for(
-                        ev_loop.shutdown_default_executor(), timeout=DRAIN_TIMEOUT
-                    )
-                )
         finally:
             asyncio.set_event_loop(None)
             ev_loop.close()

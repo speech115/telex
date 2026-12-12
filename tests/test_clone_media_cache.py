@@ -166,14 +166,9 @@ async def test_small_download_marker_skips_fsync(tmp_path, monkeypatch):
     fsyncs: list[int] = []
     monkeypatch.setattr(atomic.os, "fsync", fsyncs.append)
 
-    class SmallTg:
-        async def download_media(self, message, file=None):
-            out = file.with_suffix(".jpg")
-            out.write_bytes(b"p" * 100)
-            return str(out)
-
+    msg = _photo_message(size=len(b"payload"))
     path = await reupload.download_for_reupload(
-        SmallTg(), _photo_message(2, size=100), tmp_path
+        CloneReuploadClient([msg]), msg, tmp_path
     )
     assert fsyncs == []
     assert reupload.completed_download(tmp_path / "src-2") == path

@@ -7,8 +7,8 @@ import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
-from tgcli import safety
 from tgcli.archive import transcripts as transcripts_mod
+from tgcli.archive.peers import not_denied_clause
 from tgcli.archive.schema import TRANSCRIBABLE_MEDIA_KINDS, fold_yo
 
 
@@ -39,8 +39,7 @@ def upsert_message(
     media_kind = media_kind or payload.get("media_kind")
     text = payload.get("text")
     date = payload.get("date")
-    parsed_date = _parse_utc(date)
-    if parsed_date is not None:
+    if (parsed_date := _parse_utc(date)) is not None:
         date = parsed_date.isoformat()
     edited_at = payload.get("edited_at")
     from_id = None
@@ -64,17 +63,12 @@ def upsert_message(
             "VALUES (?, '', ?, ?)",
             (fold_yo(text or ""), peer_id, message_id),
         )
+    if existing is None or existing["payload"] == body:
         if media_kind in TRANSCRIBABLE_MEDIA_KINDS:
             transcripts_mod.ensure_transcript_queue(
                 conn, peer_id, message_id, media_kind=media_kind
             )
-        return "inserted"
-    if existing["payload"] == body:
-        if media_kind in TRANSCRIBABLE_MEDIA_KINDS:
-            transcripts_mod.ensure_transcript_queue(
-                conn, peer_id, message_id, media_kind=media_kind
-            )
-        return "unchanged"
+        return "inserted" if existing is None else "unchanged"
     if date is None and text is None:
         return "unchanged"
     existing_edited = _parse_utc(existing["edited_at"])
@@ -147,27 +141,19 @@ def find_message_peers(
 def counts(
     conn: sqlite3.Connection, *, deny_chats: frozenset[int] | None = None
 ) -> dict[str, int]:
-    denied = sorted(safety.denied_peers(deny_chats))
-    placeholders = ", ".join("?" for _ in denied)
+    clause, denied = not_denied_clause("peer_id", deny_chats)
 
-    def _count(table: str) -> int:
-        return int(
-            conn.execute(
-                f"SELECT COUNT(*) FROM {table} WHERE peer_id NOT IN ({placeholders})",
-                denied,
-            ).fetchone()[0]
-        )
+    def _count(table: str, extra: str = "") -> int:
+        sql = f"SELECT COUNT(*) FROM {table} WHERE {clause}{extra}"
+        return int(conn.execute(sql, denied).fetchone()[0])
 
-    pending = conn.execute(
-        "SELECT COUNT(*) FROM transcripts "
-        f"WHERE status IN ('pending', 'retryable') AND peer_id NOT IN ({placeholders})",
-        denied,
-    ).fetchone()[0]
     return {
         "messages": _count("messages"),
         "revisions": _count("revisions"),
         "tombstones": _count("tombstones"),
         "transcripts": _count("transcripts"),
         "scope": _count("scope"),
-        "transcript_queue": int(pending),
+        "transcript_queue": _count(
+            "transcripts", " AND status IN ('pending', 'retryable')"
+        ),
     }

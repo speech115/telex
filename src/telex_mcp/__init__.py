@@ -149,8 +149,7 @@ class _AdvertiseEventsCapability:
 
         queued: deque[dict] = deque()
         buffered_size = 0
-        exceeded = False
-        completed = False
+        needs_patch = False
         while True:
             msg = await receive()
             queued.append(msg)
@@ -158,17 +157,12 @@ class _AdvertiseEventsCapability:
                 break
             buffered_size += len(msg.get("body", b""))
             if buffered_size > _MAX_INSPECT_BODY_BYTES:
-                exceeded = True
                 break
             if not msg.get("more_body", False):
-                completed = True
+                needs_patch = _should_patch_events(
+                    b"".join(m.get("body", b"") for m in queued)
+                )
                 break
-
-        needs_patch = (
-            completed
-            and not exceeded
-            and _should_patch_events(b"".join(m.get("body", b"") for m in queued))
-        )
 
         async def replay_receive():
             if queued:

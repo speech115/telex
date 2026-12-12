@@ -61,21 +61,65 @@ def make_megagroup_dialog():
     )
 
 
-def test_dialogs_json_matches_contract(config_env, monkeypatch, capsys):
-    make_session_fake(monkeypatch, FakeClient(dialogs=[make_dialog()]))
-    code = main(["--json", "dialogs"])
-    assert code == 0
-    data = json.loads(capsys.readouterr().out)
-    assert data == {
+def make_community_dialog():
+    return ns(
+        id=-1009012,
+        name="Community",
+        is_channel=False,
+        is_group=False,
+        is_community=True,
+        entity=ns(username=None),
+        unread_count=1,
+        date=dt.datetime(2026, 7, 6, 12, 2, tzinfo=dt.UTC),
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "dialogs", "expected"),
+    [
+        (
+            "--json dialogs",
+            [make_dialog()],
+            (-1001234, "Channel", "channel", "chan", 3, 0, "11:59"),
+        ),
+        (
+            "dialogs --unread-only --kind user --json",
+            [
+                make_dialog(),
+                make_user_dialog(unread_count=0),
+                make_user_dialog(unread_count=0, mentions=2),
+            ],
+            (42, "Unread user", "user", "user", 0, 2, "12:00"),
+        ),
+        (
+            "dialogs --kind group --json",
+            [make_dialog(), make_megagroup_dialog()],
+            (-1005678, "Megagroup", "group", "mega", 0, 0, "12:01"),
+        ),
+        (
+            "dialogs --kind channel --json",
+            [make_community_dialog(), make_user_dialog(unread_count=0)],
+            (-1009012, "Community", "channel", None, 1, 0, "12:02"),
+        ),
+    ],
+    ids=["contract", "mention-only", "megagroup", "community"],
+)
+def test_dialogs_json_matches_contract(
+    config_env, monkeypatch, capsys, args, dialogs, expected
+):
+    make_session_fake(monkeypatch, FakeClient(dialogs=dialogs))
+    peer, name, kind, username, unread, mentions, time = expected
+    assert main(args.split()) == 0
+    assert json.loads(capsys.readouterr().out) == {
         "dialogs": [
             {
-                "id": -1001234,
-                "name": "Channel",
-                "kind": "channel",
-                "username": "chan",
-                "unread": 3,
-                "mentions": 0,
-                "last_message_at": "2026-07-06T11:59:00+00:00",
+                "id": peer,
+                "name": name,
+                "kind": kind,
+                "username": username,
+                "unread": unread,
+                "mentions": mentions,
+                "last_message_at": f"2026-07-06T{time}:00+00:00",
                 "last_message_out": None,
                 "last_message_preview": None,
                 "read_inbox_max_id": None,
@@ -86,100 +130,10 @@ def test_dialogs_json_matches_contract(config_env, monkeypatch, capsys):
     }
 
 
-def test_dialogs_unread_only_and_kind_filter(config_env, monkeypatch, capsys):
-    client = FakeClient(
-        dialogs=[
-            make_dialog(),
-            make_user_dialog(unread_count=0),
-            make_user_dialog(unread_count=0, mentions=2),
-        ]
-    )
-    make_session_fake(monkeypatch, client)
-
-    assert main(["dialogs", "--unread-only", "--kind", "user", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
-    assert data["dialogs"] == [
-        {
-            "id": 42,
-            "name": "Unread user",
-            "kind": "user",
-            "username": "user",
-            "unread": 0,
-            "mentions": 2,
-            "last_message_at": "2026-07-06T12:00:00+00:00",
-            "last_message_out": None,
-            "last_message_preview": None,
-            "read_inbox_max_id": None,
-            "read_outbox_max_id": None,
-        }
-    ]
-
-
-def test_dialogs_kind_group_includes_megagroup_but_not_broadcast(
-    config_env, monkeypatch, capsys
-):
-    client = FakeClient(dialogs=[make_dialog(), make_megagroup_dialog()])
-    make_session_fake(monkeypatch, client)
-
-    assert main(["dialogs", "--kind", "group", "--json"]) == 0
-
-    assert json.loads(capsys.readouterr().out)["dialogs"] == [
-        {
-            "id": -1005678,
-            "name": "Megagroup",
-            "kind": "group",
-            "username": "mega",
-            "unread": 0,
-            "mentions": 0,
-            "last_message_at": "2026-07-06T12:01:00+00:00",
-            "last_message_out": None,
-            "last_message_preview": None,
-            "read_inbox_max_id": None,
-            "read_outbox_max_id": None,
-        }
-    ]
-
-
 def test_dialogs_limit_zero_returns_no_dialogs(config_env, monkeypatch, capsys):
     make_session_fake(monkeypatch, FakeClient(dialogs=[make_dialog()]))
-
     assert main(["dialogs", "--limit", "0", "--json"]) == 0
-
     assert json.loads(capsys.readouterr().out) == {"dialogs": [], "more": True}
-
-
-def test_dialogs_lists_community_as_channel(config_env, monkeypatch, capsys):
-    community = ns(
-        id=-1009012,
-        name="Community",
-        is_channel=False,
-        is_group=False,
-        is_community=True,
-        entity=ns(username=None),
-        unread_count=1,
-        date=dt.datetime(2026, 7, 6, 12, 2, tzinfo=dt.UTC),
-    )
-    client = FakeClient(dialogs=[community, make_user_dialog(unread_count=0)])
-    make_session_fake(monkeypatch, client)
-
-    assert main(["dialogs", "--kind", "channel", "--json"]) == 0
-
-    assert json.loads(capsys.readouterr().out)["dialogs"] == [
-        {
-            "id": -1009012,
-            "name": "Community",
-            "kind": "channel",
-            "username": None,
-            "unread": 1,
-            "mentions": 0,
-            "last_message_at": "2026-07-06T12:02:00+00:00",
-            "last_message_out": None,
-            "last_message_preview": None,
-            "read_inbox_max_id": None,
-            "read_outbox_max_id": None,
-        }
-    ]
 
 
 def dialog(dialog_id, kind="user", *, unread=0, out=None, text=None, username=None):
@@ -261,6 +215,9 @@ def test_dialogs_report_top_message_direction_and_filter_unanswered(
     assert client.iter_dialogs_calls[-1]["limit"] is None
     groups = _run(capsys, "dialogs --exclude-kind channel --unanswered-only --limit 5")
     assert [r["id"] for r in groups["dialogs"]] == [10, -1001]
+    inbox = _run(capsys, "inbox --no-unread-only --kind user --unanswered-only")
+    assert inbox["dialogs_matched"] == 1
+    assert [peer.id for peer, *_ in client.iter_messages_calls] == [10]
 
 
 def _msg(mid, sender, age=dt.timedelta()):
@@ -292,6 +249,10 @@ def test_inbox_reads_matching_dialogs_in_one_pass(
     client = InboxClient(dialogs, by_peer)
     make_session_fake(monkeypatch, client)
 
+    def no_preview(_):
+        pytest.fail("inbox does not need to render the dialog preview")
+
+    monkeypatch.setattr("tgcli.commands.dialogs.body_text", no_preview)
     argv = "inbox --exclude-kind channel --since 2026-07-06T00:00:00Z"
     raw = _run(capsys, f"{argv} --max-dialogs 50 --per-dialog-limit 100")
     assert (raw["dialogs_matched"], raw["dialogs_more"]) == (2, False)

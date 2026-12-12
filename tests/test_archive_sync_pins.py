@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
+from types import SimpleNamespace as ns
 
 import pytest
 from telethon import errors as telethon_errors, utils
@@ -70,9 +71,26 @@ def _flood(seconds: int = 30):
     return exc
 
 
+def _state(pts, seq):
+    return State(pts=pts, qts=1, date=CHANNEL.date, seq=seq, unread_count=0)
+
+
+def _reply(response, *args):
+    if isinstance(response, BaseException):
+        raise response
+    return response(*args) if callable(response) else response
+
+
 class ChannelClient(FakeClient):
     def __init__(self, *, channel_diff, get_entity_error=None, full_channel=None, **kw):
-        self._other_updates = kw.pop("other_updates", None)
+        self._other_updates = kw.pop(
+            "other_updates", [UpdateChannelTooLong(channel_id=1234, pts=None)]
+        )
+        self._new_messages = kw.pop("new_messages", ())
+        kw.setdefault("me", archive_me())
+        kw.setdefault("entities", {PEER: CHANNEL})
+        if "messages" in kw:
+            kw.setdefault("message_total", len(kw["messages"]))
         super().__init__(**kw)
         self._channel_diff = channel_diff
         self._get_entity_error = get_entity_error
@@ -91,49 +109,20 @@ class ChannelClient(FakeClient):
     async def __call__(self, request):
         self.call_requests.append(request)
         if isinstance(request, GetStateRequest):
-            return State(
-                pts=5,
-                qts=1,
-                date=datetime(2026, 1, 1, tzinfo=UTC),
-                seq=1,
-                unread_count=0,
-            )
+            return _state(5, 1)
         if isinstance(request, GetDifferenceRequest):
-            updates = (
-                self._other_updates
-                if self._other_updates is not None
-                else [UpdateChannelTooLong(channel_id=1234, pts=None)]
-            )
             return Difference(
-                new_messages=list(getattr(self, "_new_messages", ())),
+                new_messages=list(self._new_messages),
                 new_encrypted_messages=[],
-                other_updates=updates,
+                other_updates=self._other_updates,
                 chats=[CHANNEL],
                 users=[],
-                state=State(
-                    pts=6,
-                    qts=1,
-                    date=datetime(2026, 1, 1, tzinfo=UTC),
-                    seq=2,
-                    unread_count=0,
-                ),
+                state=_state(6, 2),
             )
         if isinstance(request, GetChannelDifferenceRequest):
-            if isinstance(self._channel_diff, BaseException):
-                raise self._channel_diff
-            return (
-                self._channel_diff(request)
-                if callable(self._channel_diff)
-                else self._channel_diff
-            )
+            return _reply(self._channel_diff, request)
         if isinstance(request, GetFullChannelRequest):
-            if isinstance(self._full_channel, BaseException):
-                raise self._full_channel
-            return (
-                self._full_channel()
-                if callable(self._full_channel)
-                else self._full_channel
-            )
+            return _reply(self._full_channel)
         raise AssertionError(request)
 
 
@@ -149,62 +138,51 @@ def _run_channel_sync(
     assert main(["archive", "init", "--json"]) == 0
     capsys.readouterr()
     path = archive_cmd.db_path("main")
-    conn = store_mod.connect(path)
-    try:
-        store_mod.add_scope(
-            conn,
-            peer_id=PEER,
-            kind="channel",
-            title="News",
-            username="news",
-            chat_ref="@news",
-        )
+    channel = {
+        "kind": "channel",
+        "title": "News",
+        "username": "news",
+        "chat_ref": "@news",
+    }
+    with closing(store_mod.connect(path)) as conn:
+        store_mod.add_scope(conn, peer_id=PEER, **channel)
         store_mod.upsert_sync_state(
             conn,
             PEER,
             oldest_id=1,
             newest_id=5,
             more=False,
-            kind="channel",
-            title="News",
-            username="news",
-            chat_ref="@news",
             channel_pts=channel_pts,
+            **channel,
         )
         cursor = ChangesCursor(pts=5, qts=1, date=1_735_689_600, seq=1)
         store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
         conn.commit()
-    finally:
-        conn.close()
     code = main(argv or ["archive", "sync", "--json"])
     captured = capsys.readouterr()
     data = json.loads(captured.out) if code == 0 else json.loads(captured.err or "{}")
-    conn = store_mod.connect(path)
-    try:
+    with closing(store_mod.connect(path)) as conn:
         state = store_mod.get_sync_state(conn, PEER)
         assert state is not None
-    finally:
-        conn.close()
     return code, data, state
 
 
-def _history(message_id: int = 12) -> list[Message]:
+def _history(*ids: int, peer=None) -> list[Message]:
     return [
         Message(
-            id=message_id,
-            peer_id=PeerChannel(1234),
-            message="history catchup",
+            id=i,
+            peer_id=peer or PeerChannel(1234),
+            message="history catchup" if peer is None else f"m{i}",
             date=datetime(2026, 1, 5, tzinfo=UTC),
         )
+        for i in ids
     ]
 
 
 def test_channel_difference_flood_records_the_wait_and_exits_rate_limited(
     archive_config_env, monkeypatch, capsys
 ):
-    client = ChannelClient(
-        channel_diff=_flood(30), me=archive_me(), entities={PEER: CHANNEL}
-    )
+    client = ChannelClient(channel_diff=_flood(30))
     code, _, state = _run_channel_sync(monkeypatch, capsys, client)
     assert code == 5
     assert state["last_error"] == "FLOOD_WAIT:30"
@@ -260,8 +238,6 @@ def test_channel_difference_on_a_lost_channel_reports_it_unavailable(
 ):
     client = ChannelClient(
         channel_diff=telethon_errors.ChannelPrivateError(request=None),
-        me=archive_me(),
-        entities={PEER: CHANNEL},
     )
     code, data, state = _run_channel_sync(monkeypatch, capsys, client)
     assert code == 0
@@ -279,10 +255,7 @@ def test_channel_difference_unresolvable_input_falls_back_to_history(
     client = ChannelClient(
         channel_diff=ValueError("no input entity"),
         full_channel=RuntimeError("no full channel"),
-        me=archive_me(),
-        entities={PEER: CHANNEL},
-        messages=_history(),
-        message_total=1,
+        messages=_history(12),
     )
     code, data, state = _run_channel_sync(monkeypatch, capsys, client)
     assert code == 0
@@ -294,15 +267,10 @@ def test_channel_difference_unresolvable_input_falls_back_to_history(
 def test_history_catch_up_seeds_channel_pts_from_the_full_channel(
     archive_config_env, monkeypatch, capsys
 ):
-    from types import SimpleNamespace
-
     client = ChannelClient(
         channel_diff=AssertionError("no channel difference without pts"),
-        full_channel=SimpleNamespace(full_chat=SimpleNamespace(pts=77)),
-        me=archive_me(),
-        entities={PEER: CHANNEL},
-        messages=_history(),
-        message_total=1,
+        full_channel=ns(full_chat=ns(pts=77)),
+        messages=_history(12),
     )
     code, data, state = _run_channel_sync(monkeypatch, capsys, client, channel_pts=None)
     assert code == 0
@@ -316,10 +284,7 @@ def test_history_catch_up_without_full_channel_keeps_no_pts(
     client = ChannelClient(
         channel_diff=AssertionError("no channel difference without pts"),
         full_channel=RuntimeError("no full channel"),
-        me=archive_me(),
-        entities={PEER: CHANNEL},
-        messages=_history(),
-        message_total=1,
+        messages=_history(12),
     )
     code, _, state = _run_channel_sync(monkeypatch, capsys, client, channel_pts=None)
     assert code == 0
@@ -340,8 +305,6 @@ def test_catch_up_of_a_chat_that_cannot_be_resolved(
     client = ChannelClient(
         channel_diff=AssertionError("never asked"),
         get_entity_error=error,
-        me=archive_me(),
-        entities={PEER: CHANNEL},
     )
     code, data, state = _run_channel_sync(monkeypatch, capsys, client)
     assert code == 0
@@ -671,14 +634,11 @@ def test_channel_diff_too_long_multipage_preserves_pts_and_deletes(
             else ChannelDifferenceEmpty(pts=100)
             if r.pts >= 100
             else ChannelDifferenceTooLong(
-                dialog=SimpleNamespace(pts=99), messages=[], chats=[CHANNEL], users=[]
+                dialog=ns(pts=99), messages=[], chats=[CHANNEL], users=[]
             )
         ),
-        full_channel=SimpleNamespace(full_chat=SimpleNamespace(pts=100)),
-        me=archive_me(),
-        entities={PEER: CHANNEL},
-        messages=[_history(i)[0] for i in (8, 7, 6)],
-        message_total=3,
+        full_channel=ns(full_chat=ns(pts=100)),
+        messages=_history(8, 7, 6),
     )
     argv = ["archive", "sync", "--max-events", "2", "--json"]
     code, first, st1 = _run_channel_sync(monkeypatch, capsys, client, argv=argv)
@@ -700,11 +660,8 @@ def test_channel_first_head_catchup_keeps_pts_on_full_page(
 ):
     client = ChannelClient(
         channel_diff=AssertionError("unused"),
-        full_channel=SimpleNamespace(full_chat=SimpleNamespace(pts=99)),
-        me=archive_me(),
-        entities={PEER: CHANNEL},
-        messages=[_history(i)[0] for i in (4, 3, 2, 1)],
-        message_total=4,
+        full_channel=ns(full_chat=ns(pts=99)),
+        messages=_history(4, 3, 2, 1),
     )
     make_session_fake(monkeypatch, client)
     assert main(["archive", "init", "--json"]) == 0
@@ -734,27 +691,27 @@ def test_backfill_seeds_channel_pts_only_when_unset(
     pts_iter = iter([55, 99])
     client = ChannelClient(
         channel_diff=AssertionError("unused"),
-        full_channel=lambda: SimpleNamespace(
-            full_chat=SimpleNamespace(pts=next(pts_iter))
-        ),
-        me=archive_me(),
+        full_channel=lambda: ns(full_chat=ns(pts=next(pts_iter))),
         entities={"@news": CHANNEL, PEER: CHANNEL},
-        messages=[_history(i)[0] for i in (3, 2, 1)],
-        message_total=3,
+        messages=_history(3, 2, 1),
     )
+
+    def seed_pts(newest_id, pts):
+        with store_mod.connect(archive_cmd.db_path("main")) as conn:
+            store_mod.upsert_sync_state(
+                conn,
+                PEER,
+                oldest_id=None,
+                newest_id=newest_id,
+                more=False,
+                channel_pts=pts,
+            )
+
     if concurrent_pts is not None:
         orig_iter = client.iter_messages
 
         async def racing_iter(*args, **kwargs):
-            with store_mod.connect(archive_cmd.db_path("main")) as conn:
-                store_mod.upsert_sync_state(
-                    conn,
-                    PEER,
-                    oldest_id=None,
-                    newest_id=3,
-                    more=False,
-                    channel_pts=concurrent_pts,
-                )
+            seed_pts(3, concurrent_pts)
             async for item in orig_iter(*args, **kwargs):
                 yield item
 
@@ -763,15 +720,7 @@ def test_backfill_seeds_channel_pts_only_when_unset(
     assert main(["archive", "init", "--json"]) == 0
     assert main(["archive", "add", "@news", "--json"]) == 0
     if initial_pts is not None:
-        with store_mod.connect(archive_cmd.db_path("main")) as conn:
-            store_mod.upsert_sync_state(
-                conn,
-                PEER,
-                oldest_id=None,
-                newest_id=1,
-                more=False,
-                channel_pts=initial_pts,
-            )
+        seed_pts(1, initial_pts)
     for expected_oldest in (2, 1):
         assert main(["archive", "backfill", "@news", "--limit", "2", "--json"]) == 0
         with store_mod.connect(archive_cmd.db_path("main")) as conn:
@@ -788,36 +737,26 @@ def test_sync_detects_behind_dialogs_before_applying_gap_events(
     archive_config_env, monkeypatch, capsys
 ):
     alice = User(id=7, access_hash=1, first_name="Alice", username="alice")
-    msgs = [
-        Message(
-            id=i,
-            peer_id=PeerUser(7),
-            message=f"m{i}",
-            date=datetime(2026, 1, 5, tzinfo=UTC),
-        )
-        for i in (8, 7, 6)
-    ]
+    msgs = _history(8, 7, 6, peer=PeerUser(7))
     stale_read = UpdateReadHistoryInbox(
         peer=PeerUser(7), max_id=5, still_unread_count=2, pts=2, pts_count=1
     )
     client = ChannelClient(
         channel_diff=AssertionError("unused"),
         other_updates=[stale_read],
-        me=archive_me(),
+        new_messages=[msgs[0]],
         entities={7: alice},
         dialogs=[
-            SimpleNamespace(
+            ns(
                 id=7,
                 entity=alice,
                 message=msgs[0],
                 unread_count=0,
-                dialog=SimpleNamespace(read_inbox_max_id=8, read_outbox_max_id=8),
+                dialog=ns(read_inbox_max_id=8, read_outbox_max_id=8),
             )
         ],
         messages=msgs,
-        message_total=3,
     )
-    client._new_messages = [msgs[0]]
     make_session_fake(monkeypatch, client)
     assert main(["archive", "init", "--json"]) == 0
     with store_mod.connect(archive_cmd.db_path("main")) as conn:

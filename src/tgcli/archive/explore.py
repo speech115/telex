@@ -183,11 +183,9 @@ def _search_filters(
         clauses.append("m.peer_id = ?")
         params.append(peer_id)
     else:
-        denied = sorted(safety.denied_peers(deny_chats))
-        if denied:
-            placeholders = ", ".join("?" for _ in denied)
-            clauses.append(f"m.peer_id NOT IN ({placeholders})")
-            params.extend(denied)
+        clause, denied = peers_mod.not_denied_clause("m.peer_id", deny_chats)
+        clauses.append(clause)
+        params.extend(denied)
     if from_user is not None:
         wanted = validate_filter(from_user, "--from") or ""
         if wanted.lstrip("@").isdigit():

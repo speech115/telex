@@ -61,6 +61,18 @@ def _global_flags() -> _Parser:
     return global_flags
 
 
+def _dialog_filters(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--unanswered-only", action="store_true")
+    parser.add_argument("--kind", choices=["user", "group", "channel"])
+    parser.add_argument(
+        "--exclude-kind",
+        dest="exclude_kinds",
+        action="append",
+        choices=["user", "group", "channel"],
+        help="exclude dialog kind (repeatable)",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     global_flags = _global_flags()
     parser = _Parser(
@@ -161,15 +173,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dialogs = sub.add_parser("dialogs", help="List dialogs", parents=[global_flags])
     p_dialogs.add_argument("--limit", type=int, default=50)
     p_dialogs.add_argument("--unread-only", action="store_true")
-    p_dialogs.add_argument("--unanswered-only", action="store_true")
-    p_dialogs.add_argument("--kind", choices=["user", "group", "channel"])
-    p_dialogs.add_argument(
-        "--exclude-kind",
-        dest="exclude_kinds",
-        action="append",
-        choices=["user", "group", "channel"],
-        help="exclude dialog kind (repeatable)",
-    )
+    _dialog_filters(p_dialogs)
     p_dialogs.add_argument(
         "--live",
         action="store_true",
@@ -187,15 +191,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=True,
         help="only include dialogs with unread messages or mentions (default: true)",
     )
-    p_inbox.add_argument("--unanswered-only", action="store_true")
-    p_inbox.add_argument("--kind", choices=["user", "group", "channel"])
-    p_inbox.add_argument(
-        "--exclude-kind",
-        dest="exclude_kinds",
-        action="append",
-        choices=["user", "group", "channel"],
-        help="exclude dialog kind (repeatable)",
-    )
+    _dialog_filters(p_inbox)
     p_inbox.add_argument("--since", help="ISO date/datetime lower bound")
     p_inbox.add_argument(
         "--max-dialogs",

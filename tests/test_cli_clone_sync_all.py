@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 from tests.conftest import make_session_fake
 from tests.fakes.clone import CloneSyncClient, message, seed_clone
@@ -97,45 +100,33 @@ def test_sync_all_active_loads_once_and_idle_skips_full_load_and_updates_meta(
     client = CloneSyncClient([message(3), message(2)])
     make_session_fake(monkeypatch, client)
 
-    real_load = statedb.load
-    real_integrity = statedb.integrity_report
-    load_calls = 0
-
-    def _counting_load(db_path):
-        nonlocal load_calls
-        load_calls += 1
-        return real_load(db_path)
-
-    monkeypatch.setattr(statedb, "load", _counting_load)
-    assert main(["clone", "sync", "--all", "--json"]) == 0
+    with patch.object(statedb, "load", wraps=statedb.load) as load:
+        assert main(["clone", "sync", "--all", "--json"]) == 0
+        load.assert_called_once()
     capsys.readouterr()
-    assert load_calls == 1
 
     before = state.load(clone_state.clone_id)
     assert before is not None
     before.retry_not_before = (datetime.now(UTC) - timedelta(seconds=60)).isoformat()
     state.save(before)
 
-    def _forbid(*_args, **_kwargs):
-        raise AssertionError("idle sync_all must not run full load or integrity check")
-
-    monkeypatch.setattr(statedb, "load", _forbid)
-    monkeypatch.setattr(statedb, "integrity_report", _forbid)
-
-    assert main(["clone", "sync", "--all", "--json"]) == 0
+    with (
+        patch.object(statedb, "load", wraps=statedb.load) as load,
+        patch.object(
+            statedb, "integrity_report", wraps=statedb.integrity_report
+        ) as check,
+    ):
+        assert main(["clone", "sync", "--all", "--json"]) == 0
+        load.assert_not_called()
+        check.assert_not_called()
     rerun = json.loads(capsys.readouterr().out)
     assert rerun["clones"][0]["sync"]["up_to_date"] is True
 
-    monkeypatch.setattr(statedb, "load", real_load)
-    monkeypatch.setattr(statedb, "integrity_report", real_integrity)
     after = state.load(clone_state.clone_id)
-    assert after is not None
-    assert after.last_synced_at is not None
-    assert after.retry_not_before is None
-    assert after.cursor == before.cursor
-    assert after.id_map == before.id_map
-    assert after.source_title == before.source_title
-    assert after.destination_peer_id == before.destination_peer_id
+    assert after is not None and after.last_synced_at is not None
+    assert after == replace(
+        before, last_synced_at=after.last_synced_at, retry_not_before=None
+    )
 
 
 def test_single_sync_refuses_corrupt_idle_state(config_env, monkeypatch, capsys):
@@ -148,12 +139,9 @@ def test_single_sync_refuses_corrupt_idle_state(config_env, monkeypatch, capsys)
     before = state.load_meta(clone_state.clone_id)
     assert before is not None
 
-    conn = statedb.connect(state.path_for(clone_state.clone_id), verify_integrity=False)
-    try:
-        with conn:
-            conn.execute("INSERT INTO edit_map (source, dest) VALUES (-7, -7)")
-    finally:
-        conn.close()
+    path = state.path_for(clone_state.clone_id)
+    with closing(statedb.connect(path, verify_integrity=False)) as conn, conn:
+        conn.execute("INSERT INTO edit_map (source, dest) VALUES (-7, -7)")
 
     assert main(["clone", "sync", "-1000000000123", "--json"]) == 2
     error = json.loads(capsys.readouterr().err)["error"]

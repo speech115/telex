@@ -278,20 +278,27 @@ def test_media_download_restarts_when_the_checkpoint_has_no_partial_file(
     assert not state_path.exists()
 
 
-async def test_private_channel_link_resolves_cached_entity_without_iter_dialogs():
+def _private_channel(channel_id):
     from datetime import UTC, datetime
-    from types import SimpleNamespace
 
-    from telethon.tl import functions, types
+    from telethon.tl import types
 
-    channel = types.Channel(
-        id=987654,
+    return types.Channel(
+        id=channel_id,
         title="Private Vault",
         photo=None,
         date=datetime(2026, 1, 1, tzinfo=UTC),
         access_hash=12345,
         megagroup=False,
     )
+
+
+async def test_private_channel_link_resolves_cached_entity_without_iter_dialogs():
+    from types import SimpleNamespace
+
+    from telethon.tl import functions, types
+
+    channel = _private_channel(987654)
     marked = -1_000_000_000_000 - 987654
     seen = {"input": [], "requests": [], "iter_dialogs": 0}
 
@@ -334,29 +341,18 @@ async def test_private_channel_link_resolves_cached_entity_without_iter_dialogs(
 def test_private_channel_media_download_respects_deny_chats(
     config_env, monkeypatch, tmp_path, capsys, channel_id, link_args, expected_code
 ):
-    from datetime import UTC, datetime
+    from telethon.tl import functions
 
-    from telethon.tl import functions, types
-
-    cfg = tmp_path / "config.toml"
-    cfg.write_text(cfg.read_text() + "\n[safety]\ndeny_chats = [-1000123456789]\n")
-    channel = types.Channel(
-        id=channel_id,
-        title="Private",
-        photo=None,
-        date=datetime(2026, 1, 1, tzinfo=UTC),
-        access_hash=1,
-    )
+    with (tmp_path / "config.toml").open("a") as config:
+        config.write("\n[safety]\ndeny_chats = [-1000123456789]\n")
+    channel = _private_channel(channel_id)
     media = photo_media()
 
     class PrivateClient(StreamingClient):
         async def __call__(self, request):
             self.call_requests.append(request)
-            if isinstance(request, functions.channels.GetChannelsRequest):
-                return ns(chats=[channel])
-            if isinstance(request, functions.stories.GetStoriesByIDRequest):
-                return ns(stories=[ns(id=5, media=media)])
-            return await super().__call__(request)
+            assert isinstance(request, functions.channels.GetChannelsRequest)
+            return ns(chats=[channel])
 
     client = PrivateClient(
         dialogs=[ns(entity=channel)], messages=[real_message(1, media)]

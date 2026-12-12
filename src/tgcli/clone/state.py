@@ -349,8 +349,8 @@ class CloneState(CloneMeta):
         )
 
 
-def _resumable_discussion(meta: CloneMeta) -> bool:
-    return (
+def _allows_discussion_progress(meta: CloneMeta) -> bool:
+    return meta.comments == Comments.ENABLED or (
         meta.comments == Comments.NONE
         and meta.discussion_linked
         and meta.discussion_source_peer_id is not None
@@ -376,11 +376,7 @@ def _check_meta(meta: CloneMeta) -> None:
                 or meta.source_kind != "broadcast"
             )
         )
-        or (
-            meta.discussion_cursor
-            and meta.comments != Comments.ENABLED
-            and not _resumable_discussion(meta)
-        )
+        or (meta.discussion_cursor and not _allows_discussion_progress(meta))
         or (meta.discussion_linked and meta.discussion_destination_peer_id is None)
     ):
         raise ValueError("inconsistent discussion state")
@@ -432,9 +428,7 @@ def _check(state: CloneState) -> None:
     if state.topic_map and state.source_kind != "forum":
         raise ValueError("inconsistent forum state")
     if not _in_tl_range(state.discussion_id_map.items(), 1) or (
-        state.discussion_id_map
-        and state.comments != Comments.ENABLED
-        and not _resumable_discussion(state)
+        state.discussion_id_map and not _allows_discussion_progress(state)
     ):
         raise ValueError("inconsistent discussion state")
     if not all(
@@ -459,12 +453,6 @@ def _meta_fields(meta: dict[str, Any]) -> dict[str, Any]:
         "pin_occupied": bool(meta["pin_occupied"]),
         "send_intents": json.loads(meta["send_intents"] or "{}"),
     }
-
-
-def _meta_from_row(meta: dict[str, Any]) -> CloneMeta:
-    loaded = CloneMeta(**_meta_fields(meta))
-    _check_meta(loaded)
-    return loaded
 
 
 def _from_rows(
@@ -508,7 +496,9 @@ def load_meta(clone_id: str) -> CloneMeta | None:
     if not db_path.exists():
         return None
     try:
-        return _meta_from_row(statedb.load_meta(db_path))
+        loaded = CloneMeta(**_meta_fields(statedb.load_meta(db_path)))
+        _check_meta(loaded)
+        return loaded
     except (KeyError, TypeError, ValueError) as exc:
         raise PolicyError(
             f"clone state {db_path.name} is invalid; manual repair is required"

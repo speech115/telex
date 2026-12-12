@@ -310,52 +310,49 @@ def _restrict_sidecars(db_path: Path) -> None:
             restrict_file(sidecar)
 
 
-def load_meta(db_path: Path) -> dict[str, Any]:
-    """Read only the `meta` row without scanning mapping tables or B-trees."""
+@contextmanager
+def _meta_connection(db_path: Path) -> Generator[sqlite3.Connection]:
     conn = connect(db_path, verify_integrity=False)
     try:
-        row = conn.execute("SELECT * FROM meta WHERE id = 1").fetchone()
-        if row is None:
-            raise PolicyError("clone state database has no meta row")
-        return {name: row[name] for name in META_FIELDS}
+        yield conn
     except sqlite3.Error as exc:
         raise PolicyError(
             f"clone state {db_path.name} is corrupted; manual repair is required"
         ) from exc
     finally:
         conn.close()
+
+
+def _read_meta(conn: sqlite3.Connection) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM meta WHERE id = 1").fetchone()
+    if row is None:
+        raise PolicyError("clone state database has no meta row")
+    return {name: row[name] for name in META_FIELDS}
+
+
+def load_meta(db_path: Path) -> dict[str, Any]:
+    """Read only the `meta` row without scanning mapping tables or B-trees."""
+    with _meta_connection(db_path) as conn:
+        return _read_meta(conn)
 
 
 def update_idle_sync(db_path: Path, last_synced_at: str) -> None:
     """Record an idle sync timestamp and clear any flood deadline in one transaction."""
-    conn = connect(db_path, verify_integrity=False)
-    try:
-        with conn:
-            cursor = conn.execute(
-                "UPDATE meta SET last_synced_at = ?, retry_not_before = NULL "
-                "WHERE id = 1",
-                (last_synced_at,),
-            )
-            if cursor.rowcount != 1:
-                raise PolicyError("clone state database has no meta row")
-    except sqlite3.Error as exc:
-        raise PolicyError(
-            f"clone state {db_path.name} is corrupted; manual repair is required"
-        ) from exc
-    finally:
-        conn.close()
+    with _meta_connection(db_path) as conn, conn:
+        cursor = conn.execute(
+            "UPDATE meta SET last_synced_at = ?, retry_not_before = NULL WHERE id = 1",
+            (last_synced_at,),
+        )
+        if cursor.rowcount != 1:
+            raise PolicyError("clone state database has no meta row")
     restrict_file(db_path)
     _restrict_sidecars(db_path)
 
 
 def load(db_path: Path) -> tuple[dict[str, Any], dict[MapTable, dict[int, int]]]:
     """The meta row and every map table, read raw; ``clone.state`` validates."""
-    conn = connect(db_path)
-    try:
-        row = conn.execute("SELECT * FROM meta WHERE id = 1").fetchone()
-        if row is None:
-            raise PolicyError("clone state database has no meta row")
-        meta = {name: row[name] for name in META_FIELDS}
+    with contextlib.closing(connect(db_path)) as conn:
+        meta = _read_meta(conn)
         maps = {
             table: {
                 int(source): int(dest)
@@ -363,8 +360,6 @@ def load(db_path: Path) -> tuple[dict[str, Any], dict[MapTable, dict[int, int]]]
             }
             for table in MapTable
         }
-    finally:
-        conn.close()
     return meta, maps
 
 
