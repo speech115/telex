@@ -281,8 +281,9 @@ def _keep_progress(
     newest_id: int | None,
     more: bool,
     channel_pts: int | None,
+    commit: bool = True,
 ) -> None:
-    with conn:
+    with conn if commit else contextlib.nullcontext():
         store_mod.upsert_sync_state(
             conn,
             peer_id,
@@ -328,19 +329,30 @@ async def _catch_up_by_difference(
         return {"peer_id": peer_id, "stored": 0, "error": "channelUnavailable"}
     except ValueError:
         return _Reanchor(None)
-    if diff["too_long"]:
-        return _Reanchor(diff["pts"])
-    applied = apply_events(conn, diff["events"], deny_chats=deny_chats)
-    _keep_progress(
-        conn,
-        peer_id,
-        state,
-        entity,
-        chat=chat,
-        newest_id=None,
-        more=bool(state and state["more"]),
-        channel_pts=diff["pts"],
-    )
+    with conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        if not _scoped(conn, peer_id, deny_chats=deny_chats):
+            return {"peer_id": peer_id, "stored": 0}
+        current = store_mod.get_sync_state(conn, peer_id)
+        if current is None or current["channel_pts"] != pts:
+            return {"peer_id": peer_id, "stored": 0, "more": True}
+        if diff["too_long"]:
+            return _Reanchor(diff["pts"])
+        applied = apply_events(
+            conn, diff["events"], commit=False, deny_chats=deny_chats
+        )
+        _keep_progress(
+            conn,
+            peer_id,
+            current,
+            entity,
+            chat=chat,
+            newest_id=None,
+            more=current["more"],
+            channel_pts=diff["pts"],
+            commit=False,
+        )
     return {
         "peer_id": peer_id,
         "stored": applied["inserted"] + applied["updated"],
