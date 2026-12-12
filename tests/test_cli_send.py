@@ -116,6 +116,7 @@ def test_send_delivers_message_and_writes_audit(config_env, monkeypatch, capsys)
     make_session_fake(monkeypatch, client)
 
     assert main(["send", "@alice", "hello", "--json"]) == 0
+    assert client.session_mutation_safe is True
 
     result = json.loads(capsys.readouterr().out)
     assert result == {

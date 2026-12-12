@@ -201,6 +201,42 @@ async def test_telegram_internal_error_surfaces_as_itself_not_a_value_error(
 
     with pytest.raises(telethon_errors.ServerError):
         await tg._call(sender, request)
+    if mutation_safe:
+        assert tg._request_retries == 0
+        assert tg.flood_sleep_threshold == 0
+        assert sender.calls == 1
+    else:
+        assert sender.calls > 1
+
+
+@pytest.mark.parametrize(
+    ("error_type", "factory"),
+    [
+        (
+            telethon_errors.TimedOutError,
+            lambda req: telethon_errors.TimedOutError(
+                request=req, message="TIMEOUT", code=-503
+            ),
+        ),
+        (
+            ConnectionError,
+            lambda _req: ConnectionError("connection dropped"),
+        ),
+    ],
+    ids=["timeout", "connection"],
+)
+async def test_mutation_safe_client_does_not_retry_unknown_outcome_faults(
+    state, error_type, factory
+):
+    tg = session._make_client(state / "mut-fault.session", ACCOUNT, mutation_safe=True)
+    sender = FailingSender(factory)
+
+    with pytest.raises(error_type):
+        await tg._call(sender, _read_request())
+
+    assert tg._request_retries == 0
+    assert tg.flood_sleep_threshold == 0
+    assert sender.calls == 1
 
 
 class FloodingSender:

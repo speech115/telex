@@ -80,6 +80,7 @@ def test_forward_sends_one_forward_request_and_audits(config_env, monkeypatch, c
     make_session_fake(monkeypatch, client)
 
     assert main(["forward", "@chan", "42", "@alice", "--json"]) == 0
+    assert client.session_mutation_safe is True
 
     assert json.loads(capsys.readouterr().out) == {
         "from": {"id": 5, "name": "Chan"},

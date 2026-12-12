@@ -110,3 +110,11 @@ def test_every_command_is_registered_with_its_class():
         if (spec.kind == "write") != (spec.gate != "none")
     )
     assert ungated == []
+    unsafe = sorted(
+        key
+        for key, spec in COMMANDS.items()
+        if spec.needs == "network"
+        and spec.gate == "telegram"
+        and not spec.mutation_safe(argparse.Namespace())
+    )
+    assert unsafe == []

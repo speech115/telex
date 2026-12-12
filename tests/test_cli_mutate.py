@@ -90,6 +90,7 @@ def test_edit_updates_message_and_audits(config_env, monkeypatch, capsys):
     make_session_fake(monkeypatch, client)
 
     assert main(["edit", "@chan", "2", "new", "--json"]) == 0
+    assert client.session_mutation_safe is True
 
     assert json.loads(capsys.readouterr().out) == {"message_id": 2}
     assert client.edited == [("@chan", 2, "new")]
@@ -139,6 +140,7 @@ def test_delete_revokes_and_audits(config_env, monkeypatch, capsys):
     make_session_fake(monkeypatch, client)
 
     assert main(["delete", "@chan", "2", "--json"]) == 0
+    assert client.session_mutation_safe is True
     assert json.loads(capsys.readouterr().out) == {"message_id": 2}
     assert client.deleted == [("@chan", [2], True)]
     actions = [

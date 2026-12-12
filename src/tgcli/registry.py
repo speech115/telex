@@ -113,8 +113,15 @@ def _read(run: Callable, **kwargs) -> Command:
     return Command(kind="read", needs="network", run=run, **kwargs)
 
 
-def _write(run: Callable, **kwargs) -> Command:
-    return Command(kind="write", needs="network", run=run, gate="telegram", **kwargs)
+def _write(run: Callable, *, mutation_safe: Predicate = _always, **kwargs) -> Command:
+    return Command(
+        kind="write",
+        needs="network",
+        run=run,
+        gate="telegram",
+        mutation_safe=mutation_safe,
+        **kwargs,
+    )
 
 
 def _archive_write(run: Callable, **kwargs) -> Command:
@@ -199,12 +206,10 @@ COMMANDS: dict[str, Command] = {
     "clone init": _write(
         _handler("clone_init"),
         deadline=None,
-        mutation_safe=_always,
     ),
     "clone sync": _write(
         _handler("clone_sync"),
         deadline=None,
-        mutation_safe=_always,
         prepare=preflight.limit("clone sync"),
     ),
     "clone verify": Command(
