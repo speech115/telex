@@ -54,6 +54,7 @@ def read(args, config: Config) -> dict:
         since=getattr(args, "since", None),
         until=getattr(args, "until", None),
         limit=args.limit,
+        deny_chats=config.deny_chats,
         config=config,
     )
 
@@ -73,6 +74,7 @@ def search(args, config: Config) -> dict:
         sort=getattr(args, "sort", "relevance"),
         limit=args.limit,
         page=args.page,
+        deny_chats=config.deny_chats,
         config=config,
     )
 
