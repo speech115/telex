@@ -118,6 +118,7 @@ def _post_login(app, ip: str, req: str, password: str, totp: str):
 def oauth_env(tmp_path, monkeypatch):
     monkeypatch.setattr(auth, "CONFIG", tmp_path / "config")
     monkeypatch.setattr(auth, "STATE", tmp_path / "state")
+    monkeypatch.setattr(auth, "GLOBAL_FAILURE_DELAY", 0)
     monkeypatch.delenv("TG_MCP_TRUST_PROXY", raising=False)
     secret = pyotp.random_base32()
     auth.setup_owner(PASS, secret)
@@ -162,8 +163,16 @@ def test_login_lockout_loopback_exemption_and_global_password_cap(
     assert provider.check_owner(PASS, pyotp.TOTP(secret).now(), ip="127.0.0.3")
 
     monkeypatch.setenv("TG_MCP_TRUST_PROXY", "1")
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr(auth, "GLOBAL_FAILURE_DELAY", 1.0)
+    monkeypatch.setattr(auth.asyncio, "sleep", fake_sleep)
+    provider.global_failures.clear()
     provider.last_totp = 0
-    for i in range(100):
+    for i in range(auth.MAX_FAILURES_PER_HOUR + 2):
         _, _, req_i = _start_authorize(app, "127.0.0.1", attacker_client["client_id"])
         assert req_i is not None
         st, hdrs, _ = _asgi(
@@ -180,6 +189,18 @@ def test_login_lockout_loopback_exemption_and_global_password_cap(
             },
         )
         assert st == 200 and "location" not in hdrs
+    assert len(provider.global_failures) == auth.MAX_FAILURES_PER_HOUR + 2
+    assert sleeps == [1.0, 1.0, 1.0]
+
+    _, _, owner_req2 = _start_authorize(app, "127.0.0.1", owner_client["client_id"])
+    assert owner_req2 is not None
+    owner_st2, owner_hdrs2, _ = _post_login(
+        app, "127.0.0.1", owner_req2, PASS, pyotp.TOTP(secret).now()
+    )
+    assert owner_st2 == 302 and "code=" in owner_hdrs2["location"]
+    assert sleeps == [1.0, 1.0, 1.0]
+
+    provider.last_totp = 0
     code = pyotp.TOTP(secret).now()
     for i in range(auth.MAX_FAILURES_PER_HOUR):
         assert not provider.check_owner("wrong-pass", code, ip=f"2001:db8:1::{i}")
@@ -220,7 +241,9 @@ def test_client_ip_respects_trusted_proxy_config(
     assert auth.client_ip(scope) == expected
 
 
-def test_dcr_rate_limit_ignores_invalid_posts_and_evicts_unauth_clients(oauth_env):
+def test_dcr_rate_limit_ignores_invalid_posts_and_evicts_unauth_clients(
+    oauth_env, monkeypatch
+):
     app, provider, _ = oauth_env
     for _ in range(auth.MAX_REGISTRATIONS_PER_HOUR):
         bad_status, _, _ = _asgi(
@@ -235,15 +258,52 @@ def test_dcr_rate_limit_ignores_invalid_posts_and_evicts_unauth_clients(oauth_en
     for i in range(auth.MAX_REGISTRATIONS_PER_HOUR + 2):
         assert _register(app, "127.0.0.1", f"loopback-{i}")[0] == 201
 
-    results = [_register(app, "127.0.0.2", f"c{i}") for i in range(15)]
-    assert sum(s == 201 for s, _, _ in results) == auth.MAX_REGISTRATIONS_PER_HOUR
-    assert sum(s == 429 for s, _, _ in results) == 15 - auth.MAX_REGISTRATIONS_PER_HOUR
+    monkeypatch.setenv("TG_MCP_TRUST_PROXY", "cloudflare")
+    cf_payload = json.dumps(
+        {
+            "client_name": "cf",
+            "redirect_uris": [REDIRECT],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+        }
+    ).encode()
+    cf_statuses = [
+        _asgi(
+            app,
+            "POST",
+            "/register",
+            ip="127.0.0.1",
+            body=cf_payload,
+            headers={
+                "content-type": "application/json",
+                "cf-connecting-ip": "203.0.113.10",
+            },
+        )[0]
+        for _ in range(auth.MAX_REGISTRATIONS_PER_HOUR + 2)
+    ]
+    assert cf_statuses.count(201) == auth.MAX_REGISTRATIONS_PER_HOUR
+    assert cf_statuses.count(429) == 2
+    assert (
+        _asgi(
+            app,
+            "POST",
+            "/register",
+            ip="127.0.0.1",
+            body=cf_payload,
+            headers={
+                "content-type": "application/json",
+                "cf-connecting-ip": "203.0.113.11",
+            },
+        )[0]
+        == 201
+    )
+    monkeypatch.delenv("TG_MCP_TRUST_PROXY", raising=False)
 
     opt_status, _, _ = _asgi(
         app,
         "OPTIONS",
         "/register",
-        ip="127.0.0.2",
+        ip="127.0.0.1",
         headers={
             "origin": "https://client.example",
             "access-control-request-method": "POST",
@@ -252,8 +312,8 @@ def test_dcr_rate_limit_ignores_invalid_posts_and_evicts_unauth_clients(oauth_en
     assert opt_status == 200
 
     for i in range(auth.MAX_CLIENTS - len(provider.db["clients"])):
-        assert _register(app, f"10.0.0.{i + 1}", f"ok{i}")[0] == 201
-    assert _register(app, "10.0.1.1", "evicts-unauth")[0] == 201
+        assert _register(app, "127.0.0.1", f"ok{i}")[0] == 201
+    assert _register(app, "127.0.0.1", "evicts-unauth")[0] == 201
     assert len(json.loads(provider.path.read_text())["clients"]) == auth.MAX_CLIENTS
 
     now = int(time.time())

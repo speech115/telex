@@ -1,5 +1,6 @@
 """OAuth for one owner: connectors register, owner logs in via password + TOTP."""
 
+import asyncio
 import hashlib
 import hmac
 import html
@@ -31,6 +32,7 @@ REFRESH_TTL = 90 * 24 * 3600
 CODE_TTL = 300
 LOGIN_TTL = 600
 MAX_FAILURES_PER_HOUR = 8
+GLOBAL_FAILURE_DELAY = 1.0
 MAX_LOGIN_ATTEMPTS_PER_REQUEST = 3
 MAX_PENDING_LOGINS = 64
 MAX_PENDING_PER_CLIENT = 8
@@ -170,6 +172,7 @@ class OwnerProvider:
         self.codes: dict[str, AuthorizationCode] = {}
         self.failures: dict[str, list[float]] = {}
         self.totp_failures: list[float] = []
+        self.global_failures: list[float] = []
         self.registrations: dict[str, list[float]] = {}
         self.last_totp = 0
 
@@ -347,7 +350,9 @@ class OwnerProvider:
         now = time.time()
         cutoff = now - 3600
         self.totp_failures = [t for t in self.totp_failures if t > cutoff]
+        self.global_failures = [t for t in self.global_failures if t > cutoff]
         if len(self.totp_failures) >= MAX_FAILURES_PER_HOUR:
+            self.global_failures.append(now)
             return False
         recent = _recent_hits(self.failures, ip, cutoff)
         if (
@@ -355,6 +360,7 @@ class OwnerProvider:
             and ip != "unknown"
             and len(recent) >= MAX_FAILURES_PER_HOUR
         ):
+            self.global_failures.append(now)
             return False
         import pyotp
 
@@ -374,6 +380,7 @@ class OwnerProvider:
                 self.last_totp = matched
                 return True
             self.totp_failures.append(now)
+        self.global_failures.append(now)
         if ip not in _LOOPBACK and ip != "unknown":
             _record_hit(self.failures, ip, now, recent)
         return False
@@ -420,6 +427,11 @@ class OwnerProvider:
                     ),
                     status_code=302,
                 )
+            if (
+                len(self.global_failures) >= MAX_FAILURES_PER_HOUR
+                and GLOBAL_FAILURE_DELAY > 0
+            ):
+                await asyncio.sleep(GLOBAL_FAILURE_DELAY)
             attempts += 1
             if attempts >= MAX_LOGIN_ATTEMPTS_PER_REQUEST:
                 self.pending.pop(request_id, None)
