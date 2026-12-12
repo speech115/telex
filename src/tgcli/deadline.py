@@ -9,9 +9,11 @@ import math
 import signal
 import threading
 
+from tgcli import output
 from tgcli.errors import CommandTimeoutError
 
 GRACE = 1.0
+DRAIN_TIMEOUT = 5.0
 
 
 class AlarmFired(BaseException):
@@ -77,7 +79,12 @@ def run(coro, timeout):
             except (asyncio.CancelledError, TimeoutError):
                 raise _Expired from None
         task.cancel()
-        await asyncio.wait({task})
+        _, pending = await asyncio.wait({task}, timeout=DRAIN_TIMEOUT)
+        if pending:
+            loop.abandon(task)
+            output.note(
+                f"deadline: cancelled task did not exit within {DRAIN_TIMEOUT:g}s"
+            )
         raise _Expired
 
     try:

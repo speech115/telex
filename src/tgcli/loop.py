@@ -17,6 +17,10 @@ import threading
 from collections.abc import Coroutine, Generator
 from typing import Any
 
+from tgcli import output
+
+DRAIN_TIMEOUT = 5.0
+
 _loop: asyncio.AbstractEventLoop | None = None
 
 
@@ -106,15 +110,75 @@ def _start[T](
     future.add_done_callback(functools.partial(_propagate_cancel, loop, task))
 
 
-async def _drain(started: list[asyncio.Task[Any]]) -> None:
-    if started:
-        await asyncio.wait(started)
+async def _drain(started: list[asyncio.Task[Any]]) -> bool:
+    if not started:
+        return True
+    _, pending = await asyncio.wait(started, timeout=DRAIN_TIMEOUT)
+    return not pending
 
 
-def run[T](coro: Coroutine[Any, Any, T]) -> T:
+def abandon(task: Any) -> None:
+    """Suppress pending-task destroy warnings for a task that ignored cancel."""
+    task._log_destroy_pending = False
+
+
+def _cancel_remaining(ev_loop: asyncio.AbstractEventLoop) -> None:
+    pending = [
+        t
+        for t in asyncio.all_tasks(ev_loop)
+        if not t.done() and getattr(t, "_log_destroy_pending", True)
+    ]
+    if not pending:
+        return
+    for t in pending:
+        t.cancel()
+    _, still = ev_loop.run_until_complete(asyncio.wait(pending, timeout=DRAIN_TIMEOUT))
+    for t in still:
+        abandon(t)
+
+
+def _run_oneshot[T](coro: Coroutine[Any, Any, T], timeout: float | None) -> T:
+    ev_loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(ev_loop)
+    try:
+        task = ev_loop.create_task(coro)
+        if timeout is None:
+            return ev_loop.run_until_complete(task)
+        done, _ = ev_loop.run_until_complete(asyncio.wait({task}, timeout=timeout))
+        if done:
+            return task.result()
+        task.cancel()
+        _, still = ev_loop.run_until_complete(
+            asyncio.wait({task}, timeout=DRAIN_TIMEOUT)
+        )
+        if still:
+            abandon(task)
+            output.note(f"loop: cancelled task did not exit within {DRAIN_TIMEOUT:g}s")
+        raise TimeoutError
+    finally:
+        try:
+            _cancel_remaining(ev_loop)
+            with contextlib.suppress(TimeoutError):
+                ev_loop.run_until_complete(
+                    asyncio.wait_for(
+                        ev_loop.shutdown_asyncgens(), timeout=DRAIN_TIMEOUT
+                    )
+                )
+            with contextlib.suppress(TimeoutError):
+                ev_loop.run_until_complete(
+                    asyncio.wait_for(
+                        ev_loop.shutdown_default_executor(), timeout=DRAIN_TIMEOUT
+                    )
+                )
+        finally:
+            asyncio.set_event_loop(None)
+            ev_loop.close()
+
+
+def run[T](coro: Coroutine[Any, Any, T], *, timeout: float | None = None) -> T:
     """Run `coro` to completion and return its result."""
     if _loop is None:
-        return asyncio.run(coro)
+        return _run_oneshot(coro, timeout)
     target_loop = _loop
     token = _cancel_var.get()
     future: concurrent.futures.Future[T] = concurrent.futures.Future()
@@ -126,10 +190,18 @@ def run[T](coro: Coroutine[Any, Any, T]) -> T:
         _start, target_loop, coro, contextvars.copy_context(), future, started
     )
     try:
-        return future.result()
+        return future.result(timeout=timeout)
     except BaseException as exc:
         future.cancel()
-        asyncio.run_coroutine_threadsafe(_drain(started), target_loop).result()
+        drained = False
+        if not target_loop.is_closed():
+            drain_fut = asyncio.run_coroutine_threadsafe(_drain(started), target_loop)
+            try:
+                drained = drain_fut.result(timeout=DRAIN_TIMEOUT + 1.0)
+            except (TimeoutError, RuntimeError):
+                drain_fut.cancel()
+        if not drained and started:
+            output.note(f"loop: cancelled task did not exit within {DRAIN_TIMEOUT:g}s")
         interrupted = token is not None and token.cancelled
         if interrupted and isinstance(exc, concurrent.futures.CancelledError):
             raise KeyboardInterrupt from None

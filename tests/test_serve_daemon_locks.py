@@ -295,3 +295,41 @@ def test_listener_clone_edit_sync_serializes_with_held_mutation_safe(
         ev_loop.call_soon_threadsafe(ev_loop.stop)
         loop_thread.join(timeout=2.0)
         ev_loop.close()
+
+
+@pytest.mark.parametrize("phase", ["connect", "disconnect"])
+def test_holding_bounds_stalled_connect_and_disconnect(
+    isolated_state, monkeypatch, capsys, phase
+):
+    from tgcli import loop as loop_mod
+    from tgcli.errors import CommandTimeoutError
+
+    class StallingClient(ConnectingClient):
+        async def connect(self):
+            if phase == "connect":
+                await asyncio.Event().wait()
+            await super().connect()
+
+        async def disconnect(self):
+            if phase == "disconnect":
+                await asyncio.Event().wait()
+            await super().disconnect()
+
+    monkeypatch.setattr(serve, "HOLD_CONNECT_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(serve, "HOLD_DISCONNECT_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(loop_mod, "DRAIN_TIMEOUT", 0.05)
+    monkeypatch.setattr(session, "Client", lambda *a, **kw: StallingClient())
+    account = Account(
+        alias="main", api_id=12345, api_hash="abcdef0123456789", session="main"
+    )
+
+    t0 = time.monotonic()
+    if phase == "connect":
+        with pytest.raises(CommandTimeoutError):
+            with serve._holding(account, None):
+                pass
+    else:
+        with serve._holding(account, None):
+            pass
+        assert "timed out disconnecting" in capsys.readouterr().err
+    assert time.monotonic() - t0 < 1.5
