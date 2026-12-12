@@ -558,55 +558,45 @@ def test_channel_live_push_anchors_unset_and_accepts_zero_pts(
                 CHANNEL,
                 {"id": mid, "date": "2026-01-01T00:00:00+00:00", "text": f"m{mid}"},
             )
-    msg = types.Message(
-        id=5,
-        peer_id=types.PeerChannel(1234567890),
-        date=dt.datetime(2026, 1, 2, tzinfo=dt.UTC),
-        message="pushed",
-    )
-    upd = types.UpdateNewChannelMessage(message=msg, pts=pts, pts_count=pts_count)
-    assert serve.live_push.apply_push("main", upd, frozenset({CHANNEL})) == "applied"
+
+    def apply(update):
+        assert (
+            serve.live_push.apply_push("main", update, frozenset({CHANNEL}))
+            == "applied"
+        )
+
+    peer = types.PeerChannel(1234567890)
+    msg = archive_msg(mid=5, peer=peer, text="pushed")
+    apply(types.UpdateNewChannelMessage(message=msg, pts=pts, pts_count=pts_count))
     if stored_pts is None:
-        del_upd = types.UpdateDeleteChannelMessages(
-            channel_id=1234567890, messages=[2], pts=101, pts_count=1
+        apply(
+            types.UpdateDeleteChannelMessages(
+                channel_id=peer.channel_id, messages=[2], pts=101, pts_count=1
+            )
         )
-        edit_upd = types.UpdateEditChannelMessage(
-            message=types.Message(
-                id=3,
-                peer_id=types.PeerChannel(1234567890),
-                date=dt.datetime(2026, 1, 1, tzinfo=dt.UTC),
-                edit_date=dt.datetime(2026, 1, 2, tzinfo=dt.UTC),
-                message="m3-EDITED",
-            ),
-            pts=102,
-            pts_count=1,
+        edit = types.Message(
+            id=3,
+            peer_id=peer,
+            date=dt.datetime(2026, 1, 1, tzinfo=dt.UTC),
+            edit_date=msg.date,
+            message="m3-EDITED",
         )
-        assert (
-            serve.live_push.apply_push("main", del_upd, frozenset({CHANNEL}))
-            == "applied"
-        )
-        assert (
-            serve.live_push.apply_push("main", edit_upd, frozenset({CHANNEL}))
-            == "applied"
-        )
+        apply(types.UpdateEditChannelMessage(message=edit, pts=102, pts_count=1))
     with store_mod.connect(archive_cmd.db_path("main")) as conn:
         state = store_mod.get_sync_state(conn, CHANNEL)
         acct = store_mod.read_account_sync(conn)
-        row = conn.execute(
-            "SELECT text FROM messages WHERE peer_id = ? AND message_id = 5",
-            (CHANNEL,),
-        ).fetchone()
-        assert row is not None and row["text"] == "pushed"
+        texts = dict(
+            conn.execute(
+                "SELECT message_id, text FROM messages WHERE peer_id = ?", (CHANNEL,)
+            )
+        )
+        assert texts[5] == "pushed"
         assert state is not None and state["newest_id"] == expected_newest
         assert state["channel_pts"] == stored_pts
         assert acct["pending_catchups"] == expected_pending
         if stored_pts is None:
             tombs = [r[0] for r in conn.execute("SELECT message_id FROM tombstones")]
-            edited = conn.execute(
-                "SELECT text FROM messages WHERE peer_id = ? AND message_id = 3",
-                (CHANNEL,),
-            ).fetchone()
-            assert tombs == [2] and edited is not None and edited["text"] == "m3-EDITED"
+            assert tombs == [2] and texts[3] == "m3-EDITED"
 
 
 def test_update_peer_id_recognizes_short_private_and_chat_updates():
