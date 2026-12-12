@@ -243,17 +243,15 @@ def test_cancelled_task_ignoring_cancel_returns_within_drain_timeout(
                 await asyncio.sleep(0.01)
 
     try:
-        t0 = time.monotonic()
-        with pytest.raises(CommandTimeoutError):
-            deadline.run(stubborn(), 0.02)
-        assert time.monotonic() - t0 < 1.0
-        assert "deadline: cancelled task did not exit" in capsys.readouterr().err
-
-        t1 = time.monotonic()
-        with pytest.raises(TimeoutError):
-            loop.run(stubborn(), timeout=0.02)
-        assert time.monotonic() - t1 < 1.0
-        assert "loop: cancelled task did not exit" in capsys.readouterr().err
+        for runner, error, label in (
+            (deadline.run, CommandTimeoutError, "deadline"),
+            (loop.run, TimeoutError, "loop"),
+        ):
+            start = time.monotonic()
+            with pytest.raises(error):
+                runner(stubborn(), timeout=0.02)
+            assert time.monotonic() - start < 1.0
+            assert f"{label}: cancelled task did not exit" in capsys.readouterr().err
     finally:
         release.set()
         time.sleep(0.03)

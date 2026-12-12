@@ -20,6 +20,12 @@ from tgcli.config import Account
 from tgcli.errors import ConfigError
 
 
+def _account():
+    return Account(
+        alias="main", api_id=12345, api_hash="abcdef0123456789", session="main"
+    )
+
+
 @pytest.fixture
 def isolated_state(tmp_path: Path, monkeypatch):
     cfg = tmp_path / "config.toml"
@@ -107,9 +113,7 @@ def test_holding_closes_event_loop_on_exit(isolated_state, monkeypatch):
     fake = ConnectingClient()
     monkeypatch.setattr(serve, "_new_event_loop", track_new)
     monkeypatch.setattr(session, "Client", lambda *a, **kw: fake)
-    account = Account(
-        alias="main", api_id=12345, api_hash="abcdef0123456789", session="main"
-    )
+    account = _account()
     with serve._holding(account, None):
         pass
     assert len(created_loops) == 1
@@ -147,9 +151,7 @@ def test_reuse_concurrent_mutation_safe_restores_retries_cleanly(
     fake._request_retries = 5
     fake.flood_sleep_threshold = 30
     monkeypatch.setattr(session, "Client", lambda *a, **kw: fake)
-    account = Account(
-        alias="main", api_id=12345, api_hash="abcdef0123456789", session="main"
-    )
+    account = _account()
 
     async def scenario():
         entered_first = asyncio.Event()
@@ -214,9 +216,7 @@ def test_listener_clone_edit_sync_serializes_with_held_mutation_safe(
     fake.flood_sleep_threshold = 30
     monkeypatch.setattr(session, "Client", lambda *a, **kw: fake)
     monkeypatch.setattr(serve, "_cloned_peers_for", lambda uid: {})
-    account = Account(
-        alias="main", api_id=12345, api_hash="abcdef0123456789", session="main"
-    )
+    account = _account()
 
     active = 0
     max_active = 0
@@ -304,24 +304,13 @@ def test_holding_bounds_stalled_connect_and_disconnect(
     from tgcli import loop as loop_mod
     from tgcli.errors import CommandTimeoutError
 
-    class StallingClient(ConnectingClient):
-        async def connect(self):
-            if phase == "connect":
-                await asyncio.Event().wait()
-            await super().connect()
-
-        async def disconnect(self):
-            if phase == "disconnect":
-                await asyncio.Event().wait()
-            await super().disconnect()
-
+    client = ConnectingClient()
+    monkeypatch.setattr(client, phase, asyncio.Event().wait)
     monkeypatch.setattr(serve, "HOLD_CONNECT_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(serve, "HOLD_DISCONNECT_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(loop_mod, "DRAIN_TIMEOUT", 0.05)
-    monkeypatch.setattr(session, "Client", lambda *a, **kw: StallingClient())
-    account = Account(
-        alias="main", api_id=12345, api_hash="abcdef0123456789", session="main"
-    )
+    monkeypatch.setattr(session, "Client", lambda *a, **kw: client)
+    account = _account()
 
     t0 = time.monotonic()
     if phase == "connect":

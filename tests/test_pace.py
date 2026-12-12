@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import Mock
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -177,14 +178,8 @@ async def test_adaptive_pace_reacts_to_flood_retried_inside_client():
 async def test_adaptive_pace_persist_durability_and_dedup(monkeypatch, pace_clock):
     from tgcli import atomic
 
-    durables: list[bool] = []
-    real = atomic.replace_text
-
-    def spy(*args, durable=True, **kwargs):
-        durables.append(durable)
-        return real(*args, durable=durable, **kwargs)
-
-    monkeypatch.setattr(atomic, "replace_text", spy)
+    writes = Mock(wraps=atomic.replace_text)
+    monkeypatch.setattr(atomic, "replace_text", writes)
     spacing = pace.Pace(
         0.5,
         min_interval=0.25,
@@ -198,5 +193,6 @@ async def test_adaptive_pace_persist_durability_and_dedup(monkeypatch, pace_cloc
     for _ in range(4):
         await spacing.wait()
 
+    durables = [call.kwargs.get("durable", True) for call in writes.call_args_list]
     assert durables == [True, False, False]
     assert pace.load_bucket_interval("main", "send") == 0.25
