@@ -12,6 +12,18 @@ from tgcli.archive import transcripts as transcripts_mod
 from tgcli.archive.schema import TRANSCRIBABLE_MEDIA_KINDS, fold_yo
 
 
+def _parse_utc(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return (
+        parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    )
+
+
 def upsert_message(
     conn: sqlite3.Connection,
     peer_id: int,
@@ -60,6 +72,13 @@ def upsert_message(
                 conn, peer_id, message_id, media_kind=media_kind
             )
         return "unchanged"
+    if date is None and text is None:
+        return "unchanged"
+    existing_edited = _parse_utc(existing["edited_at"])
+    if existing_edited is not None:
+        incoming_edited = _parse_utc(edited_at)
+        if incoming_edited is None or incoming_edited < existing_edited:
+            return "unchanged"
     recorded_at = datetime.now(UTC).isoformat()
     rev_key = existing["edited_at"] or recorded_at
     conn.execute(

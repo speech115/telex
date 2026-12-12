@@ -82,6 +82,8 @@ def _apply_message(
     *,
     deny_chats: frozenset[int] | None = None,
 ) -> tuple[str, ...] | None:
+    if event.get("truncated"):
+        return None
     peer = event.get("peer")
     message = event.get("message") or {}
     if peer is None or not isinstance(message, dict) or message.get("id") is None:
@@ -374,6 +376,7 @@ async def _catch_up_peer(
     try:
         entity = await tg.get_entity(peer_id)
     except ValueError:
+        _keep_error(conn, peer_id, state, [], "unresolvable")
         return {"peer_id": peer_id, "stored": 0, "error": "unresolvable"}
     except changes_engine.CHANNEL_LOST_ERRORS:
         return {"peer_id": peer_id, "stored": 0, "error": "channelUnavailable"}
@@ -820,7 +823,11 @@ async def _run_catchups(
         )
         catchups.append(result)
         budget = max(0, budget - int(result.get("stored") or 0))
-        if result.get("skipped_budget") or result.get("more"):
+        if (
+            result.get("skipped_budget")
+            or result.get("more")
+            or result.get("error") == "unresolvable"
+        ):
             unfinished.append(peer)
     return catchups, unfinished, False
 
