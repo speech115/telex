@@ -389,7 +389,7 @@ def apply_push(
         if isinstance(update, _DIRECT_PRIVATE):
             return _apply_private(conn, update, deny_chats=deny_chats)
         return _apply_channel(conn, update, channels, deny_chats=deny_chats)
-    except (PolicyError, sqlite3.Error, ValueError):
+    except (PolicyError, sqlite3.Error, ValueError, OSError):
         return "fallback"
     finally:
         with contextlib.suppress(sqlite3.Error):

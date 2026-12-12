@@ -718,10 +718,13 @@ def _archived_channels(alias: str) -> frozenset[int]:
         with contextlib.closing(
             sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
         ) as conn:
+            denied = safety.denied_peers()
             return frozenset(
-                int(r[0]) for r in conn.execute("SELECT peer_id FROM scope")
+                int(r[0])
+                for r in conn.execute("SELECT peer_id FROM scope")
+                if int(r[0]) not in denied
             )
-    except sqlite3.Error:
+    except (sqlite3.Error, OSError):
         return frozenset()
 
 
@@ -922,7 +925,7 @@ class Listener:
                 outcome = await asyncio.to_thread(
                     live_push.apply_push, self.alias, update, self.channels
                 )
-        if not is_read_update and outcome not in ("applied", "duplicate"):
+        if not is_read_update and outcome not in ("applied", "duplicate", "ignore"):
             with self.guard:
                 self.first = self.first if self.first is not None else now
                 self.last = now

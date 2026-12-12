@@ -312,6 +312,7 @@ async def _catch_up_by_difference(
     pts: int,
     chat: str,
     limit: int,
+    deny_chats: frozenset[int] | None = None,
 ) -> dict[str, Any] | _Reanchor:
     try:
         input_ch = await tg.get_input_entity(entity)
@@ -327,7 +328,7 @@ async def _catch_up_by_difference(
         return _Reanchor(None)
     if diff["too_long"]:
         return _Reanchor(diff["pts"])
-    applied = apply_events(conn, diff["events"])
+    applied = apply_events(conn, diff["events"], deny_chats=deny_chats)
     _keep_progress(
         conn,
         peer_id,
@@ -363,6 +364,7 @@ async def _catch_up_peer(
     peer_id: int,
     *,
     message_budget: int,
+    deny_chats: frozenset[int] | None = None,
 ) -> dict[str, Any]:
     if message_budget <= 0:
         return {"peer_id": peer_id, "stored": 0, "skipped_budget": True}
@@ -381,7 +383,15 @@ async def _catch_up_peer(
     stored_pts = (state or {}).get("channel_pts")
     if is_channel and isinstance(stored_pts, int) and stored_pts > 0:
         caught = await _catch_up_by_difference(
-            tg, conn, peer_id, state, entity, pts=stored_pts, chat=chat, limit=limit
+            tg,
+            conn,
+            peer_id,
+            state,
+            entity,
+            pts=stored_pts,
+            chat=chat,
+            limit=limit,
+            deny_chats=deny_chats,
         )
         if not isinstance(caught, _Reanchor):
             return caught
@@ -434,10 +444,16 @@ def _store_path(raw: object) -> Path | None:
 
 
 def _media_candidates(
-    conn: sqlite3.Connection, account_dir: Path, limit: int
+    conn: sqlite3.Connection,
+    account_dir: Path,
+    limit: int,
+    *,
+    deny_chats: frozenset[int] | None = None,
 ) -> list[sqlite3.Row]:
     if limit <= 0:
         return []
+    denied = sorted(safety.denied_peers(deny_chats))
+    denied_placeholders = ", ".join("?" for _ in denied)
     base = (
         "SELECT t.peer_id, t.message_id, t.media_path, t.media_kind, m.payload "
         "FROM transcripts AS t JOIN messages AS m "
@@ -447,12 +463,13 @@ def _media_candidates(
     order = "ORDER BY m.date DESC, t.peer_id DESC, t.message_id DESC"
     pending = conn.execute(
         base
+        + f"AND t.peer_id NOT IN ({denied_placeholders}) "
         + "AND (t.media_path IS NULL OR t.media_path = '') "
         + "AND t.media_status IN ('pending', 'retryable') "
         + "AND t.media_attempts < ? "
         + order
         + " LIMIT ?",
-        (media_mod.MAX_MEDIA_ATTEMPTS, limit),
+        [*denied, media_mod.MAX_MEDIA_ATTEMPTS, limit],
     ).fetchall()
     if len(pending) >= limit:
         return pending
@@ -461,10 +478,11 @@ def _media_candidates(
         "SELECT peer_id, message_id, media_path "
         "FROM transcripts "
         "WHERE media_kind IN ('voice', 'video_note') "
+        f"AND peer_id NOT IN ({denied_placeholders}) "
         "AND media_path IS NOT NULL AND media_path <> '' "
         "AND media_status IN ('pending', 'retryable', 'done') "
         "AND media_attempts < ?",
-        (media_mod.MAX_MEDIA_ATTEMPTS,),
+        [*denied, media_mod.MAX_MEDIA_ATTEMPTS],
     ).fetchall()
     vanished: list[tuple[int, int]] = []
     for row in path_rows:
@@ -602,6 +620,7 @@ async def fetch_media(
     account_dir: Path,
     limit: int,
     should_stop: Callable[[], bool] | None = None,
+    deny_chats: frozenset[int] | None = None,
 ) -> dict[str, Any]:
     """Download queued voice/video-note media into the account archive.
 
@@ -612,7 +631,7 @@ async def fetch_media(
     """
     counts = {"downloaded": 0, "skipped": 0}
     failed: list[dict[str, Any]] = []
-    rows = _media_candidates(conn, account_dir, limit)
+    rows = _media_candidates(conn, account_dir, limit, deny_chats=deny_chats)
     between_files = pace.Pace(
         pace.MEDIA_INTERVAL_S,
         min_interval=pace.MEDIA_MIN_INTERVAL_S,
@@ -682,7 +701,9 @@ async def fetch_media(
         "queued": len(rows),
         **counts,
         "failed": failed,
-        "remaining": bool(_media_candidates(conn, account_dir, 1)),
+        "remaining": bool(
+            _media_candidates(conn, account_dir, 1, deny_chats=deny_chats)
+        ),
     }
 
 
@@ -783,6 +804,7 @@ async def _run_catchups(
     budget: int,
     max_dialogs: int,
     should_stop: Callable[[], bool],
+    deny_chats: frozenset[int] | None = None,
 ) -> tuple[list[dict[str, Any]], list[int], bool]:
     catchups: list[dict[str, Any]] = []
     unfinished: list[int] = []
@@ -793,7 +815,9 @@ async def _run_catchups(
         if should_stop():
             return catchups, unfinished + queue[index:], True
         await between_peers.wait()
-        result = await _catch_up_peer(tg, conn, peer, message_budget=budget)
+        result = await _catch_up_peer(
+            tg, conn, peer, message_budget=budget, deny_chats=deny_chats
+        )
         catchups.append(result)
         budget = max(0, budget - int(result.get("stored") or 0))
         if result.get("skipped_budget") or result.get("more"):
@@ -858,12 +882,9 @@ async def sync_archive(
     recovered: list[int] = []
     if new_gaps or initialized:
         dialogs_cache.invalidate_watermarks(conn)
-        if deny_chats is None:
-            recovered = await _dialogs_behind(tg, conn, stored_only=not new_gaps)
-        else:
-            recovered = await _dialogs_behind(
-                tg, conn, stored_only=not new_gaps, deny_chats=deny_chats
-            )
+        recovered = await _dialogs_behind(
+            tg, conn, stored_only=not new_gaps, deny_chats=deny_chats
+        )
     catchups, unfinished, stopped = await _run_catchups(
         tg,
         conn,
@@ -871,6 +892,7 @@ async def sync_archive(
         budget=max_events,
         max_dialogs=max_dialogs,
         should_stop=stop,
+        deny_chats=deny_chats,
     )
     stopped = stop() or stopped
     persisted = store_mod.write_account_sync(
@@ -891,6 +913,7 @@ async def sync_archive(
         account_dir=account_dir,
         limit=max_media,
         should_stop=should_stop,
+        deny_chats=deny_chats,
     )
     stopped = stop() or stopped
     return {
