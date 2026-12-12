@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import fcntl
 import platform
 import time
@@ -214,6 +215,10 @@ def session_file_lock(
 
 
 _NO_RESEND = {"request_retries": 0, "flood_sleep_threshold": 0}
+_PERSISTENT_RECONNECT = {"connection_retries": None, "retry_delay": 2}
+_holding_persistent: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "tgcli_holding_persistent", default=False
+)
 
 
 def client_identity() -> tuple[str, str, str]:
@@ -243,15 +248,65 @@ def _make_client(
 ) -> TelegramClient:
     from tgcli import cooldown
 
-    extra = {"receive_updates": updates, **(_NO_RESEND if mutation_safe else {})}
+    reconnect = _PERSISTENT_RECONNECT if (updates or _holding_persistent.get()) else {}
+    extra = {
+        "receive_updates": updates,
+        **(_NO_RESEND if mutation_safe else {}),
+        **reconnect,
+    }
     tg = build_client(path, account.api_id, account.api_hash, **extra)
     tg._cooldown_path = cooldown.cooldown_path(path.stem)
     return tg
 
 
+class _AsyncRWLock:
+    """Allow concurrent read scopes while serializing mutation-safe scopes."""
+
+    def __init__(self) -> None:
+        self._cond = asyncio.Condition()
+        self._readers = 0
+        self._writer = False
+        self._waiting_writers = 0
+
+    @asynccontextmanager
+    async def read(self):
+        async with self._cond:
+            while self._writer or self._waiting_writers > 0:
+                await self._cond.wait()
+            self._readers += 1
+        try:
+            yield
+        finally:
+            async with self._cond:
+                self._readers -= 1
+                if self._readers == 0:
+                    self._cond.notify_all()
+
+    @asynccontextmanager
+    async def write(self):
+        async with self._cond:
+            self._waiting_writers += 1
+            try:
+                while self._writer or self._readers > 0:
+                    await self._cond.wait()
+                self._writer = True
+            except BaseException:
+                self._waiting_writers -= 1
+                if not self._writer and self._waiting_writers == 0:
+                    self._cond.notify_all()
+                raise
+            self._waiting_writers -= 1
+        try:
+            yield
+        finally:
+            async with self._cond:
+                self._writer = False
+                self._cond.notify_all()
+
+
 _held: dict[Path, TelegramClient] = {}
 _held_locks: dict[Path, asyncio.Lock] = {}
-_held_mutation_locks: dict[Path, asyncio.Lock] = {}
+_held_mutation_locks: dict[Path, _AsyncRWLock] = {}
 
 
 @asynccontextmanager
@@ -267,16 +322,23 @@ async def hold(account: Account, *, role: str | None = None, updates: bool = Fal
     path = session_path(account, role)
     if path in _held:
         raise ConfigError(f"session {session_label(account, role)!r} is already held")
-    async with client(account, role=role, updates=updates) as tg:
-        _held[path] = tg
-        _held_locks[path] = asyncio.Lock()
-        _held_mutation_locks[path] = asyncio.Lock()
-        try:
-            yield tg
-        finally:
-            _held.pop(path, None)
-            _held_locks.pop(path, None)
-            _held_mutation_locks.pop(path, None)
+    token: contextvars.Token[bool] | None = _holding_persistent.set(True)
+    try:
+        async with client(account, role=role, updates=updates) as tg:
+            _holding_persistent.reset(token)
+            token = None
+            _held[path] = tg
+            _held_locks[path] = asyncio.Lock()
+            _held_mutation_locks[path] = _AsyncRWLock()
+            try:
+                yield tg
+            finally:
+                _held.pop(path, None)
+                _held_locks.pop(path, None)
+                _held_mutation_locks.pop(path, None)
+    finally:
+        if token is not None:
+            _holding_persistent.reset(token)
 
 
 def lock_free(session_file: Path) -> bool:
@@ -285,23 +347,29 @@ def lock_free(session_file: Path) -> bool:
     return session_file in _held or lock_held(session_file) is False
 
 
-def _mutation_lock_for(tg: Any) -> asyncio.Lock:
+def _mutation_lock_for(tg: Any) -> _AsyncRWLock:
     for path, held_tg in _held.items():
         if held_tg is tg:
             lock = _held_mutation_locks.get(path)
             if lock is not None:
                 return lock
     lock = vars(tg).get("_tgcli_mutation_lock")
-    if lock is None:
-        lock = asyncio.Lock()
+    if not isinstance(lock, _AsyncRWLock):
+        lock = _AsyncRWLock()
         tg._tgcli_mutation_lock = lock
     return lock
 
 
 @asynccontextmanager
-async def mutation_safe_scope(tg: Any, *, lock: asyncio.Lock | None = None):
+async def mutation_safe_scope(
+    tg: Any, *, lock: _AsyncRWLock | asyncio.Lock | None = None
+):
     """Serialize mutation-safe retry suppression on a shared client."""
-    guard = lock if lock is not None else _mutation_lock_for(tg)
+    guard = (
+        lock.write()
+        if isinstance(lock, _AsyncRWLock)
+        else (lock if lock is not None else _mutation_lock_for(tg).write())
+    )
     async with guard:
         prev_retries = getattr(tg, "_request_retries", None)
         prev_flood = getattr(tg, "flood_sleep_threshold", None)
@@ -325,7 +393,7 @@ async def _reuse(
     *,
     mutation_safe: bool,
     connect_lock: asyncio.Lock | None = None,
-    mutation_lock: asyncio.Lock | None = None,
+    mutation_lock: _AsyncRWLock | asyncio.Lock | None = None,
 ):
     from telethon import errors as telethon_errors
 
@@ -338,9 +406,16 @@ async def _reuse(
             await tg.connect()
     vars(tg).pop("_cached_me", None)
     call = vars(tg).get("_call")
-    async with (
-        mutation_safe_scope(tg, lock=mutation_lock) if mutation_safe else nullcontext()
-    ):
+    scope = (
+        mutation_safe_scope(tg, lock=mutation_lock)
+        if mutation_safe
+        else (
+            mutation_lock.read()
+            if isinstance(mutation_lock, _AsyncRWLock)
+            else nullcontext()
+        )
+    )
+    async with scope:
         try:
             yield tg
         except telethon_errors.UnauthorizedError as exc:

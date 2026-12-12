@@ -17,6 +17,10 @@ import threading
 from collections.abc import Coroutine, Generator
 from typing import Any
 
+from tgcli import output
+
+DRAIN_TIMEOUT = 5.0
+
 _loop: asyncio.AbstractEventLoop | None = None
 
 
@@ -106,14 +110,18 @@ def _start[T](
     future.add_done_callback(functools.partial(_propagate_cancel, loop, task))
 
 
-async def _drain(started: list[asyncio.Task[Any]]) -> None:
-    if started:
-        await asyncio.wait(started)
+async def _drain(started: list[asyncio.Task[Any]]) -> bool:
+    if not started:
+        return True
+    _, pending = await asyncio.wait(started, timeout=DRAIN_TIMEOUT)
+    return not pending
 
 
-def run[T](coro: Coroutine[Any, Any, T]) -> T:
+def run[T](coro: Coroutine[Any, Any, T], *, timeout: float | None = None) -> T:
     """Run `coro` to completion and return its result."""
     if _loop is None:
+        if timeout is not None:
+            return asyncio.run(asyncio.wait_for(coro, timeout=timeout))
         return asyncio.run(coro)
     target_loop = _loop
     token = _cancel_var.get()
@@ -126,10 +134,18 @@ def run[T](coro: Coroutine[Any, Any, T]) -> T:
         _start, target_loop, coro, contextvars.copy_context(), future, started
     )
     try:
-        return future.result()
+        return future.result(timeout=timeout)
     except BaseException as exc:
         future.cancel()
-        asyncio.run_coroutine_threadsafe(_drain(started), target_loop).result()
+        drained = False
+        if not target_loop.is_closed():
+            drain_fut = asyncio.run_coroutine_threadsafe(_drain(started), target_loop)
+            try:
+                drained = drain_fut.result(timeout=DRAIN_TIMEOUT + 1.0)
+            except (TimeoutError, RuntimeError):
+                drain_fut.cancel()
+        if not drained and started:
+            output.note(f"loop: cancelled task did not exit within {DRAIN_TIMEOUT:g}s")
         interrupted = token is not None and token.cancelled
         if interrupted and isinstance(exc, concurrent.futures.CancelledError):
             raise KeyboardInterrupt from None

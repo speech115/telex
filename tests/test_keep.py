@@ -492,3 +492,41 @@ def test_media_manifest_goes_through_the_keeper(env, monkeypatch, started, capsy
     assert payload["items"][0]["message_id"] == 10
     assert len(started) == 1
     assert client.connects == 1
+
+
+@pytest.mark.parametrize("stage", ["connect", "reply"])
+def test_ask_timeout_distinguishes_connect_from_reply(env, monkeypatch, stage):
+    import errno
+
+    class TimeoutSocket:
+        def __init__(self, *args, **kwargs):
+            self.connected = False
+
+        def settimeout(self, value):
+            pass
+
+        def connect(self, address):
+            if stage == "connect":
+                raise TimeoutError("connect timed out")
+            self.connected = True
+
+        def sendall(self, data):
+            pass
+
+        def recv(self, size):
+            raise TimeoutError("reply timed out")
+
+        def getpeername(self):
+            if not self.connected:
+                raise OSError(errno.ENOTCONN, "Transport endpoint is not connected")
+            return str(keep.socket_path("main"))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(keep.socket, "socket", TimeoutSocket)
+    if stage == "connect":
+        assert keep.ask("main", request(["--json", "dialogs"]), wait=0.1) is None
+    else:
+        with pytest.raises(keep.ReplyTimeout):
+            keep.ask("main", request(["--json", "dialogs"]), wait=0.1)
