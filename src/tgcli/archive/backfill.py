@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from tgcli import chatref, pace
+from tgcli import chatref, pace, safety
 from tgcli.archive import scope as scope_mod, store as store_mod
 from tgcli.errors import NotFoundError, PolicyError, RateLimitError
 from tgcli.messages import dialog_name, message_to_dict
@@ -17,6 +17,7 @@ async def enumerate_private_dialogs(
     conn: sqlite3.Connection,
     *,
     max_dialogs: int,
+    deny_chats: frozenset[int] | None = None,
 ) -> tuple[list[str], int, list[Any]]:
     """Walk the dialog list for private chats whose backfill is unfinished.
 
@@ -35,6 +36,8 @@ async def enumerate_private_dialogs(
         if kind != "user":
             continue
         peer = scope_mod.peer_id(entity)
+        if safety.is_peer_denied(peer, deny_chats=deny_chats):
+            continue
         state = store_mod.get_sync_state(conn, peer)
         if (
             state is not None
@@ -68,6 +71,7 @@ async def backfill_dialogs(
     entities: list[Any] | None = None,
     history_tg=None,
     page_wait: float = pace.PAGE_WAIT_S,
+    deny_chats: frozenset[int] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Fetch up to ``limit`` recent messages per chat; resume older pages.
 
@@ -103,6 +107,7 @@ async def backfill_dialogs(
                 entity=entity,
                 history_tg=history_tg,
                 page_wait=page_wait,
+                deny_chats=deny_chats,
             )
         )
     return results, None
@@ -138,6 +143,7 @@ async def backfill_one(
     entity=None,
     history_tg=None,
     page_wait: float = pace.PAGE_WAIT_S,
+    deny_chats: frozenset[int] | None = None,
 ) -> dict[str, Any]:
     peer: int | None = None
     kind: str | None = None
@@ -168,13 +174,13 @@ async def backfill_one(
         if entity is None:
             entity = await resolve_entity(tg, chat)
         kind = scope_mod.classify_entity(entity)
+        peer_candidate = scope_mod.peer_id(entity)
+        safety.enforce_peer_allowed(peer_candidate, deny_chats=deny_chats)
         scope_mod.allow_backfill(
             kind,
-            explicitly_scoped=store_mod.in_explicit_scope(
-                conn, scope_mod.peer_id(entity)
-            ),
+            explicitly_scoped=store_mod.in_explicit_scope(conn, peer_candidate),
         )
-        peer = scope_mod.peer_id(entity)
+        peer = peer_candidate
         state = store_mod.get_sync_state(conn, peer)
         offset_id = int(state["oldest_id"]) if state and state.get("oldest_id") else 0
         reader = history_tg if history_tg is not None else tg
@@ -279,9 +285,10 @@ async def backfill_private(
     account_user_id: int,
     history_tg=None,
     page_wait: float = pace.PAGE_WAIT_S,
+    deny_chats: frozenset[int] | None = None,
 ) -> dict[str, Any]:
     refs, skipped, entities = await enumerate_private_dialogs(
-        tg, conn, max_dialogs=max_dialogs
+        tg, conn, max_dialogs=max_dialogs, deny_chats=deny_chats
     )
     if not refs:
         return {
@@ -301,6 +308,7 @@ async def backfill_private(
         entities=entities,
         history_tg=history_tg,
         page_wait=page_wait,
+        deny_chats=deny_chats,
     )
     data: dict[str, Any] = {
         "mode": "private",
