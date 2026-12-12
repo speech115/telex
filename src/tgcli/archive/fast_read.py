@@ -359,6 +359,8 @@ def _cached_dialogs(
     *,
     limit: int,
     kind: str | None,
+    unanswered_only: bool = False,
+    exclude_kinds: list[str] | None = None,
     config: Config | None,
     listener_live: bool,
 ) -> dict[str, Any] | None:
@@ -375,15 +377,35 @@ def _cached_dialogs(
         return None
     has_more = bool(meta["has_more"])
     fetched_limit = int(meta["fetched_limit"])
-    if has_more and (kind is not None or limit > fetched_limit):
+    excluded = sorted(set(exclude_kinds or ()))
+    if has_more and (
+        kind is not None or unanswered_only or excluded or limit > fetched_limit
+    ):
         return None
+    if unanswered_only:
+        missing_dir = conn.execute(
+            "SELECT 1 FROM dialogs_cache WHERE last_message_out IS NULL LIMIT 1"
+        ).fetchone()
+        if missing_dir is not None:
+            return None
     denied = safety.denied_peers(config.deny_chats if config else None)
+    clauses = ["(? IS NULL OR kind = ?)"]
+    params: list[Any] = [kind, kind]
+    if unanswered_only:
+        clauses.append("last_message_out = 0")
+    if excluded:
+        placeholders = ",".join("?" for _ in excluded)
+        clauses.append(f"kind NOT IN ({placeholders})")
+        params.extend(excluded)
+    params.append(limit + 1 + len(denied))
+    where_sql = " AND ".join(clauses)
     rows = conn.execute(
         "SELECT peer_id, name, kind, username, unread, mentions, "
-        "last_message_at, read_inbox_max_id, read_outbox_max_id "
-        "FROM dialogs_cache WHERE (? IS NULL OR kind = ?) "
+        "last_message_at, last_message_out, last_message_preview, "
+        "read_inbox_max_id, read_outbox_max_id "
+        f"FROM dialogs_cache WHERE {where_sql} "
         "ORDER BY COALESCE(last_message_at, '') DESC, rank ASC LIMIT ?",
-        (kind, kind, limit + 1 + len(denied)),
+        params,
     ).fetchall()
     dialogs = [
         {
@@ -394,6 +416,12 @@ def _cached_dialogs(
             "unread": int(row["unread"]),
             "mentions": int(row["mentions"]),
             "last_message_at": row["last_message_at"],
+            "last_message_out": (
+                None
+                if row["last_message_out"] is None
+                else bool(row["last_message_out"])
+            ),
+            "last_message_preview": row["last_message_preview"],
             "read_inbox_max_id": row["read_inbox_max_id"],
             "read_outbox_max_id": row["read_outbox_max_id"],
         }
@@ -409,7 +437,9 @@ def try_dialogs(
     *,
     limit: int,
     unread_only: bool = False,
+    unanswered_only: bool = False,
     kind: str | None = None,
+    exclude_kinds: list[str] | None = None,
     config: Config | None = None,
     listener_live: bool = False,
 ) -> dict[str, Any] | None:
@@ -421,7 +451,13 @@ def try_dialogs(
         config,
         listener_live,
         lambda conn: _cached_dialogs(
-            conn, limit=limit, kind=kind, config=config, listener_live=listener_live
+            conn,
+            limit=limit,
+            kind=kind,
+            unanswered_only=unanswered_only,
+            exclude_kinds=exclude_kinds,
+            config=config,
+            listener_live=listener_live,
         ),
     )
 
@@ -446,7 +482,9 @@ def try_command(
                 account.alias,
                 limit=args.limit,
                 unread_only=bool(args.unread_only),
+                unanswered_only=bool(getattr(args, "unanswered_only", False)),
                 kind=args.kind,
+                exclude_kinds=getattr(args, "exclude_kinds", None),
                 config=config,
                 listener_live=listener_live,
             )

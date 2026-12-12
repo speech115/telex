@@ -161,11 +161,53 @@ def build_parser() -> argparse.ArgumentParser:
     p_dialogs = sub.add_parser("dialogs", help="List dialogs", parents=[global_flags])
     p_dialogs.add_argument("--limit", type=int, default=50)
     p_dialogs.add_argument("--unread-only", action="store_true")
+    p_dialogs.add_argument("--unanswered-only", action="store_true")
     p_dialogs.add_argument("--kind", choices=["user", "group", "channel"])
+    p_dialogs.add_argument(
+        "--exclude-kind",
+        dest="exclude_kinds",
+        action="append",
+        choices=["user", "group", "channel"],
+        help="exclude dialog kind (repeatable)",
+    )
     p_dialogs.add_argument(
         "--live",
         action="store_true",
         help="bypass fresh local archive cache and fetch directly from Telegram",
+    )
+
+    p_inbox = sub.add_parser(
+        "inbox",
+        help="Read recent messages across matching dialogs",
+        parents=[global_flags],
+    )
+    p_inbox.add_argument(
+        "--unread-only",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="only include dialogs with unread messages or mentions (default: true)",
+    )
+    p_inbox.add_argument("--unanswered-only", action="store_true")
+    p_inbox.add_argument("--kind", choices=["user", "group", "channel"])
+    p_inbox.add_argument(
+        "--exclude-kind",
+        dest="exclude_kinds",
+        action="append",
+        choices=["user", "group", "channel"],
+        help="exclude dialog kind (repeatable)",
+    )
+    p_inbox.add_argument("--since", help="ISO date/datetime lower bound")
+    p_inbox.add_argument(
+        "--max-dialogs",
+        type=int,
+        default=10,
+        help="maximum matched dialogs to read (capped at 25)",
+    )
+    p_inbox.add_argument(
+        "--per-dialog-limit",
+        type=int,
+        default=10,
+        help="maximum messages per dialog (capped at 30)",
     )
 
     sub.add_parser(

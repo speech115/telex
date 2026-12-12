@@ -109,10 +109,23 @@ async def dialogs(tg, args, account) -> dict:
     from tgcli.archive import dialogs_cache
     from tgcli.commands import dialogs as dialogs_cmd
 
+    unanswered_only = bool(getattr(args, "unanswered_only", False))
+    exclude_kinds = getattr(args, "exclude_kinds", None)
     result = await dialogs_cmd.fetch_dialogs(
-        tg, limit=args.limit, unread_only=args.unread_only, kind=args.kind
+        tg,
+        limit=args.limit,
+        unread_only=args.unread_only,
+        unanswered_only=unanswered_only,
+        kind=args.kind,
+        exclude_kinds=exclude_kinds,
     )
-    if not args.unread_only and args.kind is None and not args.readonly:
+    if (
+        not args.unread_only
+        and not unanswered_only
+        and args.kind is None
+        and not exclude_kinds
+        and not args.readonly
+    ):
         dialogs_cache.save_dialogs(
             account.alias,
             result["dialogs"],
@@ -120,6 +133,21 @@ async def dialogs(tg, args, account) -> dict:
             has_more=bool(result.get("more")),
         )
     return result
+
+
+async def inbox(tg, args, account) -> dict:
+    from tgcli.commands import inbox as inbox_cmd
+
+    return await inbox_cmd.fetch_inbox(
+        tg,
+        unread_only=bool(args.unread_only),
+        unanswered_only=bool(getattr(args, "unanswered_only", False)),
+        kind=args.kind,
+        exclude_kinds=getattr(args, "exclude_kinds", None),
+        since=args.since,
+        max_dialogs=args.max_dialogs,
+        per_dialog_limit=args.per_dialog_limit,
+    )
 
 
 async def read(tg, args, account) -> dict:

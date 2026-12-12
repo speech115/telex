@@ -541,6 +541,71 @@ class Tools(unittest.TestCase):
         self.assertEqual((label, ref), ("New Alice", "@alice"))
         self.assertEqual(calls, [("resolve", "--", "@alice")])
 
+    def test_dialogs_forwards_unanswered_and_exclude_kinds_and_skips_cache(self):
+        tools._dialogs = (0.0, [])
+        doc = self.echoed(
+            "tg_dialogs",
+            limit=25,
+            kind="user",
+            unanswered_only=True,
+            exclude_kinds=["channel", "group"],
+        )
+        args = doc["argv"]
+        self.assertEqual(
+            args[args.index("dialogs") :],
+            [
+                "dialogs",
+                "--limit",
+                "25",
+                "--unanswered-only",
+                "--kind",
+                "user",
+                "--exclude-kind",
+                "channel",
+                "--exclude-kind",
+                "group",
+            ],
+        )
+        self.assertEqual(tools._dialogs, (0.0, []))
+
+    def test_inbox_forwards_filters_and_defaults(self):
+        default_doc = self.echoed("tg_inbox")
+        default_args = default_doc["argv"]
+        self.assertEqual(
+            default_args[default_args.index("inbox") :],
+            ["inbox", "--max-dialogs", "10", "--per-dialog-limit", "10"],
+        )
+
+        custom_doc = self.echoed(
+            "tg_inbox",
+            unread_only=False,
+            unanswered_only=True,
+            kind="user",
+            exclude_kinds=["channel"],
+            since="2026-07-06T00:00:00Z",
+            max_dialogs=5,
+            per_dialog_limit=8,
+        )
+        custom_args = custom_doc["argv"]
+        self.assertEqual(
+            custom_args[custom_args.index("inbox") :],
+            [
+                "inbox",
+                "--no-unread-only",
+                "--unanswered-only",
+                "--kind",
+                "user",
+                "--exclude-kind",
+                "channel",
+                "--since",
+                "2026-07-06T00:00:00Z",
+                "--max-dialogs",
+                "5",
+                "--per-dialog-limit",
+                "8",
+            ],
+        )
+
 
 class Outbox(unittest.TestCase):
     def test_refuses_local_addresses(self):

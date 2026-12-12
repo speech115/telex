@@ -17,6 +17,7 @@ from typing import Any
 from tgcli import safety
 from tgcli.archive import store as store_mod
 from tgcli.commands import archive as archive_commands
+from tgcli.commands.dialogs import format_preview
 from tgcli.errors import ConfigError, PolicyError
 from tgcli.read_receipts import ReadWatermarks
 
@@ -34,7 +35,9 @@ CREATE TABLE IF NOT EXISTS dialogs_cache (
     last_message_at TEXT,
     updated_at TEXT NOT NULL,
     read_inbox_max_id INTEGER,
-    read_outbox_max_id INTEGER
+    read_outbox_max_id INTEGER,
+    last_message_out INTEGER,
+    last_message_preview TEXT
 );
 CREATE TABLE IF NOT EXISTS dialogs_cache_meta (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -51,14 +54,25 @@ def _opt_watermark(value: object) -> int | None:
     return None
 
 
+def _opt_bool_int(value: object) -> int | None:
+    if isinstance(value, bool):
+        return int(value)
+    return None
+
+
 def ensure_tables(conn: sqlite3.Connection) -> None:
     conn.executescript(_CACHE_SQL)
     existing = {
         row[1] for row in conn.execute("PRAGMA table_info(dialogs_cache)").fetchall()
     }
-    for column in ("read_inbox_max_id", "read_outbox_max_id"):
+    for column, col_type in (
+        ("read_inbox_max_id", "INTEGER"),
+        ("read_outbox_max_id", "INTEGER"),
+        ("last_message_out", "INTEGER"),
+        ("last_message_preview", "TEXT"),
+    ):
         if column not in existing:
-            conn.execute(f"ALTER TABLE dialogs_cache ADD COLUMN {column} INTEGER")
+            conn.execute(f"ALTER TABLE dialogs_cache ADD COLUMN {column} {col_type}")
 
 
 def save_dialogs(
@@ -89,8 +103,9 @@ def save_dialogs(
         conn.executemany(
             "INSERT INTO dialogs_cache("
             "peer_id, rank, name, kind, username, unread, mentions, "
-            "last_message_at, updated_at, read_inbox_max_id, read_outbox_max_id"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "last_message_at, updated_at, read_inbox_max_id, read_outbox_max_id, "
+            "last_message_out, last_message_preview"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     int(item["id"]),
@@ -104,6 +119,8 @@ def save_dialogs(
                     now,
                     _opt_watermark(item.get("read_inbox_max_id")),
                     _opt_watermark(item.get("read_outbox_max_id")),
+                    _opt_bool_int(item.get("last_message_out")),
+                    format_preview(item.get("last_message_preview")),
                 )
                 for index, item in enumerate(dialogs)
             ],
@@ -129,12 +146,44 @@ def touch_dialog(
     *,
     last_message_at: str | None,
     outgoing: bool,
+    preview: str | None = None,
 ) -> None:
     """Update an existing cached dialog row on a live push (inside caller tx)."""
     if not last_message_at:
         return
     now = datetime.now(UTC).isoformat()
     delta = 0 if outgoing else 1
+    out_flag = int(bool(outgoing))
+    formatted_preview = format_preview(preview)
+    try:
+        conn.execute(
+            "UPDATE dialogs_cache SET "
+            "last_message_out = CASE "
+            "WHEN last_message_at IS NULL OR ? >= last_message_at THEN ? "
+            "ELSE last_message_out END, "
+            "last_message_preview = CASE "
+            "WHEN last_message_at IS NULL OR ? >= last_message_at THEN ? "
+            "ELSE last_message_preview END, "
+            "last_message_at = CASE "
+            "WHEN last_message_at IS NULL OR ? > last_message_at THEN ? "
+            "ELSE last_message_at END, "
+            "unread = unread + ?, updated_at = ? "
+            "WHERE peer_id = ?",
+            (
+                last_message_at,
+                out_flag,
+                last_message_at,
+                formatted_preview,
+                last_message_at,
+                last_message_at,
+                delta,
+                now,
+                peer_id,
+            ),
+        )
+        return
+    except sqlite3.OperationalError:
+        pass
     with contextlib.suppress(sqlite3.OperationalError):
         conn.execute(
             "UPDATE dialogs_cache SET "
