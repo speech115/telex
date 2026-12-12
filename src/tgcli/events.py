@@ -595,7 +595,9 @@ class EventBus:
             pass
         finally:
             try:
-                await _close_writer(writer)
+                await _close_writer(
+                    writer, timeout=0.2 if self._server is None else 10.0
+                )
             finally:
                 self._client_tasks.discard(task)
 
@@ -612,10 +614,12 @@ class EventBus:
         try:
             last_sent = since_seq
             if since_seq >= 0:
-                last_sent = await self._replay(writer, filt, last_sent, sub)
+                last_sent, last_gap = await self._replay(writer, filt, last_sent, sub)
                 sub.drop_through(last_sent)
                 while sub.dropped:
-                    new_last = await self._replay(writer, filt, last_sent, sub)
+                    new_last, last_gap = await self._replay(
+                        writer, filt, last_sent, sub, last_gap=last_gap, catchup=True
+                    )
                     sub.drop_through(new_last)
                     if new_last == last_sent:
                         break
@@ -639,17 +643,28 @@ class EventBus:
         filt: EventFilter,
         since_seq: int,
         sub: _Subscriber,
-    ) -> int:
+        *,
+        last_gap: int = 0,
+        catchup: bool = False,
+    ) -> tuple[int, int]:
         last_sent = since_seq
         while True:
             backlog, gap_oldest = await asyncio.to_thread(
                 self.store.read_since, last_sent, limit=1000, filt=filt
             )
+            if not backlog and catchup:
+                return last_sent, last_gap
             q_min = sub.oldest_seq()
             if backlog and q_min is not None and int(backlog[0]["seq"]) >= q_min:
-                if not sub.dropped and gap_oldest is not None and q_min > last_sent + 1:
+                if (
+                    not sub.dropped
+                    and gap_oldest is not None
+                    and gap_oldest > last_gap
+                    and q_min > last_sent + 1
+                ):
                     await _write_ndjson(writer, {"type": "gap", "oldest_seq": q_min})
-                return last_sent
+                    last_gap = q_min
+                return last_sent, last_gap
             if (
                 gap_oldest is None
                 and backlog
@@ -657,13 +672,14 @@ class EventBus:
                 and last_sent < sub.dropped_min_seq < int(backlog[0]["seq"])
             ):
                 gap_oldest = int(backlog[0]["seq"])
-            if gap_oldest is not None:
+            if gap_oldest is not None and gap_oldest > last_gap:
                 await _write_ndjson(writer, {"type": "gap", "oldest_seq": gap_oldest})
+                last_gap = gap_oldest
             for item in backlog:
                 await _write_ndjson(writer, item)
                 last_sent = max(last_sent, int(item["seq"]))
             if len(backlog) < 1000:
-                return last_sent
+                return last_sent, last_gap
 
 
 async def _close_writer(writer: asyncio.StreamWriter, *, timeout: float = 0.2) -> None:
