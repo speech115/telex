@@ -9,7 +9,7 @@ from typing import assert_never
 
 from telethon import errors as telethon_errors
 
-from tgcli import chatref, pace
+from tgcli import chatref, pace, safety
 from tgcli.commands import media
 from tgcli.errors import (
     NotFoundError,
@@ -168,6 +168,7 @@ async def download_media_bulk(
     """Download many media messages. Raises PartialFailure if any fail."""
     if resolved_entity is not None:
         entity = resolved_entity
+        safety.enforce_peer_allowed(chatref.marked_peer_id(entity))
     else:
         try:
             entity = await chatref.resolve(tg, chat)

@@ -15,7 +15,7 @@ from pathlib import Path
 from telethon import errors as telethon_errors, functions
 from telethon.tl import types
 
-from tgcli import atomic, chatref
+from tgcli import atomic, chatref, safety
 from tgcli.errors import (
     NotFoundError,
     PolicyError,
@@ -134,9 +134,10 @@ def destination_for(name: str, requested: str | None) -> Path:
 
 
 async def _resolve_private_entity(tg, channel_id: int, account_alias: str):
+    marked = -1_000_000_000_000 - channel_id
+    safety.enforce_peer_allowed(marked)
     session_store = getattr(tg, "session", None)
     if session_store is not None and hasattr(session_store, "get_input_entity"):
-        marked = -1_000_000_000_000 - channel_id
         try:
             cached = session_store.get_input_entity(marked)
         except ValueError:
@@ -147,6 +148,7 @@ async def _resolve_private_entity(tg, channel_id: int, account_alias: str):
                 fetched = await tg(functions.channels.GetChannelsRequest([input_ch]))
                 for chat in getattr(fetched, "chats", None) or ():
                     if isinstance(chat, types.Channel) and chat.id == channel_id:
+                        safety.enforce_peer_allowed(chatref.marked_peer_id(chat))
                         return chat
             except (
                 ValueError,
@@ -169,6 +171,7 @@ async def _resolve_private_entity(tg, channel_id: int, account_alias: str):
                     f"private channel {channel_id} not found; "
                     f"account {account_alias!r} lacks access"
                 ) from None
+            safety.enforce_peer_allowed(chatref.marked_peer_id(entity))
             return entity
     raise NotFoundError(
         f"private channel {channel_id} not found; "
