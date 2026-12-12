@@ -895,13 +895,16 @@ def _register_inbox_tool(server: MCPServer) -> None:
     ) -> str:
         """Read recent messages across matching dialogs in one batch call.
 
-        Lists matching dialogs once (default `unread_only=true`) and fetches up to
-        `per_dialog_limit` (max 30) recent messages for up to `max_dialogs` (max 25)
-        matched chats without per-chat watermark lookups. Use
-        `exclude_kinds=["channel"]` to skip noisy broadcast channels,
-        `unanswered_only=true` for chats whose latest message is incoming, and `since`
-        for an ISO date/datetime lower bound. Repeated chat and sender metadata are
-        hoisted into top-level `chats` and `senders`.
+        Lists matching dialogs once (default `unread_only=true`, bounded scan) and
+        fetches up to `per_dialog_limit` (max 30) recent messages for up to
+        `max_dialogs` (max 25) matched chats without per-chat watermark lookups.
+        `unanswered_only=true` matches chats whose latest non-service message is
+        incoming (excluding broadcast channels by default unless `kind="channel"`).
+        Use `exclude_kinds=["channel"]` to skip channels on unread sweeps, and
+        `since` for an ISO date/datetime lower bound. `dialogs_more`,
+        `messages_more`, per-chat `more`, and `capped` report truncation/clamping.
+        Repeated chat and sender metadata are hoisted into top-level `chats` and
+        `senders`.
         """
         return out(
             await tg(

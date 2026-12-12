@@ -134,11 +134,15 @@ def _apply_delete(
         targets = [(int(peer), mid) for mid in ids]
     else:
         return ("skipped_out_of_scope",)
-    return tuple(
-        "tombstones"
-        for peer_id, mid in targets
-        if store_mod.insert_tombstone(conn, peer_id, mid)
-    )
+    tombstoned: list[str] = []
+    invalidated: set[int] = set()
+    for peer_id, mid in targets:
+        if store_mod.insert_tombstone(conn, peer_id, mid):
+            tombstoned.append("tombstones")
+            if peer_id not in invalidated:
+                dialogs_cache.invalidate_top_message(conn, peer_id)
+                invalidated.add(peer_id)
+    return tuple(tombstoned)
 
 
 def apply_events(

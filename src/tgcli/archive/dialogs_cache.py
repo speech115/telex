@@ -196,6 +196,18 @@ def touch_dialog(
         )
 
 
+def invalidate_top_message(conn: sqlite3.Connection, peer_id: int) -> None:
+    """Clear cached top-message direction and preview after a delete."""
+    now = datetime.now(UTC).isoformat()
+    with contextlib.suppress(sqlite3.OperationalError):
+        conn.execute(
+            "UPDATE dialogs_cache SET "
+            "last_message_out = NULL, last_message_preview = NULL, updated_at = ? "
+            "WHERE peer_id = ?",
+            (now, peer_id),
+        )
+
+
 def mark_read(
     conn: sqlite3.Connection,
     peer_id: int,

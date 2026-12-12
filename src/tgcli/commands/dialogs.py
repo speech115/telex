@@ -1,7 +1,9 @@
 from collections.abc import Collection
+from typing import Any
 
 from tgcli import safety
-from tgcli.messages import body_text
+from tgcli.media_extract import extract_service_action
+from tgcli.messages import body_text, media_kind
 from tgcli.read_receipts import watermarks_from_dialog
 
 PREVIEW_MAX_CHARS = 120
@@ -19,6 +21,42 @@ def format_preview(text: str | None) -> str | None:
     return collapsed[:PREVIEW_MAX_CHARS]
 
 
+def preview_from_message(top_msg: Any) -> str | None:
+    """Return a consistent preview for a Telethon message (text, media, or service)."""
+    if top_msg is None:
+        return None
+    text_preview = format_preview(body_text(top_msg))
+    if text_preview is not None:
+        return text_preview
+    kind = media_kind(top_msg)
+    if kind:
+        return format_preview(f"[{kind}]")
+    action = extract_service_action(getattr(top_msg, "action", None))
+    if isinstance(action, dict) and action.get("type"):
+        return format_preview(f"[{action['type']}]")
+    return None
+
+
+def preview_from_message_dict(message: dict[str, Any]) -> str | None:
+    """Return a consistent preview for a serialized ``message_to_dict`` payload."""
+    text_preview = format_preview(message.get("text"))
+    if text_preview is not None:
+        return text_preview
+    kind = message.get("media_kind")
+    if isinstance(kind, str) and kind:
+        return format_preview(f"[{kind}]")
+    action = message.get("service_action")
+    if isinstance(action, dict) and action.get("type"):
+        return format_preview(f"[{action['type']}]")
+    return None
+
+
+def is_service_top_message(dialog: Any) -> bool:
+    """True when a dialog's top message is a Telegram service action."""
+    top_msg = getattr(dialog, "message", None)
+    return top_msg is not None and getattr(top_msg, "action", None) is not None
+
+
 def top_message_fields(dialog) -> tuple[bool | None, str | None]:
     """Return ``(last_message_out, last_message_preview)`` from a Telethon Dialog."""
     top_msg = getattr(dialog, "message", None)
@@ -26,7 +64,7 @@ def top_message_fields(dialog) -> tuple[bool | None, str | None]:
         return None, None
     raw_out = getattr(top_msg, "out", None)
     last_message_out = raw_out if isinstance(raw_out, bool) else None
-    preview = format_preview(body_text(top_msg))
+    preview = preview_from_message(top_msg)
     return last_message_out, preview
 
 
@@ -75,8 +113,12 @@ async def fetch_dialogs(
             continue
         if dialog_kind in excluded:
             continue
+        if unanswered_only and kind is None and dialog_kind == "channel":
+            continue
         last_message_out, last_message_preview = top_message_fields(dialog)
-        if unanswered_only and last_message_out is not False:
+        if unanswered_only and (
+            last_message_out is not False or is_service_top_message(dialog)
+        ):
             continue
         if len(dialogs) >= limit:
             more = True

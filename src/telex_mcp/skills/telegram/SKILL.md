@@ -53,13 +53,15 @@ directly on Telegram; only call them when the owner explicitly asked for them.
   `kind`, `exclude_kinds`), with `last_message_out`, `last_message_preview`,
   and `read_inbox_max_id`/`read_outbox_max_id` watermarks. Use
   `unanswered_only=true` to find chats waiting for a reply (including already
-  opened ones) in a single call, and `exclude_kinds=["channel"]` to skip
-  broadcast channels.
+  opened ones; excludes broadcast channels and service messages by default, and
+  includes group chats unless `kind="user"` or `exclude_kinds=["group"]` is
+  passed).
 - `tg_inbox` reads recent messages across matching dialogs in one batch call
   (`unread_only` defaults to `true`; supports `unanswered_only`, `kind`,
   `exclude_kinds`, `since`, `max_dialogs` up to 25, `per_dialog_limit` up to
-  30). Use it for multi-chat unread catch-up instead of calling `tg_read` in a
-  loop.
+  30). Check `dialogs_more`, `messages_more`, per-chat `more`, and `capped` for
+  truncation. Use it for multi-chat unread catch-up instead of calling
+  `tg_read` in a loop.
 - `tg_read` returns the latest messages (30 by default) with per-message `read`
   status. To page back, pass the oldest message id you have as `before_id`;
   `after_id` pages forward; `since` and `until` take ISO dates.

@@ -29,6 +29,7 @@ from tgcli.archive import (
 from tgcli.archive.changes_cursor import ChangesCursor
 from tgcli.archive.schema import TRANSCRIBABLE_MEDIA_KINDS
 from tgcli.commands import archive as archive_commands
+from tgcli.commands.dialogs import preview_from_message_dict
 from tgcli.errors import ConfigError, PolicyError
 
 _DIRECT_PRIVATE = (
@@ -129,20 +130,38 @@ def _touch_cached_dialogs(
     deny_chats: frozenset[int] | None = None,
 ) -> None:
     for event in events:
-        if event.get("type") != "message_new":
-            continue
+        etype = event.get("type")
         peer = event.get("peer")
+        if etype == "message_delete":
+            if isinstance(peer, int):
+                affected = [peer]
+            else:
+                ids = [int(mid) for mid in (event.get("ids") or [])]
+                affected = sorted(
+                    {p for p, _ in store_mod.find_message_peers(conn, ids)}
+                )
+            for peer_id in affected:
+                if not safety.is_peer_denied(peer_id, deny_chats=deny_chats):
+                    dialogs_cache.invalidate_top_message(conn, peer_id)
+            continue
+        if etype != "message_new":
+            continue
         message = event.get("message") or {}
         if not isinstance(peer, int) or not isinstance(message, dict):
             continue
         if safety.is_peer_denied(peer, deny_chats=deny_chats):
             continue
+        if message.get("is_service"):
+            continue
+        outgoing = bool(
+            message.get("outgoing") if "outgoing" in message else message.get("out")
+        )
         dialogs_cache.touch_dialog(
             conn,
             peer,
             last_message_at=message.get("date"),
-            outgoing=bool(message.get("out")),
-            preview=message.get("text"),
+            outgoing=outgoing,
+            preview=preview_from_message_dict(message),
         )
 
 

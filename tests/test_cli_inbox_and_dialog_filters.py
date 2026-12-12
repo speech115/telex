@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 import pytest
-from telethon.tl import functions
+from telethon.tl import functions, types
 
 from telex_mcp import tools as mcp_tools
 from tests.conftest import FakeClient, make_session_fake, ns
@@ -18,9 +18,13 @@ from tests.fakes.archive import (
     archive_user,
     block_telegram_session,
 )
-from tgcli.archive import dialogs_cache, fast_read, store as store_mod
+from tgcli import keep
+from tgcli.archive import dialogs_cache, fast_read, live_push, store as store_mod
 from tgcli.cli import main
 from tgcli.commands import archive as archive_cmd
+from tgcli.commands.dialogs import preview_from_message, preview_from_message_dict
+from tgcli.commands.inbox import MAX_DIALOGS_SCAN
+from tgcli.messages import message_to_dict
 
 
 class PerPeerFakeClient(FakeClient):
@@ -433,11 +437,13 @@ def test_inbox_excludes_channels_denied_peers_respects_caps_and_zero_watermarks_
     raw = json.loads(capsys.readouterr().out)
     assert raw["dialogs_matched"] == 2
     assert raw["dialogs_more"] is False
+    assert raw["messages_more"] is False
+    assert raw["capped"] == {"max_dialogs": 25, "per_dialog_limit": 30}
     assert [m["id"] for m in raw["messages"]] == [102, 101, 51]
     assert all(m["read"] is False for m in raw["messages"])
     assert len(client.iter_dialogs_calls) == 1
     assert len(client.iter_messages_calls) == 2
-    assert all(call[2] == 30 for call in client.iter_messages_calls)
+    assert all(call[2] == 31 for call in client.iter_messages_calls)
     assert not any(
         isinstance(req, functions.messages.GetPeerDialogsRequest)
         for req in client.call_requests
@@ -598,3 +604,295 @@ def test_dialogs_cache_migrates_legacy_table_and_handles_filters_and_readonly(
         assert row[0] is None
     finally:
         conn.close()
+
+
+def test_inbox_is_kept_by_keeper():
+    assert "inbox" in keep.KEPT
+    parsed = keep.target(["--json", "inbox", "--max-dialogs", "5"])
+    assert parsed is not None
+    assert parsed.json is True
+
+
+def test_dialogs_unanswered_excludes_channels_by_default_and_skips_service_messages(
+    config_env, monkeypatch, capsys
+):
+    service_dialog = _dialog(
+        40,
+        "Joined User",
+        kind="user",
+        unread=0,
+        top_out=False,
+        top_text="",
+    )
+    service_dialog.message.action = types.MessageActionPinMessage()
+
+    client = FakeClient(
+        dialogs=[
+            _dialog(10, "Alice", kind="user", top_out=False, top_text="Hey"),
+            _dialog(-1001, "Team", kind="group", top_out=False, top_text="Review?"),
+            _dialog(-1002, "News", kind="channel", top_out=False, top_text="Post"),
+            service_dialog,
+        ]
+    )
+    make_session_fake(monkeypatch, client)
+
+    assert main(["--json", "dialogs", "--unanswered-only", "--limit", "10"]) == 0
+    default_unanswered = json.loads(capsys.readouterr().out)
+    assert [row["id"] for row in default_unanswered["dialogs"]] == [10, -1001]
+
+    assert (
+        main(
+            [
+                "--json",
+                "dialogs",
+                "--unanswered-only",
+                "--kind",
+                "channel",
+                "--limit",
+                "10",
+            ]
+        )
+        == 0
+    )
+    explicit_channel = json.loads(capsys.readouterr().out)
+    assert [row["id"] for row in explicit_channel["dialogs"]] == [-1002]
+
+
+def test_live_and_cached_previews_match_for_media_and_service_messages():
+    now = dt.datetime(2026, 7, 6, 12, 0, tzinfo=dt.UTC)
+    photo_msg = ns(
+        id=1,
+        date=now,
+        sender_id=10,
+        sender=None,
+        text="",
+        message="",
+        media=ns(),
+        photo=ns(),
+        video_note=None,
+        video=None,
+        voice=None,
+        audio=None,
+        document=None,
+        file=None,
+        reply_to_msg_id=None,
+        reply_to=None,
+        edit_date=None,
+        out=False,
+        forward=None,
+        reactions=None,
+        entities=None,
+        grouped_id=None,
+        action=None,
+    )
+    service_msg = ns(
+        id=2,
+        date=now,
+        sender_id=10,
+        sender=None,
+        text="",
+        message="",
+        media=None,
+        file=None,
+        reply_to_msg_id=None,
+        reply_to=None,
+        edit_date=None,
+        out=False,
+        forward=None,
+        reactions=None,
+        entities=None,
+        grouped_id=None,
+        action=types.MessageActionPinMessage(),
+    )
+
+    assert preview_from_message(photo_msg) == "[photo]"
+    assert preview_from_message_dict(message_to_dict(photo_msg)) == "[photo]"
+    assert preview_from_message(service_msg) == "[MessageActionPinMessage]"
+    assert (
+        preview_from_message_dict(message_to_dict(service_msg))
+        == "[MessageActionPinMessage]"
+    )
+
+
+def test_inbox_since_stops_early_after_pinned_and_bounds_scan(
+    config_env, monkeypatch, capsys
+):
+    now = dt.datetime(2026, 7, 6, 12, 0, tzinfo=dt.UTC)
+    old = dt.datetime(2026, 7, 1, 12, 0, tzinfo=dt.UTC)
+
+    pinned_old = _dialog(
+        1, "Pinned Old", unread=1, date=old, top_out=False, top_text="x"
+    )
+    pinned_old.pinned = True
+    recent = _dialog(2, "Recent", unread=1, date=now, top_out=False, top_text="hi")
+    recent.pinned = False
+    unpinned_old = _dialog(
+        3, "Old 1", unread=1, date=old, top_out=False, top_text="old"
+    )
+    unpinned_old.pinned = False
+    never_reached = _dialog(
+        4, "Should Stop Before Me", unread=1, date=now, top_out=False, top_text="nope"
+    )
+    never_reached.pinned = False
+
+    client = PerPeerFakeClient(
+        dialogs=[pinned_old, recent, unpinned_old, never_reached],
+        messages_by_peer={
+            2: [
+                _message(20, text="hi 2", date=now, sender_id=2, sender_name="Recent"),
+                _message(19, text="hi 1", date=now, sender_id=2, sender_name="Recent"),
+                _message(18, text="hi 0", date=now, sender_id=2, sender_name="Recent"),
+            ]
+        },
+    )
+    make_session_fake(monkeypatch, client)
+
+    assert (
+        main(
+            [
+                "--json",
+                "inbox",
+                "--since",
+                "2026-07-05T00:00:00Z",
+                "--per-dialog-limit",
+                "2",
+            ]
+        )
+        == 0
+    )
+    raw = json.loads(capsys.readouterr().out)
+    assert raw["dialogs_matched"] == 1
+    assert raw["dialogs_more"] is False
+    assert raw["messages_more"] is True
+    assert "capped" not in raw
+    assert [m["id"] for m in raw["messages"]] == [20, 19]
+    assert raw["messages"][0]["dialog"]["more"] is True
+    compacted = json.loads(mcp_tools.out(raw))
+    assert compacted["messages_more"] is True
+    assert compacted["chats"]["2"]["more"] is True
+
+    many_read_dialogs = [
+        _dialog(i, f"Chat {i}", unread=0, date=now, top_out=True, top_text="ok")
+        for i in range(1, MAX_DIALOGS_SCAN + 20)
+    ]
+    bounded_client = PerPeerFakeClient(dialogs=many_read_dialogs, messages_by_peer={})
+    make_session_fake(monkeypatch, bounded_client)
+    assert main(["--json", "inbox", "--max-dialogs", "5"]) == 0
+    bounded = json.loads(capsys.readouterr().out)
+    assert bounded["dialogs_matched"] == 0
+    assert bounded["dialogs_more"] is True
+    assert bounded_client.iter_dialogs_calls[-1]["limit"] == MAX_DIALOGS_SCAN + 1
+
+
+@pytest.mark.real_sqlite
+def test_fast_read_serves_unanswered_with_empty_dialogs_and_invalidates_on_delete(
+    config_env, monkeypatch
+):
+    monkeypatch.setenv("TGCLI_READONLY", "0")
+    db = archive_cmd.db_path("main")
+    db.parent.mkdir(parents=True, exist_ok=True)
+    now = dt.datetime.now(dt.UTC).isoformat()
+    conn = store_mod.connect(db)
+    try:
+        dialogs_cache.ensure_tables(conn)
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO account_sync (id, last_sync_at, gap_json) "
+                "VALUES (1, ?, NULL)",
+                (now,),
+            )
+            store_mod.upsert_message(
+                conn,
+                7,
+                {"id": 100, "date": now, "text": "Reply", "outgoing": True},
+            )
+    finally:
+        conn.close()
+
+    dialogs_cache.save_dialogs(
+        "main",
+        [
+            {
+                "id": 7,
+                "name": "Alice",
+                "kind": "user",
+                "username": "alice",
+                "unread": 0,
+                "mentions": 0,
+                "last_message_at": now,
+                "last_message_out": False,
+                "last_message_preview": "Waiting",
+            },
+            {
+                "id": 8,
+                "name": "Empty Chat",
+                "kind": "user",
+                "username": "empty",
+                "unread": 0,
+                "mentions": 0,
+                "last_message_at": None,
+                "last_message_out": None,
+                "last_message_preview": None,
+            },
+            {
+                "id": -1002,
+                "name": "News",
+                "kind": "channel",
+                "username": "news",
+                "unread": 2,
+                "mentions": 0,
+                "last_message_at": now,
+                "last_message_out": False,
+                "last_message_preview": "Breaking",
+            },
+        ],
+        fetched_limit=10,
+        has_more=False,
+    )
+
+    cached = fast_read.try_dialogs("main", limit=10, unanswered_only=True)
+    assert cached is not None
+    assert [row["id"] for row in cached["dialogs"]] == [7]
+
+    conn = store_mod.connect(db)
+    try:
+        with conn:
+            live_push._touch_cached_dialogs(
+                conn,
+                [
+                    {
+                        "type": "message_new",
+                        "peer": 7,
+                        "message": {
+                            "id": 100,
+                            "date": "2099-01-01T00:00:00+00:00",
+                            "outgoing": True,
+                            "text": "",
+                            "media_kind": "photo",
+                        },
+                    }
+                ],
+            )
+    finally:
+        conn.close()
+
+    after_reply = fast_read.try_dialogs("main", limit=10, unanswered_only=True)
+    assert after_reply is not None
+    assert after_reply["dialogs"] == []
+    all_cached = fast_read.try_dialogs("main", limit=10)
+    assert all_cached is not None
+    alice_row = next(row for row in all_cached["dialogs"] if row["id"] == 7)
+    assert alice_row["last_message_out"] is True
+    assert alice_row["last_message_preview"] == "[photo]"
+
+    conn = store_mod.connect(db)
+    try:
+        with conn:
+            live_push._touch_cached_dialogs(
+                conn,
+                [{"type": "message_delete", "peer": None, "ids": [100]}],
+            )
+    finally:
+        conn.close()
+
+    assert fast_read.try_dialogs("main", limit=10, unanswered_only=True) is None

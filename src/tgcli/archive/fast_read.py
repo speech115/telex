@@ -384,7 +384,8 @@ def _cached_dialogs(
         return None
     if unanswered_only:
         missing_dir = conn.execute(
-            "SELECT 1 FROM dialogs_cache WHERE last_message_out IS NULL LIMIT 1"
+            "SELECT 1 FROM dialogs_cache "
+            "WHERE last_message_at IS NOT NULL AND last_message_out IS NULL LIMIT 1"
         ).fetchone()
         if missing_dir is not None:
             return None
@@ -393,6 +394,8 @@ def _cached_dialogs(
     params: list[Any] = [kind, kind]
     if unanswered_only:
         clauses.append("last_message_out = 0")
+        if kind is None:
+            clauses.append("kind != 'channel'")
     if excluded:
         placeholders = ",".join("?" for _ in excluded)
         clauses.append(f"kind NOT IN ({placeholders})")
