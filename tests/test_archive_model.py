@@ -50,8 +50,8 @@ def test_explorer_finds_the_edit_that_moved_a_chats_range(monkeypatch):
 def test_explorer_finds_the_first_sync_that_skipped_backfilled_chats(monkeypatch):
     dialogs_behind = sync_mod._dialogs_behind
 
-    async def not_on_the_first_sync(tg, conn, *, stored_only=False):
-        return [] if stored_only else await dialogs_behind(tg, conn)
+    async def not_on_the_first_sync(tg, conn, *, stored_only=False, **kwargs):
+        return [] if stored_only else await dialogs_behind(tg, conn, **kwargs)
 
     monkeypatch.setattr(sync_mod, "_dialogs_behind", not_on_the_first_sync)
 

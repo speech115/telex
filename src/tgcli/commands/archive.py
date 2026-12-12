@@ -164,14 +164,17 @@ def list_scope(alias: str, config: Config | None = None) -> dict:
 
 
 def status(alias: str, config: Config | None = None) -> dict:
-    denied = safety.denied_peers(config.deny_chats if config is not None else None)
+    deny_chats = config.deny_chats if config is not None else None
+    denied = safety.denied_peers(deny_chats)
     with store_mod.reading(db_path(alias, config)):
         conn = _open_existing(alias, config, verify=False)
         try:
             meta = store_mod.require_bound_alias(conn, alias)
-            counts = store_mod.counts(conn)
-            transcript_status = store_mod.transcript_status_counts(conn)
-            transcript_errors = store_mod.transcript_errors(conn)
+            counts = store_mod.counts(conn, deny_chats=deny_chats)
+            transcript_status = store_mod.transcript_status_counts(
+                conn, deny_chats=deny_chats
+            )
+            transcript_errors = store_mod.transcript_errors(conn, deny_chats=deny_chats)
             dialogs = [
                 {key: value for key, value in row.items() if key != "channel_pts"}
                 for row in store_mod.list_sync_state(conn)
@@ -281,6 +284,7 @@ async def backfill(
                 account_dir=account_dir(alias, config),
                 limit=limits.default("sync", "--max-media"),
                 should_stop=should_stop,
+                deny_chats=config.deny_chats if config is not None else None,
             )
             data["remaining"] = bool(
                 any(item["more"] for item in data["dialogs"])
@@ -359,6 +363,7 @@ def transcribe(
                     limit=limit,
                     max_attempts=max_attempts,
                     should_stop=should_stop,
+                    deny_chats=config.deny_chats if config is not None else None,
                 )
         finally:
             conn.close()

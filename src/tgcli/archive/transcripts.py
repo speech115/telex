@@ -6,8 +6,17 @@ import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
+from tgcli import safety
 from tgcli.archive.schema import NO_TRANSCRIPT_MARKER, fold_yo
 from tgcli.errors import PolicyError
+
+
+def _not_denied_clause(
+    column: str, deny_chats: frozenset[int] | None
+) -> tuple[str, list[int]]:
+    denied = sorted(safety.denied_peers(deny_chats))
+    placeholders = ", ".join("?" for _ in denied)
+    return f"{column} NOT IN ({placeholders})", denied
 
 
 def _transcript_text(conn: sqlite3.Connection, peer_id: int, message_id: int) -> str:
@@ -103,8 +112,13 @@ def _transcript_row(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def list_transcript_queue(
-    conn: sqlite3.Connection, *, limit: int, max_attempts: int
+    conn: sqlite3.Connection,
+    *,
+    limit: int,
+    max_attempts: int,
+    deny_chats: frozenset[int] | None = None,
 ) -> list[dict[str, Any]]:
+    clause, denied = _not_denied_clause("t.peer_id", deny_chats)
     rows = conn.execute(
         "SELECT t.*, m.date "
         "FROM transcripts AS t JOIN messages AS m "
@@ -112,23 +126,30 @@ def list_transcript_queue(
         "WHERE t.status IN ('pending', 'retryable') "
         "AND t.media_status = 'done' AND t.media_path IS NOT NULL "
         "AND t.attempts < ? "
+        f"AND {clause} "
         "ORDER BY m.date DESC, t.peer_id DESC, t.message_id DESC LIMIT ?",
-        (max_attempts, limit),
+        [max_attempts, *denied, limit],
     ).fetchall()
     return [_transcript_row(row) | {"date": row["date"]} for row in rows]
 
 
-def exhaust_transcripts(conn: sqlite3.Connection, *, max_attempts: int) -> int:
+def exhaust_transcripts(
+    conn: sqlite3.Connection,
+    *,
+    max_attempts: int,
+    deny_chats: frozenset[int] | None = None,
+) -> int:
     """Make rows that already spent this run's attempt cap terminal.
 
     A row a run with a higher `--max-attempts` left `retryable` is never
     queued at a lower cap; without this it stays `retryable` for good.
     Returns how many rows became `no_transcript`.
     """
+    clause, denied = _not_denied_clause("peer_id", deny_chats)
     rows = conn.execute(
         "SELECT peer_id, message_id FROM transcripts "
-        "WHERE status IN ('pending', 'retryable') AND attempts >= ?",
-        (max_attempts,),
+        f"WHERE status IN ('pending', 'retryable') AND attempts >= ? AND {clause}",
+        [max_attempts, *denied],
     ).fetchall()
     now = datetime.now(UTC).isoformat()
     for row in rows:
@@ -180,12 +201,17 @@ def record_transcript_failure(
     refresh_fts_row(conn, peer_id, message_id)
 
 
-def transcript_status_counts(conn: sqlite3.Connection) -> dict[str, int]:
+def transcript_status_counts(
+    conn: sqlite3.Connection, *, deny_chats: frozenset[int] | None = None
+) -> dict[str, int]:
+    clause, denied = _not_denied_clause("peer_id", deny_chats)
     counts: dict[str, int] = {}
     for status in ("pending", "retryable", "done", "no_transcript"):
         counts[status] = 0
     rows = conn.execute(
-        "SELECT status, COUNT(*) AS count FROM transcripts GROUP BY status"
+        "SELECT status, COUNT(*) AS count FROM transcripts "
+        f"WHERE {clause} GROUP BY status",
+        denied,
     ).fetchall()
     for row in rows:
         counts[str(row["status"])] = int(row["count"])
@@ -193,14 +219,18 @@ def transcript_status_counts(conn: sqlite3.Connection) -> dict[str, int]:
 
 
 def transcript_errors(
-    conn: sqlite3.Connection, *, limit: int = 20
+    conn: sqlite3.Connection,
+    *,
+    limit: int = 20,
+    deny_chats: frozenset[int] | None = None,
 ) -> list[dict[str, Any]]:
+    clause, denied = _not_denied_clause("peer_id", deny_chats)
     rows = conn.execute(
         "SELECT peer_id, message_id, status, attempts, media_attempts, media_status, "
         "updated_at, last_error "
-        "FROM transcripts WHERE last_error IS NOT NULL "
+        f"FROM transcripts WHERE last_error IS NOT NULL AND {clause} "
         "ORDER BY updated_at DESC, peer_id DESC, message_id DESC LIMIT ?",
-        (limit,),
+        [*denied, limit],
     ).fetchall()
     return [
         {

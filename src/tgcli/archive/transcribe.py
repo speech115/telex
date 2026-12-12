@@ -156,6 +156,7 @@ def run_queue(
     max_attempts: int,
     should_stop: Callable[[], bool] | None = None,
     workers: int = TRANSCRIBE_WORKERS,
+    deny_chats: frozenset[int] | None = None,
 ) -> dict[str, Any]:
     """Drain the newest ready queue rows through the local Parakeet CLI.
 
@@ -166,8 +167,12 @@ def run_queue(
     """
     result = _base_result(limit, max_attempts)
     with conn:
-        store_mod.exhaust_transcripts(conn, max_attempts=max_attempts)
-    rows = store_mod.list_transcript_queue(conn, limit=limit, max_attempts=max_attempts)
+        store_mod.exhaust_transcripts(
+            conn, max_attempts=max_attempts, deny_chats=deny_chats
+        )
+    rows = store_mod.list_transcript_queue(
+        conn, limit=limit, max_attempts=max_attempts, deny_chats=deny_chats
+    )
     result["queued"] = len(rows)
     if not rows:
         return result
@@ -306,6 +311,8 @@ def run_queue(
         if pool is not None:
             pool.shutdown(wait=True)
     result["remaining"] = bool(
-        store_mod.list_transcript_queue(conn, limit=1, max_attempts=max_attempts)
+        store_mod.list_transcript_queue(
+            conn, limit=1, max_attempts=max_attempts, deny_chats=deny_chats
+        )
     )
     return result

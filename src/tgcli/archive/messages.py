@@ -7,6 +7,7 @@ import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
+from tgcli import safety
 from tgcli.archive import transcripts as transcripts_mod
 from tgcli.archive.schema import TRANSCRIBABLE_MEDIA_KINDS, fold_yo
 
@@ -121,12 +122,24 @@ def find_message_peers(
     return [(int(row["peer_id"]), int(row["message_id"])) for row in rows]
 
 
-def counts(conn: sqlite3.Connection) -> dict[str, int]:
+def counts(
+    conn: sqlite3.Connection, *, deny_chats: frozenset[int] | None = None
+) -> dict[str, int]:
+    denied = sorted(safety.denied_peers(deny_chats))
+    placeholders = ", ".join("?" for _ in denied)
+
     def _count(table: str) -> int:
-        return int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
+        return int(
+            conn.execute(
+                f"SELECT COUNT(*) FROM {table} WHERE peer_id NOT IN ({placeholders})",
+                denied,
+            ).fetchone()[0]
+        )
 
     pending = conn.execute(
-        "SELECT COUNT(*) FROM transcripts WHERE status IN ('pending', 'retryable')"
+        "SELECT COUNT(*) FROM transcripts "
+        f"WHERE status IN ('pending', 'retryable') AND peer_id NOT IN ({placeholders})",
+        denied,
     ).fetchone()[0]
     return {
         "messages": _count("messages"),
