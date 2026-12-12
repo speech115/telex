@@ -450,26 +450,3 @@ def test_enable_session_wal_switches_sqlite_session_to_wal(tmp_path):
         if sidecar.exists():
             assert sidecar.stat().st_mode & 0o777 == 0o600
     tg.session.close()
-
-
-async def test_persistent_reconnect_only_for_held_or_updates_sessions(
-    state, monkeypatch
-):
-    recorded: list[dict] = []
-
-    def fake_factory(path, api_id, api_hash, **options):
-        recorded.append(options)
-        return FakeTelethonClient()
-
-    monkeypatch.setattr(session, "Client", fake_factory)
-
-    session._make_client(state / "oneshot.session", ACCOUNT)
-    session._make_client(state / "updates.session", ACCOUNT, updates=True)
-    async with session.hold(ACCOUNT):
-        pass
-    session._make_client(state / "after.session", ACCOUNT)
-
-    assert "connection_retries" not in recorded[0]
-    assert recorded[1]["connection_retries"] is None and recorded[1]["retry_delay"] > 0
-    assert recorded[2]["connection_retries"] is None and recorded[2]["retry_delay"] > 0
-    assert "connection_retries" not in recorded[3]

@@ -81,6 +81,7 @@ def run(coro, timeout):
         task.cancel()
         _, pending = await asyncio.wait({task}, timeout=DRAIN_TIMEOUT)
         if pending:
+            loop.abandon(task)
             output.note(
                 f"deadline: cancelled task did not exit within {DRAIN_TIMEOUT:g}s"
             )

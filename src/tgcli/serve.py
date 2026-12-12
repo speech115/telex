@@ -449,62 +449,22 @@ def _write_shim_meta(config: Config, last_text: str | None = None) -> str:
     return text
 
 
-class _ListenMarker:
+@contextlib.contextmanager
+def _listen_marker(name: str, active: bool) -> Generator[None]:
     """Hold an exclusive flock on `<name>.listen` while a push listener is live."""
-
-    def __init__(self, name: str, active: bool) -> None:
-        self._path = keep_mod.listen_lock_path(name)
-        self._active = active
-        self._handle: IO[str] | None = None
-
-    def set_live(self, live: bool) -> None:
-        if not self._active:
-            return
-        if live:
-            if self._handle is not None:
-                return
-            handle = self._path.open("w")
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                handle.close()
-                raise
-            self._handle = handle
-        else:
-            self.close()
-
-    def close(self) -> None:
-        handle, self._handle = self._handle, None
-        if handle is None:
-            return
+    if not active:
+        yield
+        return
+    marker_path = keep_mod.listen_lock_path(name)
+    handle = marker_path.open("w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
         with contextlib.suppress(OSError):
             fcntl.flock(handle, fcntl.LOCK_UN)
         handle.close()
-        self._path.unlink(missing_ok=True)
-
-    def __enter__(self) -> _ListenMarker:
-        self.set_live(True)
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        self.close()
-
-
-def _listen_marker(name: str, active: bool) -> _ListenMarker:
-    """Hold an exclusive flock on `<name>.listen` while a push listener is live."""
-    return _ListenMarker(name, active)
-
-
-def _listener_connected(listener: Any) -> bool:
-    tg = getattr(listener, "_tg", None)
-    return True if tg is None else bool(tg.is_connected())
-
-
-def _listener_dead(listener: Any) -> bool:
-    tg = getattr(listener, "_tg", None)
-    disconnected = getattr(tg, "disconnected", None) if tg is not None else None
-    done = getattr(disconnected, "done", None)
-    return bool(callable(done) and done())
+        marker_path.unlink(missing_ok=True)
 
 
 def _stop_event(shutdown_event: threading.Event | None) -> threading.Event:
@@ -549,7 +509,7 @@ def keep(
         keep_mod.release_path(name).unlink(missing_ok=True)
         with (
             _holding(account, role, updates=listener is not None) as tg,
-            _listen_marker(name, listener is not None) as marker,
+            _listen_marker(name, listener is not None),
         ):
             path.unlink(missing_ok=True)
             if listener is not None:
@@ -569,7 +529,6 @@ def keep(
                     listener,
                     shutdown_event=stop,
                     started=started,
-                    marker=marker,
                 )
             finally:
                 server.close()
@@ -587,10 +546,9 @@ def _keep_loop(
     *,
     shutdown_event: threading.Event | None = None,
     started: tuple[float, float] | None = None,
-    marker: _ListenMarker | None = None,
 ) -> None:
     stop = shutdown_event or threading.Event()
-    _Keeper(parser, name, listener, stop, started, marker=marker).run(server, idle)
+    _Keeper(parser, name, listener, stop, started).run(server, idle)
 
 
 def _send(conn: socket.socket, payload: dict) -> None:
@@ -617,12 +575,9 @@ class _Keeper:
         listener: Listener | None,
         shutdown: threading.Event,
         started: tuple[float, float] | None,
-        *,
-        marker: _ListenMarker | None = None,
     ) -> None:
         self.parser, self.name, self.listener = parser, name, listener
         self.shutdown = shutdown
-        self.marker = marker
         self.mark = keep_mod.fingerprint()
         self.lock = threading.Lock()
         self.wall, self.mono = started or (time.time(), time.monotonic())
@@ -678,18 +633,10 @@ class _Keeper:
         )
 
     def _listen_step(self, listener: Listener, wall: float, mono: float) -> bool:
-        """Start a due listener tick; False after sleep, code change, or disconnect."""
+        """Start a due listener tick; False after a sleep or a code change."""
         slept = (time.time() - wall) - (time.monotonic() - mono)
-        if (
-            slept > SLEEP_SKEW_SECONDS
-            or keep_mod.fingerprint() != self.mark
-            or _listener_dead(listener)
-        ):
-            if self.marker is not None:
-                self.marker.set_live(False)
+        if slept > SLEEP_SKEW_SECONDS or keep_mod.fingerprint() != self.mark:
             return False
-        if self.marker is not None:
-            self.marker.set_live(_listener_connected(listener))
         self._touch()
         idle_tick = self.tick_thread is None or not self.tick_thread.is_alive()
         if idle_tick and (

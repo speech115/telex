@@ -219,14 +219,17 @@ def test_a_caller_interrupt_lets_the_tasks_finally_finish_its_awaits(
     assert cleaned == ["done"]
 
 
+@pytest.mark.parametrize("mode", ["shared", "oneshot"])
 def test_cancelled_task_ignoring_cancel_returns_within_drain_timeout(
-    shared, monkeypatch, capsys
+    request, monkeypatch, capsys, mode
 ):
     import time
 
     from tgcli import deadline
     from tgcli.errors import CommandTimeoutError
 
+    if mode == "shared":
+        request.getfixturevalue("shared")
     monkeypatch.setattr(loop, "DRAIN_TIMEOUT", 0.05)
     monkeypatch.setattr(deadline, "DRAIN_TIMEOUT", 0.05)
     monkeypatch.setattr(deadline, "GRACE", 0.01)

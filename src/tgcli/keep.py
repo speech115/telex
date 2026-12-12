@@ -157,10 +157,8 @@ def ask(
     conn.settimeout(
         REPLY_WAIT_SECONDS if wait is None else min(wait, REPLY_WAIT_SECONDS)
     )
-    connected = False
     try:
         conn.connect(str(socket_path(name)))
-        connected = True
         conn.sendall(json.dumps(payload, separators=(",", ":")).encode() + b"\n")
         conn.settimeout(wait)
         chunks = []
@@ -170,7 +168,7 @@ def ask(
     except PermissionError:
         raise
     except TimeoutError:
-        if connected:
+        if conn.getpeername():
             raise ReplyTimeout from None
         return None
     except (OSError, ValueError):
