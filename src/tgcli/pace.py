@@ -97,6 +97,7 @@ def save_bucket_interval(
     interval: float,
     *,
     now: float | None = None,
+    durable: bool = True,
 ) -> None:
     """Persist a learned AIMD interval for `(account_alias, bucket)`."""
     path = pace_state_path(account_alias)
@@ -123,7 +124,7 @@ def save_bucket_interval(
     from tgcli import atomic
 
     state_paths.ensure_parent_dir(path)
-    atomic.replace_text(path, json.dumps(data, sort_keys=True), durable=False)
+    atomic.replace_text(path, json.dumps(data, sort_keys=True), durable=durable)
     state_paths.restrict_file(path)
 
 
@@ -188,9 +189,11 @@ class Pace:
     def interval(self) -> float:
         return self._interval
 
-    def _persist(self) -> None:
+    def _persist(self, *, durable: bool = True) -> None:
         if self._adaptive and self._account_alias and self._bucket:
-            save_bucket_interval(self._account_alias, self._bucket, self._interval)
+            save_bucket_interval(
+                self._account_alias, self._bucket, self._interval, durable=durable
+            )
 
     def backoff(self, seconds: float = 0.0) -> None:
         """Multiplicatively widen the interval after a FloodWait."""
@@ -229,7 +232,7 @@ class Pace:
             updated = max(self._min_interval, self._interval * self._recover_factor)
             if updated != self._interval:
                 self._interval = updated
-                self._persist()
+                self._persist(durable=False)
 
     def _effective_interval(self, weight: int) -> float:
         if self._per_item_interval <= 0 or weight <= 1:
