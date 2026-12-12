@@ -22,7 +22,7 @@ def _marked_peer_id(source_kind: str, source_peer_id: int) -> int:
     return -(1_000_000_000_000 + source_peer_id)
 
 
-def matches(s: state.CloneState, source: str | None) -> bool:
+def matches(s: state.CloneMeta, source: str | None) -> bool:
     """SOURCE is a kind-marked peer id, else a title substring.
 
     The digit test stays `isdigit()`, not `int()`: int() also accepts `+1`,
@@ -57,6 +57,19 @@ def loaded_meta() -> list[dict[str, Any]]:
         except PolicyError:
             continue
     return rows
+
+
+def loaded_clone_metas() -> list[state.CloneMeta]:
+    """Every validated clone metadata row that loads; unreadable slots are skipped."""
+    loaded = []
+    for clone_id in slot_ids():
+        try:
+            found = state.load_meta(clone_id)
+        except PolicyError:
+            continue
+        if found is not None:
+            loaded.append(found)
+    return loaded
 
 
 def loaded_states() -> list[state.CloneState]:
@@ -127,6 +140,6 @@ def recorded_source_ref(account_user_id: int, source: str):
     return peer(int(found[0]["source_peer_id"]))
 
 
-def source_ref(s: state.CloneState) -> str:
+def source_ref(s: state.CloneMeta) -> str:
     """The clone's source as a kind-marked peer id, the form SOURCE accepts."""
     return str(_marked_peer_id(s.source_kind, s.source_peer_id))

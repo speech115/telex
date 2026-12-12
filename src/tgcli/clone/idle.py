@@ -32,7 +32,7 @@ from telethon.tl import functions, types
 
 from tgcli import chatref
 from tgcli.clone import discussion, lookup, roster, state
-from tgcli.clone.state import CloneState, Comments
+from tgcli.clone.state import CloneMeta, Comments
 
 _PEER_CLASSES = {
     types.InputPeerChannel: ("channel", "channel_id"),
@@ -122,14 +122,14 @@ async def _newest_id(tg, peer, known: dict[int, int] | None = None) -> int | Non
     return max((item.id for item in page.messages), default=0)
 
 
-def _runnable(clone_state: CloneState) -> bool:
+def _runnable(clone_state: CloneMeta) -> bool:
     """Whether a full run would get past its own state checks."""
     return clone_state.destination_peer_id is not None and not (
         clone_state.comments == Comments.ENABLED and not clone_state.discussion_linked
     )
 
 
-async def discussion_peer(tg, clone_state: CloneState):
+async def discussion_peer(tg, clone_state: CloneMeta):
     """The input peer of an enabled clone's discussion group, or None."""
     if (
         clone_state.comments != Comments.ENABLED
@@ -145,7 +145,7 @@ async def discussion_peer(tg, clone_state: CloneState):
 
 
 async def up_to_date(
-    tg, clone_state: CloneState, peer, known: dict[int, int] | None = None
+    tg, clone_state: CloneMeta, peer, known: dict[int, int] | None = None
 ) -> bool:
     """Whether neither the source nor its discussion group is past its cursor.
     ``known`` holds newest ids already read in a batch (``newest_ids``)."""
@@ -173,7 +173,8 @@ async def up_to_date(
     return newest is not None and newest <= clone_state.discussion_cursor
 
 
-def finish(clone_state: CloneState) -> None:
-    clone_state.last_synced_at = datetime.now(UTC).isoformat()
+def finish(clone_state: CloneMeta) -> None:
+    now = datetime.now(UTC).isoformat()
+    clone_state.last_synced_at = now
     clone_state.retry_not_before = None
-    state.save(clone_state)
+    state.finish_idle(clone_state.clone_id, now)

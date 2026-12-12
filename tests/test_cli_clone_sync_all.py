@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from tests.conftest import make_session_fake
 from tests.fakes.clone import CloneSyncClient, message, seed_clone
 from tgcli.cli import main
-from tgcli.clone import state
+from tgcli.clone import state, statedb
 
 
 def _seed_unreachable_clone() -> state.CloneState:
@@ -88,3 +88,51 @@ def test_sync_takes_a_source_or_all_but_not_both(config_env, capsys):
     assert "not allowed with" in capsys.readouterr().err
     assert main(["clone", "sync", "--json"]) != 0
     assert "required" in capsys.readouterr().err
+
+
+def test_sync_all_active_loads_once_and_idle_skips_full_load_and_updates_meta(
+    config_env, monkeypatch, capsys
+):
+    clone_state = seed_clone()
+    client = CloneSyncClient([message(3), message(2)])
+    make_session_fake(monkeypatch, client)
+
+    real_load = statedb.load
+    real_integrity = statedb.integrity_report
+    load_calls = 0
+
+    def _counting_load(db_path):
+        nonlocal load_calls
+        load_calls += 1
+        return real_load(db_path)
+
+    monkeypatch.setattr(statedb, "load", _counting_load)
+    assert main(["clone", "sync", "--all", "--json"]) == 0
+    capsys.readouterr()
+    assert load_calls == 1
+
+    before = state.load(clone_state.clone_id)
+    assert before is not None
+    before.retry_not_before = (datetime.now(UTC) - timedelta(seconds=60)).isoformat()
+    state.save(before)
+
+    def _forbid(*_args, **_kwargs):
+        raise AssertionError("idle sync_all must not run full load or integrity check")
+
+    monkeypatch.setattr(statedb, "load", _forbid)
+    monkeypatch.setattr(statedb, "integrity_report", _forbid)
+
+    assert main(["clone", "sync", "--all", "--json"]) == 0
+    rerun = json.loads(capsys.readouterr().out)
+    assert rerun["clones"][0]["sync"]["up_to_date"] is True
+
+    monkeypatch.setattr(statedb, "load", real_load)
+    monkeypatch.setattr(statedb, "integrity_report", real_integrity)
+    after = state.load(clone_state.clone_id)
+    assert after is not None
+    assert after.last_synced_at is not None
+    assert after.retry_not_before is None
+    assert after.cursor == before.cursor
+    assert after.id_map == before.id_map
+    assert after.source_title == before.source_title
+    assert after.destination_peer_id == before.destination_peer_id

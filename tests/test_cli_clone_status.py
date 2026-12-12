@@ -3,7 +3,7 @@ import json
 import pytest
 
 from tests.fakes.clone import save_under
-from tgcli.clone import state
+from tgcli.clone import state, statedb
 
 
 def _seed(
@@ -181,3 +181,27 @@ def test_status_probes_a_pre_adr_0103_slot_under_its_own_file_name(capsys):
     assert entry["clone_id"] == legacy_id
     assert entry["integrity"] == "ok"
     assert entry["schema_version"] == state.statedb.SCHEMA_VERSION
+
+
+def test_status_reads_meta_and_count_without_full_state_load(monkeypatch, capsys):
+    _seed(
+        100000001,
+        111,
+        "Alpha",
+        dest=222,
+        cursor=5,
+        mapped=[(1, 10), (2, 20)],
+    )
+
+    def _forbid(*_args, **_kwargs):
+        raise AssertionError("status must not run full state load or integrity check")
+
+    monkeypatch.setattr(statedb, "load", _forbid)
+    monkeypatch.setattr(statedb, "integrity_report", _forbid)
+
+    code, out = _run(capsys, ["clone", "status", "--json"])
+    assert code == 0
+    (entry,) = json.loads(out)["clones"]
+    assert entry["copied"] == 2
+    assert entry["cursor"] == 5
+    assert entry["integrity"] == "ok"

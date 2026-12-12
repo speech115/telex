@@ -48,7 +48,7 @@
           "get_me": 1
         },
         "total_requests": 5,
-        "state_saves": 1,
+        "state_saves": 0,
         "completeness": {
           "expected": 312,
           "copied": 312,
