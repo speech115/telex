@@ -1,4 +1,4 @@
-"""Stateless login links, ephemeral DCR, and serialized auth throttling."""
+"""Stateless login links, stateless DCR with caps, and TOTP-first auth."""
 
 import asyncio
 import json
@@ -70,23 +70,29 @@ def _asgi(app, method: str, path: str, **kwargs):
     return asyncio.run(_asgi_async(app, method, path, **kwargs))
 
 
-def _register(app, name: str = "c") -> tuple[int, dict]:
-    payload = json.dumps(
-        {
-            "client_name": name,
-            "redirect_uris": [REDIRECT],
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"],
-        }
-    ).encode()
+def _register(
+    app,
+    name: str = "c",
+    *,
+    redirect_uris: list[str] | None = None,
+    scope: str | None = None,
+) -> tuple[int, dict]:
+    doc: dict = {
+        "client_name": name,
+        "redirect_uris": redirect_uris if redirect_uris is not None else [REDIRECT],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+    }
+    if scope is not None:
+        doc["scope"] = scope
     status, _, raw = _asgi(
         app,
         "POST",
         "/register",
-        body=payload,
+        body=json.dumps(doc).encode(),
         headers={"content-type": "application/json"},
     )
-    return status, json.loads(raw)
+    return status, json.loads(raw) if raw.startswith(b"{") else {}
 
 
 def _start_authorize(app, client_id: str) -> tuple[int, str, str | None]:
@@ -116,16 +122,35 @@ def _post_login(app, req: str, password: str, totp: str):
     )
 
 
+def _post_token(app, params: dict[str, str]) -> tuple[int, dict]:
+    status, _, raw = _asgi(
+        app,
+        "POST",
+        "/token",
+        body=urlencode(params).encode(),
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    return status, json.loads(raw)
+
+
 @pytest.fixture()
 def oauth_env(tmp_path, monkeypatch):
     monkeypatch.setattr(auth, "CONFIG", tmp_path / "config")
     monkeypatch.setattr(auth, "STATE", tmp_path / "state")
-    monkeypatch.setattr(auth, "FAILURE_DELAY", 0)
     secret = pyotp.random_base32()
     auth.setup_owner(PASS, secret)
     server = telex_mcp.build(URL)
     app = telex_mcp.http_app(server, URL, 8765)
     return app, server._auth_server_provider, secret
+
+
+@pytest.mark.parametrize(
+    "bad_req", ["", "no-dot", "abc.🔥", "🔥.abc", "a.b.c"], ids=range(5)
+)
+def test_malformed_and_non_ascii_req_return_400(oauth_env, bad_req):
+    app, _, _ = oauth_env
+    assert _asgi(app, "GET", f"/login?{urlencode({'req': bad_req})}")[0] == 400
+    assert _post_login(app, bad_req, PASS, "000000")[0] == 400
 
 
 def test_stateless_login_survives_flood_and_blocks_replay(oauth_env):
@@ -145,14 +170,40 @@ def test_stateless_login_survives_flood_and_blocks_replay(oauth_env):
     assert _post_login(app, owner_req, PASS, pyotp.TOTP(secret).now())[0] == 400
 
 
-def test_ephemeral_dcr_survives_flood_and_persists_only_on_token(oauth_env):
-    app, provider, secret = oauth_env
-    status, owner = _register(app, "owner")
-    assert status == 201 and not provider.path.exists()
+@pytest.mark.parametrize(
+    ("kwargs", "expected"),
+    [
+        ({"name": "x" * (1024 * 1024)}, 413),
+        (
+            {
+                "redirect_uris": [
+                    f"https://c{i}.example/cb"
+                    for i in range(auth.MAX_REDIRECT_URIS + 1)
+                ]
+            },
+            400,
+        ),
+        (
+            {"redirect_uris": ["https://c.example/" + "a" * auth.MAX_REDIRECT_URI_LEN]},
+            400,
+        ),
+        ({"scope": "s" * (auth.MAX_SCOPE_LEN + 1)}, 400),
+    ],
+)
+def test_dcr_rejects_oversized_payloads_and_metadata(oauth_env, kwargs, expected):
+    app, _, _ = oauth_env
+    assert _register(app, **kwargs)[0] == expected
 
-    for i in range(50):
-        assert _register(app, f"junk-{i}")[0] == 201
-    assert not provider.path.exists()
+
+def test_stateless_dcr_persists_on_token_and_refreshes_after_restart(oauth_env):
+    app, provider, secret = oauth_env
+    status, owner = _register(app, "owner-" + "x" * 200)
+    assert status == 201
+    assert len(owner["client_name"]) == auth.MAX_CLIENT_NAME_LEN
+    assert not provider.path.exists() and not provider.db["clients"]
+
+    junk_ids = [_register(app, f"junk-{i}")[1]["client_id"] for i in range(50)]
+    assert not provider.path.exists() and not provider.db["clients"]
 
     auth_st, _, req = _start_authorize(app, owner["client_id"])
     assert auth_st == 302 and req is not None
@@ -160,7 +211,8 @@ def test_ephemeral_dcr_survives_flood_and_persists_only_on_token(oauth_env):
     assert login_st == 302
     code = parse_qs(urlsplit(login_hdrs["location"]).query)["code"][0]
 
-    tok_body = urlencode(
+    tok_st, tok = _post_token(
+        app,
         {
             "grant_type": "authorization_code",
             "code": code,
@@ -168,49 +220,66 @@ def test_ephemeral_dcr_survives_flood_and_persists_only_on_token(oauth_env):
             "client_id": owner["client_id"],
             "client_secret": owner["client_secret"],
             "code_verifier": VERIFIER,
-        }
-    ).encode()
-    tok_st, _, tok_raw = _asgi(
-        app,
-        "POST",
-        "/token",
-        body=tok_body,
-        headers={"content-type": "application/x-www-form-urlencoded"},
+        },
     )
-    assert tok_st == 200 and "access_token" in json.loads(tok_raw)
+    assert tok_st == 200 and "access_token" in tok and "refresh_token" in tok
     persisted = json.loads(provider.path.read_text())["clients"]
     assert list(persisted) == [owner["client_id"]]
 
+    restarted = telex_mcp.http_app(telex_mcp.build(URL), URL, 8765)
+    assert _start_authorize(restarted, junk_ids[0])[0] == 400
+    ref_st, ref = _post_token(
+        restarted,
+        {
+            "grant_type": "refresh_token",
+            "refresh_token": tok["refresh_token"],
+            "client_id": owner["client_id"],
+            "client_secret": owner["client_secret"],
+        },
+    )
+    assert ref_st == 200 and "access_token" in ref
 
-def test_serialized_login_throttling_and_no_hard_lockout(oauth_env, monkeypatch):
+
+def test_wrong_login_flood_never_delays_owner_or_runs_scrypt(oauth_env, monkeypatch):
     app, _, secret = oauth_env
     _, client = _register(app, "owner")
     _, _, req = _start_authorize(app, client["client_id"])
     assert req is not None
 
-    for _ in range(auth.MAX_FAILURES_PER_HOUR):
-        assert _post_login(app, req, "wrong-pass", "000000")[0] == 200
+    scrypt_calls = 0
+    real_check = auth.check_password
 
-    monkeypatch.setattr(auth, "FAILURE_DELAY", 0.05)
-    body = urlencode({"req": req, "password": "wrong-pass", "totp": "000000"}).encode()
+    def counting_check(password: str, stored: str) -> bool:
+        nonlocal scrypt_calls
+        scrypt_calls += 1
+        return real_check(password, stored)
+
+    monkeypatch.setattr(auth, "check_password", counting_check)
     hdrs = {"content-type": "application/x-www-form-urlencoded"}
+    bad_body = urlencode({"req": req, "password": "wrong", "totp": "000000"}).encode()
+    unicode_body = urlencode({"req": req, "password": "wrong", "totp": "🔥"}).encode()
+    good_body = urlencode(
+        {"req": req, "password": PASS, "totp": pyotp.TOTP(secret).now()}
+    ).encode()
 
-    async def burst() -> tuple[float, list[int]]:
+    async def flood_with_owner() -> tuple[float, list[int], int]:
         t0 = time.monotonic()
-        res = await asyncio.gather(
-            *(
-                _asgi_async(app, "POST", "/login", body=body, headers=hdrs)
-                for _ in range(5)
-            )
+        tasks = [
+            _asgi_async(app, "POST", "/login", body=bad_body, headers=hdrs)
+            for _ in range(50)
+        ]
+        tasks.append(
+            _asgi_async(app, "POST", "/login", body=unicode_body, headers=hdrs)
         )
-        return time.monotonic() - t0, [r[0] for r in res]
+        tasks.append(_asgi_async(app, "POST", "/login", body=good_body, headers=hdrs))
+        res = await asyncio.gather(*tasks)
+        return time.monotonic() - t0, [r[0] for r in res[:-1]], res[-1][0]
 
-    elapsed, statuses = asyncio.run(burst())
-    assert statuses == [200] * 5
-    assert elapsed >= 0.2
-
-    owner_st, owner_hdrs, _ = _post_login(app, req, PASS, pyotp.TOTP(secret).now())
-    assert owner_st == 302 and "code=" in owner_hdrs["location"]
+    elapsed, bad_statuses, owner_status = asyncio.run(flood_with_owner())
+    assert bad_statuses == [400] * 51
+    assert owner_status == 302
+    assert scrypt_calls == 1
+    assert elapsed < 2.0
 
 
 def test_totp_advances_on_wrong_password_and_never_locks_owner(oauth_env, monkeypatch):
@@ -223,9 +292,9 @@ def test_totp_advances_on_wrong_password_and_never_locks_owner(oauth_env, monkey
     monkeypatch.setattr(auth.time, "time", lambda: t0)
     totp = pyotp.TOTP(secret)
     code_now = totp.at(int(t0))
-    for _ in range(auth.MAX_FAILURES_PER_HOUR + 1):
-        assert _post_login(app, req, "wrong-pass", code_now)[0] == 200
+    assert _post_login(app, req, "wrong-pass", code_now)[0] == 400
     assert provider.last_totp == int(t0 // totp.interval)
+    assert _post_login(app, req, PASS, code_now)[0] == 400
 
     monkeypatch.setattr(auth.time, "time", lambda: t0 + 30)
     owner_st, owner_hdrs, _ = _post_login(app, req, PASS, totp.at(int(t0 + 30)))
@@ -241,7 +310,9 @@ def test_prune_preserves_legacy_active_and_recent_clients(oauth_env):
         _, info = _register(app, f"c{i}")
         cid = info["client_id"]
         ids.append(cid)
-        provider.db["clients"][cid] = provider.ephemeral_clients.pop(cid)[1]
+        decoded = provider._decode_client(cid)
+        assert decoded is not None
+        provider.db["clients"][cid] = decoded.model_dump(mode="json")
     for cid in ids[:3]:
         provider.db["clients"][cid]["last_used_at"] = old_ts
     provider.db["access"]["tok-a"] = {

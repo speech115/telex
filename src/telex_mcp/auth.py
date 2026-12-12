@@ -1,6 +1,5 @@
 """OAuth for one owner: connectors register, owner logs in via password + TOTP."""
 
-import asyncio
 import base64
 import hashlib
 import hmac
@@ -18,6 +17,7 @@ from mcp.server.auth.provider import (
     AuthorizationParams,
     IdentityAssertionParams,
     RefreshToken,
+    RegistrationError,
     TokenError,
     construct_redirect_uri,
 )
@@ -33,8 +33,11 @@ CODE_TTL = 300
 LOGIN_TTL = 600
 EPHEMERAL_CLIENT_TTL = 900
 CLIENT_IDLE_TTL = 30 * 24 * 3600
-MAX_FAILURES_PER_HOUR = 8
-FAILURE_DELAY = 1.0
+MAX_REGISTER_BODY_BYTES = 8192
+MAX_CLIENT_NAME_LEN = 100
+MAX_REDIRECT_URIS = 5
+MAX_REDIRECT_URI_LEN = 512
+MAX_SCOPE_LEN = 256
 
 
 def digest(token: str) -> str:
@@ -90,8 +93,8 @@ def setup_owner(password: str, totp: str) -> None:
 class OwnerProvider:
     """State: authorized clients and hashed tokens persist in STATE/oauth.json.
 
-    Fresh registrations, login nonces, and codes live in memory, so a restart only
-    forces an unfinished sign-in to start over."""
+    Fresh registrations and login links are stateless HMAC-signed tokens; only
+    used login nonces and post-login auth codes live in memory."""
 
     def __init__(self, issuer: str):
         self.issuer = issuer.rstrip("/")
@@ -103,14 +106,10 @@ class OwnerProvider:
         now = int(time.time())
         for row in self.db["clients"].values():
             row.setdefault("last_used_at", now)
-        self.ephemeral_clients: dict[str, tuple[float, dict[str, Any]]] = {}
         self.codes: dict[str, AuthorizationCode] = {}
-        self.failures: list[float] = []
         self.last_totp = 0
         self._req_key = secrets.token_bytes(32)
         self._used_nonces: dict[str, float] = {}
-        self._auth_lock = asyncio.Lock()
-        self._next_check_at = 0.0
 
     def _prune(self, now: float) -> None:
         for table in ("access", "refresh"):
@@ -128,51 +127,65 @@ class OwnerProvider:
             for cid, row in self.db["clients"].items()
             if cid in active or row.get("last_used_at", now) > cutoff
         }
-        self.ephemeral_clients = {
-            cid: v for cid, v in self.ephemeral_clients.items() if v[0] > now
-        }
 
     def save(self) -> None:
         self._prune(time.time())
         write_private(self.path, self.db)
 
-    def _encode_req(self, client_id: str, params: AuthorizationParams) -> str:
-        payload = {
-            "exp": int(time.time()) + LOGIN_TTL,
-            "nonce": secrets.token_urlsafe(12),
-            "client_id": client_id,
-            "params": params.model_dump(mode="json"),
-        }
+    def _sign(self, purpose: str, payload: dict[str, Any]) -> str:
         raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
         body = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
-        sig = (
-            base64.urlsafe_b64encode(
-                hmac.new(self._req_key, body.encode(), hashlib.sha256).digest()
-            )
-            .rstrip(b"=")
-            .decode("ascii")
-        )
+        mac = hmac.new(
+            self._req_key, f"{purpose}:{body}".encode("ascii"), hashlib.sha256
+        ).digest()
+        sig = base64.urlsafe_b64encode(mac).rstrip(b"=").decode("ascii")
         return f"{body}.{sig}"
 
-    def _decode_req(
-        self, token: str
-    ) -> tuple[float, str, str, AuthorizationParams] | None:
+    def _unsign(self, purpose: str, token: str) -> dict[str, Any] | None:
         parts = token.split(".")
         if len(parts) != 2:
             return None
         body, sig = parts
-        expected = (
-            base64.urlsafe_b64encode(
-                hmac.new(self._req_key, body.encode(), hashlib.sha256).digest()
-            )
-            .rstrip(b"=")
-            .decode("ascii")
-        )
-        if not hmac.compare_digest(sig, expected):
+        try:
+            signed_input = f"{purpose}:{body}".encode("ascii")
+            sig_bytes = sig.encode("ascii")
+        except UnicodeEncodeError:
+            return None
+        expected = base64.urlsafe_b64encode(
+            hmac.new(self._req_key, signed_input, hashlib.sha256).digest()
+        ).rstrip(b"=")
+        if not hmac.compare_digest(sig_bytes, expected):
             return None
         try:
             raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
             data = json.loads(raw.decode("utf-8"))
+        except (TypeError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _derive_secret(self, client_id: str) -> str:
+        return hmac.new(
+            self._req_key, f"secret:{client_id}".encode("ascii"), hashlib.sha256
+        ).hexdigest()
+
+    def _encode_req(self, client_id: str, params: AuthorizationParams) -> str:
+        return self._sign(
+            "req",
+            {
+                "exp": int(time.time()) + LOGIN_TTL,
+                "nonce": secrets.token_urlsafe(12),
+                "client_id": client_id,
+                "params": params.model_dump(mode="json"),
+            },
+        )
+
+    def _decode_req(
+        self, token: str
+    ) -> tuple[float, str, str, AuthorizationParams] | None:
+        data = self._unsign("req", token)
+        if data is None:
+            return None
+        try:
             exp = float(data["exp"])
             nonce = str(data["nonce"])
             client_id = str(data["client_id"])
@@ -185,27 +198,81 @@ class OwnerProvider:
             return None
         return exp, nonce, client_id, params
 
+    def _decode_client(self, client_id: str) -> OAuthClientInformationFull | None:
+        data = self._unsign("client", client_id)
+        if data is None:
+            return None
+        try:
+            iat = int(data["iat"])
+            if iat + EPHEMERAL_CLIENT_TTL <= time.time():
+                return None
+            method = str(data["m"])
+            secret = self._derive_secret(client_id) if method != "none" else None
+            return OAuthClientInformationFull.model_validate(
+                {
+                    "client_id": client_id,
+                    "client_id_issued_at": iat,
+                    "client_secret": secret,
+                    "client_secret_expires_at": 0 if secret is not None else None,
+                    "redirect_uris": data["r"],
+                    "grant_types": data["g"],
+                    "response_types": data["rt"],
+                    "token_endpoint_auth_method": method,
+                    "client_name": data.get("n"),
+                    "scope": data.get("s"),
+                }
+            )
+        except (KeyError, TypeError, ValueError):
+            return None
+
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         raw = self.db["clients"].get(client_id)
         if raw is not None:
             return OAuthClientInformationFull.model_validate(raw)
-        ephemeral = self.ephemeral_clients.get(client_id)
-        if ephemeral is None:
-            return None
-        if ephemeral[0] <= time.time():
-            self.ephemeral_clients.pop(client_id, None)
-            return None
-        return OAuthClientInformationFull.model_validate(ephemeral[1])
+        return self._decode_client(client_id)
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        now = time.time()
-        self.ephemeral_clients = {
-            cid: v for cid, v in self.ephemeral_clients.items() if v[0] > now
-        }
-        self.ephemeral_clients[client_info.client_id] = (
-            now + EPHEMERAL_CLIENT_TTL,
-            client_info.model_dump(mode="json"),
+        uris = client_info.redirect_uris or []
+        if not uris or len(uris) > MAX_REDIRECT_URIS:
+            raise RegistrationError(
+                "invalid_redirect_uri",
+                f"redirect_uris must contain 1 to {MAX_REDIRECT_URIS} URIs",
+            )
+        if any(len(str(u)) > MAX_REDIRECT_URI_LEN for u in uris):
+            raise RegistrationError(
+                "invalid_redirect_uri",
+                f"redirect_uri exceeds {MAX_REDIRECT_URI_LEN} characters",
+            )
+        if client_info.scope and len(client_info.scope) > MAX_SCOPE_LEN:
+            raise RegistrationError(
+                "invalid_client_metadata",
+                f"scope exceeds {MAX_SCOPE_LEN} characters",
+            )
+        iat = client_info.client_id_issued_at or int(time.time())
+        name = (
+            client_info.client_name[:MAX_CLIENT_NAME_LEN]
+            if client_info.client_name
+            else None
         )
+        method = client_info.token_endpoint_auth_method or "client_secret_post"
+        signed_id = self._sign(
+            "client",
+            {
+                "iat": iat,
+                "j": secrets.token_urlsafe(6),
+                "r": [str(u) for u in uris],
+                "g": list(client_info.grant_types),
+                "rt": list(client_info.response_types),
+                "m": method,
+                "n": name,
+                "s": client_info.scope,
+            },
+        )
+        client_info.client_id = signed_id
+        client_info.client_id_issued_at = iat
+        client_info.client_name = name
+        if method != "none":
+            client_info.client_secret = self._derive_secret(signed_id)
 
     async def authorize(
         self, client: OAuthClientInformationFull, params: AuthorizationParams
@@ -238,12 +305,13 @@ class OwnerProvider:
         }
         self.db["access"][digest(access)] = {**grant, "expires_at": now + ACCESS_TTL}
         self.db["refresh"][digest(refresh)] = {**grant, "expires_at": now + REFRESH_TTL}
-        ephemeral = self.ephemeral_clients.pop(client_id, None)
-        if ephemeral is not None:
-            row = ephemeral[1]
-            row["last_used_at"] = now
-            self.db["clients"][client_id] = row
-        elif client_id in self.db["clients"]:
+        if client_id not in self.db["clients"]:
+            client = self._decode_client(client_id)
+            if client is not None:
+                row = client.model_dump(mode="json")
+                row["last_used_at"] = now
+                self.db["clients"][client_id] = row
+        else:
             self.db["clients"][client_id]["last_used_at"] = now
         self.save()
         return OAuthToken(
@@ -308,44 +376,27 @@ class OwnerProvider:
             "The JWT bearer grant is not supported by this authorization server",
         )
 
-    async def check_owner(self, password: str, code: str) -> bool:
-        async with self._auth_lock:
-            now = time.time()
-            self.failures = [t for t in self.failures if t > now - 3600]
-            throttled = (
-                len(self.failures) >= MAX_FAILURES_PER_HOUR and FAILURE_DELAY > 0
-            )
-            if throttled:
-                wait = self._next_check_at - time.monotonic()
-                if wait > 0:
-                    await asyncio.sleep(wait)
-                now = time.time()
-                self._next_check_at = time.monotonic() + FAILURE_DELAY
-            import pyotp
+    def check_owner(self, password: str, code: str) -> bool:
+        import pyotp
 
-            totp = pyotp.TOTP(self.owner["totp_secret"])
-            counter = int(now // totp.interval)
-            matched = next(
-                (
-                    c
-                    for c in (counter - 1, counter, counter + 1)
-                    if c > self.last_totp
-                    and hmac.compare_digest(totp.generate_otp(c), code.strip())
-                ),
-                None,
-            )
-            if matched is not None:
-                self.last_totp = matched
-                if check_password(password, self.owner["password_scrypt"]):
-                    return True
-            self.failures.append(now)
-            if (
-                not throttled
-                and len(self.failures) >= MAX_FAILURES_PER_HOUR
-                and FAILURE_DELAY > 0
-            ):
-                self._next_check_at = time.monotonic() + FAILURE_DELAY
+        totp = pyotp.TOTP(self.owner["totp_secret"])
+        counter = int(time.time() // totp.interval)
+        code_bytes = code.strip().encode("utf-8")
+        matched = next(
+            (
+                c
+                for c in (counter - 1, counter, counter + 1)
+                if c > self.last_totp
+                and hmac.compare_digest(
+                    totp.generate_otp(c).encode("ascii"), code_bytes
+                )
+            ),
+            None,
+        )
+        if matched is None:
             return False
+        self.last_totp = matched
+        return check_password(password, self.owner["password_scrypt"])
 
     async def login(self, request: Request) -> Response:
         form = await request.form() if request.method == "POST" else {}
@@ -367,16 +418,10 @@ class OwnerProvider:
         target = html.escape(params.redirect_uri.host or str(params.redirect_uri))
         error = ""
         if request.method == "POST":
-            if await self.check_owner(
+            if self.check_owner(
                 str(form.get("password", "")), str(form.get("totp", ""))
             ):
                 self._used_nonces[nonce] = exp
-                if client_id in self.ephemeral_clients:
-                    e_exp, e_row = self.ephemeral_clients[client_id]
-                    self.ephemeral_clients[client_id] = (
-                        max(e_exp, time.time() + CODE_TTL + 60),
-                        e_row,
-                    )
                 code = secrets.token_urlsafe(32)
                 self.codes[code] = AuthorizationCode(
                     code=code,
@@ -415,6 +460,7 @@ class OwnerProvider:
 <button>Разрешить</button>
 </form>"""
             ),
+            status_code=400 if error else 200,
             headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"},
         )
 

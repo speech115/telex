@@ -15,7 +15,10 @@ from mcp.server.auth.settings import (
     RevocationOptions,
 )
 from mcp.server.mcpserver import MCPServer
-from mcp.server.transport_security import TransportSecuritySettings
+from mcp.server.transport_security import (
+    RequestBodyLimitMiddleware,
+    TransportSecuritySettings,
+)
 from starlette.routing import Route
 
 from . import auth, events_ext, skill_catalog, tasks, tools
@@ -281,12 +284,18 @@ def http_app(server: MCPServer, public_url: str, port: int):
             tools.worker.stop()
 
     app.router.lifespan_context = lifespan
+    mcp_wrapped = False
     for route in app.router.routes:
-        if (
-            isinstance(route, Route)
-            and route.path == "/mcp"
-            and isinstance(route.endpoint, RequireAuthMiddleware)
-        ):
+        if not isinstance(route, Route):
+            continue
+        if route.path == "/register":
+            ep = route.endpoint
+            while hasattr(ep, "app"):
+                if isinstance(ep, RequestBodyLimitMiddleware):
+                    ep.max_body_size = auth.MAX_REGISTER_BODY_BYTES
+                    break
+                ep = ep.app
+        elif route.path == "/mcp" and isinstance(route.endpoint, RequireAuthMiddleware):
             route.endpoint.app = _AdvertiseEventsCapability(route.endpoint.app)
-            return app
-    return _AdvertiseEventsCapability(app)
+            mcp_wrapped = True
+    return app if mcp_wrapped else _AdvertiseEventsCapability(app)
