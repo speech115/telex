@@ -456,7 +456,7 @@ def test_subscriber_drops_oldest_and_counts_lag():
             sub.offer({"seq": seq})
         assert sub.dropped == 2
         sub.drop_through(1)
-        assert sub.dropped == 2
+        assert sub.dropped == 1
         sub.drop_through(2)
         assert sub.dropped == 0
         assert [sub.queue.get_nowait()["seq"] for _ in range(2)] == [3, 4]
@@ -552,6 +552,17 @@ def test_bus_close_cancels_connected_clients(env):
         writer.close()
         await bus.close()
 
+        for idx in range(1, 2001):
+            _append(store, idx, data={"message": {"id": idx, "text": "x" * 1024}})
+        bus = events_mod.EventBus(store)
+        sock = await bus.start_unix(env / "ev2.sock")
+        _, stalled = await _session(sock, b'{"since_seq": 0}\n')
+        await _until(lambda: bus._subscribers)
+        await asyncio.sleep(0.1)
+        await asyncio.wait_for(bus.close(), timeout=1.0)
+        assert not bus._client_tasks and not bus._subscribers
+        stalled.close()
+
     asyncio.run(scenario())
 
 
@@ -581,8 +592,9 @@ def test_socket_replay_paginates_past_1000_events(env):
     asyncio.run(scenario())
 
 
-def test_socket_replay_clears_replayed_queue_lag(env, monkeypatch):
-    backlog, burst = 1005, events_mod.SUBSCRIBER_QUEUE_MAX + 44
+@pytest.mark.parametrize("backlog", [1005, 500])
+def test_socket_replay_clears_replayed_queue_lag(env, monkeypatch, backlog):
+    burst = events_mod.SUBSCRIBER_QUEUE_MAX + 44
     store = events_mod.EventStore()
     for idx in range(1, backlog + 1):
         _append(store, idx)
