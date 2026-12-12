@@ -7,14 +7,18 @@ import json
 import os
 import secrets
 import time
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
     AuthorizationParams,
+    AuthorizeError,
     IdentityAssertionParams,
     RefreshToken,
+    RegistrationError,
     TokenError,
     construct_redirect_uri,
 )
@@ -29,6 +33,60 @@ REFRESH_TTL = 90 * 24 * 3600
 CODE_TTL = 300
 LOGIN_TTL = 600
 MAX_FAILURES_PER_HOUR = 8
+MAX_LOGIN_ATTEMPTS_PER_REQUEST = 3
+MAX_PENDING_LOGINS = 64
+MAX_TRACKED_IPS = 1024
+MAX_REGISTRATIONS_PER_HOUR = 10
+MAX_CLIENTS = 32
+CLIENT_IDLE_TTL = 24 * 3600
+
+
+def client_ip(scope: Mapping[str, Any]) -> str:
+    """Verified client IP; trusts X-Forwarded-For only if TG_MCP_TRUST_PROXY allows."""
+    client = scope.get("client")
+    peer = client[0] if client else "unknown"
+    raw = os.environ.get("TG_MCP_TRUST_PROXY", "").strip()
+    if not raw or raw.lower() in {"0", "false", "no", "off"}:
+        return peer
+    trusted = (
+        {"127.0.0.1", "::1"}
+        if raw.lower() in {"1", "true", "yes", "on"}
+        else {p.strip() for p in raw.split(",") if p.strip()}
+    )
+    if peer not in trusted:
+        return peer
+    xff = [
+        p.strip()
+        for key, value in scope.get("headers", ())
+        if key.lower() == b"x-forwarded-for"
+        for p in value.decode("latin1").split(",")
+        if p.strip()
+    ]
+    for ip in reversed(xff):
+        if ip not in trusted:
+            return ip
+    return xff[0] if xff else peer
+
+
+def _recent_hits(
+    buckets: dict[str, list[float]], ip: str, cutoff: float
+) -> list[float]:
+    recent = [t for t in buckets.get(ip, ()) if t > cutoff]
+    if recent:
+        buckets[ip] = recent
+    else:
+        buckets.pop(ip, None)
+    return recent
+
+
+def _record_hit(
+    buckets: dict[str, list[float]], ip: str, now: float, recent: list[float]
+) -> None:
+    buckets.pop(ip, None)
+    recent.append(now)
+    buckets[ip] = recent
+    while len(buckets) > MAX_TRACKED_IPS:
+        buckets.pop(next(iter(buckets)))
 
 
 def digest(token: str) -> str:
@@ -94,25 +152,59 @@ class OwnerProvider:
         self.db = json.loads(self.path.read_text()) if self.path.exists() else {}
         for table in ("clients", "access", "refresh"):
             self.db.setdefault(table, {})
-        self.pending: dict[str, tuple[float, str, AuthorizationParams]] = {}
+        self.pending: dict[str, tuple[float, str, AuthorizationParams, int]] = {}
         self.codes: dict[str, AuthorizationCode] = {}
-        self.failures: list[float] = []
+        self.failures: dict[str, list[float]] = {}
+        self.registrations: dict[str, list[float]] = {}
         self.last_totp = 0
 
-    def save(self) -> None:
-        now = time.time()
+    def _prune(self, now: float) -> None:
         for table in ("access", "refresh"):
             self.db[table] = {
                 k: v for k, v in self.db[table].items() if v["expires_at"] > now
             }
+        active = {
+            v["client_id"]
+            for table in ("access", "refresh")
+            for v in self.db[table].values()
+        }
+        cutoff = now - CLIENT_IDLE_TTL
+        self.db["clients"] = {
+            cid: row
+            for cid, row in self.db["clients"].items()
+            if cid in active
+            or (row.get("last_used_at") or row.get("client_id_issued_at") or 0) > cutoff
+        }
+
+    def save(self) -> None:
+        self._prune(time.time())
         write_private(self.path, self.db)
+
+    def allow_registration(self, ip: str) -> bool:
+        now = time.time()
+        recent = _recent_hits(self.registrations, ip, now - 3600)
+        if len(recent) >= MAX_REGISTRATIONS_PER_HOUR:
+            return False
+        _record_hit(self.registrations, ip, now, recent)
+        return True
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         raw = self.db["clients"].get(client_id)
         return OAuthClientInformationFull.model_validate(raw) if raw else None
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        self.db["clients"][client_info.client_id] = client_info.model_dump(mode="json")
+        now = time.time()
+        self._prune(now)
+        if (
+            client_info.client_id not in self.db["clients"]
+            and len(self.db["clients"]) >= MAX_CLIENTS
+        ):
+            raise RegistrationError(
+                "invalid_client_metadata", "maximum registered clients reached"
+            )
+        row = client_info.model_dump(mode="json")
+        row["last_used_at"] = int(now)
+        self.db["clients"][client_info.client_id] = row
         self.save()
 
     async def authorize(
@@ -120,8 +212,12 @@ class OwnerProvider:
     ) -> str:
         now = time.time()
         self.pending = {k: v for k, v in self.pending.items() if v[0] > now}
+        if len(self.pending) >= MAX_PENDING_LOGINS:
+            raise AuthorizeError(
+                "temporarily_unavailable", "too many pending login requests"
+            )
         request_id = secrets.token_urlsafe(24)
-        self.pending[request_id] = (now + LOGIN_TTL, client.client_id, params)
+        self.pending[request_id] = (now + LOGIN_TTL, client.client_id, params, 0)
         return f"{self.issuer}/login?req={request_id}"
 
     async def load_authorization_code(
@@ -149,6 +245,8 @@ class OwnerProvider:
         }
         self.db["access"][digest(access)] = {**grant, "expires_at": now + ACCESS_TTL}
         self.db["refresh"][digest(refresh)] = {**grant, "expires_at": now + REFRESH_TTL}
+        if client_id in self.db["clients"]:
+            self.db["clients"][client_id]["last_used_at"] = now
         self.save()
         return OAuthToken(
             access_token=access,
@@ -208,10 +306,10 @@ class OwnerProvider:
             "The JWT bearer grant is not supported by this authorization server",
         )
 
-    def check_owner(self, password: str, code: str) -> bool:
+    def check_owner(self, password: str, code: str, ip: str = "unknown") -> bool:
         now = time.time()
-        self.failures = [t for t in self.failures if t > now - 3600]
-        if len(self.failures) >= MAX_FAILURES_PER_HOUR:
+        recent = _recent_hits(self.failures, ip, now - 3600)
+        if len(recent) >= MAX_FAILURES_PER_HOUR:
             return False
         import pyotp
 
@@ -231,7 +329,7 @@ class OwnerProvider:
         ):
             self.last_totp = matched
             return True
-        self.failures.append(now)
+        _record_hit(self.failures, ip, now, recent)
         return False
 
     async def login(self, request: Request) -> Response:
@@ -239,18 +337,21 @@ class OwnerProvider:
         request_id = str(form.get("req") or request.query_params.get("req", ""))
         entry = self.pending.get(request_id)
         if not entry or entry[0] < time.time():
+            self.pending.pop(request_id, None)
             return HTMLResponse(
                 page("Ссылка входа устарела. Начни подключение заново."),
                 status_code=400,
             )
-        _, client_id, params = entry
+        expires_at, client_id, params, attempts = entry
         client = await self.get_client(client_id)
         name = html.escape(client.client_name or client_id if client else client_id)
         target = html.escape(params.redirect_uri.host or str(params.redirect_uri))
         error = ""
         if request.method == "POST":
             if self.check_owner(
-                str(form.get("password", "")), str(form.get("totp", ""))
+                str(form.get("password", "")),
+                str(form.get("totp", "")),
+                client_ip(request.scope),
             ):
                 del self.pending[request_id]
                 code = secrets.token_urlsafe(32)
@@ -273,6 +374,14 @@ class OwnerProvider:
                     ),
                     status_code=302,
                 )
+            attempts += 1
+            if attempts >= MAX_LOGIN_ATTEMPTS_PER_REQUEST:
+                self.pending.pop(request_id, None)
+                return HTMLResponse(
+                    page("Слишком много попыток. Начни подключение заново."),
+                    status_code=400,
+                )
+            self.pending[request_id] = (expires_at, client_id, params, attempts)
             error = "<p class=err>Неверный пароль или код.</p>"
         return HTMLResponse(
             page(

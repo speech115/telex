@@ -225,6 +225,42 @@ class _AdvertiseEventsCapability:
         await self.app(scope, replay_receive, capture_send)
 
 
+class _RateLimitRegister:
+    """ASGI middleware rate-limiting POST /register per client IP."""
+
+    def __init__(self, app, provider: auth.OwnerProvider):
+        self.app = app
+        self.provider = provider
+
+    async def __call__(self, scope, receive, send):
+        if (
+            scope["type"] == "http"
+            and scope.get("method") == "POST"
+            and not self.provider.allow_registration(auth.client_ip(scope))
+        ):
+            body = json.dumps(
+                {
+                    "error": "invalid_client_metadata",
+                    "error_description": "too many registration requests",
+                }
+            ).encode("utf-8")
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 429,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode("ascii")),
+                        (b"cache-control", b"no-store"),
+                        (b"retry-after", b"3600"),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": body, "more_body": False})
+            return
+        await self.app(scope, receive, send)
+
+
 def main() -> None:
     """Run the MCP HTTP server or read password + TOTP on stdin for `setup`."""
     command = sys.argv[1] if len(sys.argv) > 1 else "serve"
@@ -281,12 +317,20 @@ def http_app(server: MCPServer, public_url: str, port: int):
             tools.worker.stop()
 
     app.router.lifespan_context = lifespan
+    provider = getattr(server, "_auth_server_provider", None)
+    wrapped_mcp = False
     for route in app.router.routes:
         if (
+            isinstance(route, Route)
+            and route.path == "/register"
+            and isinstance(provider, auth.OwnerProvider)
+        ):
+            route.app = route.endpoint = _RateLimitRegister(route.app, provider)
+        elif (
             isinstance(route, Route)
             and route.path == "/mcp"
             and isinstance(route.endpoint, RequireAuthMiddleware)
         ):
             route.endpoint.app = _AdvertiseEventsCapability(route.endpoint.app)
-            return app
-    return _AdvertiseEventsCapability(app)
+            wrapped_mcp = True
+    return app if wrapped_mcp else _AdvertiseEventsCapability(app)
