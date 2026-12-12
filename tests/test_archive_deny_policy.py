@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 from datetime import UTC, datetime
 from unittest import mock
@@ -151,7 +150,7 @@ def test_apply_events_skips_service_and_denied_chats(deny_db):
     assert store_mod.get_sync_state(deny_db, DENIED) is None
 
 
-def test_dialogs_behind_and_scoped_skip_service_and_denied_chats(deny_db):
+async def test_dialogs_behind_and_scoped_skip_service_and_denied_chats(deny_db):
     users = _users()
     dialogs = [
         ns(
@@ -166,30 +165,23 @@ def test_dialogs_behind_and_scoped_skip_service_and_denied_chats(deny_db):
     ]
     assert [sync_mod._scoped(deny_db, u.id) for u in users] == [False, False, True]
     behind = sync_mod._dialogs_behind(archive_client(dialogs=dialogs), deny_db)
-    assert asyncio.run(behind) == [7]
+    assert await behind == [7]
 
 
-def test_backfill_skips_and_refuses_service_and_denied_chats(deny_db):
+async def test_backfill_skips_and_refuses_service_and_denied_chats(deny_db):
     *refused, alice = _users()
     client = archive_client(
         dialogs=[ns(id=u.id, entity=u) for u in (*refused, alice)],
         messages=[archive_msg(text="secret code")],
     )
-    refs, skipped, entities = asyncio.run(
-        backfill_mod.enumerate_private_dialogs(client, deny_db, max_dialogs=10)
+    refs, skipped, entities = await backfill_mod.enumerate_private_dialogs(
+        client, deny_db, max_dialogs=10
     )
     assert (refs, skipped, [e.id for e in entities]) == (["@alice"], 0, [7])
     for user in refused:
         with pytest.raises(PolicyError):
-            asyncio.run(
-                backfill_mod.backfill_one(
-                    client,
-                    deny_db,
-                    str(user.id),
-                    limit=10,
-                    account_user_id=42,
-                    entity=user,
-                )
+            await backfill_mod.backfill_one(
+                client, deny_db, str(user.id), limit=10, account_user_id=42, entity=user
             )
         assert store_mod.get_sync_state(deny_db, user.id) is None
 
@@ -247,7 +239,7 @@ def test_archive_cli_blocks_and_hides_service_and_denied_chats(
     assert [d["peer_id"] for d in status["dialogs"]] == [7]
 
 
-def test_explicit_deny_chats_apply_without_a_config_entry(db, monkeypatch):
+async def test_explicit_deny_chats_apply_without_a_config_entry(db, monkeypatch):
     deny = frozenset({DENIED, DENIED_CHANNEL})
     config = load_config()._replace(deny_chats=deny)
     _seed(db, (DENIED, 1, "DENIED_MARKER", "secret"), (7, 2, "hi", "alice"))
@@ -259,7 +251,7 @@ def test_explicit_deny_chats_apply_without_a_config_entry(db, monkeypatch):
     channel = _denied_channel()
     client = archive_client(entities={"@deniednews": channel, DENIED_CHANNEL: channel})
     with pytest.raises(PolicyError):
-        asyncio.run(archive_cmd.add_chat(client, "main", "@deniednews", config=config))
+        await archive_cmd.add_chat(client, "main", "@deniednews", config=config)
 
     async def poll_channel(tg, input_ch, pts, *, limit):
         events = [_new(DENIED_CHANNEL, 10, "secret")]
@@ -267,7 +259,7 @@ def test_explicit_deny_chats_apply_without_a_config_entry(db, monkeypatch):
 
     monkeypatch.setattr(changes_engine, "poll_channel", poll_channel)
     _scope(db, DENIED_CHANNEL, "deniednews")
-    caught = sync_mod._catch_up_by_difference(
+    caught = await sync_mod._catch_up_by_difference(
         client,
         db,
         DENIED_CHANNEL,
@@ -278,7 +270,7 @@ def test_explicit_deny_chats_apply_without_a_config_entry(db, monkeypatch):
         limit=10,
         deny_chats=deny,
     )
-    assert asyncio.run(caught)["stored"] == 0
+    assert isinstance(caught, dict) and caught["stored"] == 0
     assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 2
 
 
@@ -309,14 +301,14 @@ def test_media_and_transcript_queues_skip_denied_rows(deny_db):
     assert store_mod.transcript_row(deny_db, 7, 3)["status"] == "no_transcript"
 
 
-def test_serve_ignores_denied_archived_channels(deny_db):
+async def test_serve_ignores_denied_archived_channels(deny_db):
     _scope(deny_db, DENIED_CHANNEL, "deniednews")
     _scope(deny_db, ALLOWED_CHANNEL, "allowednews")
     assert serve._archived_channels("main") == frozenset({ALLOWED_CHANNEL})
 
     listener = serve.Listener("main", [])
     listener.channels = frozenset({DENIED_CHANNEL})
-    asyncio.run(listener._push_archive(_channel_post(9), 100.0))
+    await listener._push_archive(_channel_post(9), 100.0)
     assert (listener.first, listener.last) == (None, None)
 
 

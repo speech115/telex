@@ -6,17 +6,9 @@ import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
-from tgcli import safety
+from tgcli.archive.peers import not_denied_clause
 from tgcli.archive.schema import NO_TRANSCRIPT_MARKER, fold_yo
 from tgcli.errors import PolicyError
-
-
-def _not_denied_clause(
-    column: str, deny_chats: frozenset[int] | None
-) -> tuple[str, list[int]]:
-    denied = sorted(safety.denied_peers(deny_chats))
-    placeholders = ", ".join("?" for _ in denied)
-    return f"{column} NOT IN ({placeholders})", denied
 
 
 def _transcript_text(conn: sqlite3.Connection, peer_id: int, message_id: int) -> str:
@@ -118,7 +110,7 @@ def list_transcript_queue(
     max_attempts: int,
     deny_chats: frozenset[int] | None = None,
 ) -> list[dict[str, Any]]:
-    clause, denied = _not_denied_clause("t.peer_id", deny_chats)
+    clause, denied = not_denied_clause("t.peer_id", deny_chats)
     rows = conn.execute(
         "SELECT t.*, m.date "
         "FROM transcripts AS t JOIN messages AS m "
@@ -145,7 +137,7 @@ def exhaust_transcripts(
     queued at a lower cap; without this it stays `retryable` for good.
     Returns how many rows became `no_transcript`.
     """
-    clause, denied = _not_denied_clause("peer_id", deny_chats)
+    clause, denied = not_denied_clause("peer_id", deny_chats)
     rows = conn.execute(
         "SELECT peer_id, message_id FROM transcripts "
         f"WHERE status IN ('pending', 'retryable') AND attempts >= ? AND {clause}",
@@ -204,10 +196,8 @@ def record_transcript_failure(
 def transcript_status_counts(
     conn: sqlite3.Connection, *, deny_chats: frozenset[int] | None = None
 ) -> dict[str, int]:
-    clause, denied = _not_denied_clause("peer_id", deny_chats)
-    counts: dict[str, int] = {}
-    for status in ("pending", "retryable", "done", "no_transcript"):
-        counts[status] = 0
+    clause, denied = not_denied_clause("peer_id", deny_chats)
+    counts = dict.fromkeys(("pending", "retryable", "done", "no_transcript"), 0)
     rows = conn.execute(
         "SELECT status, COUNT(*) AS count FROM transcripts "
         f"WHERE {clause} GROUP BY status",
@@ -224,7 +214,7 @@ def transcript_errors(
     limit: int = 20,
     deny_chats: frozenset[int] | None = None,
 ) -> list[dict[str, Any]]:
-    clause, denied = _not_denied_clause("peer_id", deny_chats)
+    clause, denied = not_denied_clause("peer_id", deny_chats)
     rows = conn.execute(
         "SELECT peer_id, message_id, status, attempts, media_attempts, media_status, "
         "updated_at, last_error "

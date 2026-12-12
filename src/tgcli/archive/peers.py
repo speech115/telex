@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from tgcli import safety
 from tgcli.archive import sync_state as sync_state_mod
 
 IDENTITY_SELECT = """
@@ -18,6 +19,14 @@ IDENTITY_JOINS = """
         LEFT JOIN scope AS s ON s.peer_id = m.peer_id
         LEFT JOIN sync_state AS ss ON ss.peer_id = m.peer_id
 """
+
+
+def not_denied_clause(
+    column: str, deny_chats: frozenset[int] | None
+) -> tuple[str, list[int]]:
+    denied = sorted(safety.denied_peers(deny_chats))
+    placeholders = ", ".join("?" for _ in denied)
+    return f"{column} NOT IN ({placeholders})", denied
 
 
 def resolve(conn: sqlite3.Connection, peer_id: int) -> dict[str, Any]:

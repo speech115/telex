@@ -113,15 +113,16 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 );
 """
 
-_INDEX_SQL = (
-    "CREATE INDEX IF NOT EXISTS idx_messages_message_id ON messages(message_id)",
-    "CREATE INDEX IF NOT EXISTS idx_messages_date ON messages(date)",
-    "CREATE INDEX IF NOT EXISTS idx_messages_peer_date "
-    "ON messages(peer_id, date, message_id)",
-    "CREATE INDEX IF NOT EXISTS idx_transcripts_media_queue "
-    "ON transcripts(media_status, media_kind)",
-    "CREATE INDEX IF NOT EXISTS idx_transcripts_status "
-    "ON transcripts(status, attempts)",
+_INDEXES = {
+    "idx_messages_message_id": "messages(message_id)",
+    "idx_messages_date": "messages(date)",
+    "idx_messages_peer_date": "messages(peer_id, date, message_id)",
+    "idx_transcripts_media_queue": "transcripts(media_status, media_kind)",
+    "idx_transcripts_status": "transcripts(status, attempts)",
+}
+_INDEX_SQL = tuple(
+    f"CREATE INDEX IF NOT EXISTS {name} ON {target}"
+    for name, target in _INDEXES.items()
 )
 
 
@@ -130,15 +131,8 @@ def _ensure_indexes(conn: sqlite3.Connection) -> None:
         row[0]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
     }
-    wanted = {
-        "idx_messages_message_id",
-        "idx_messages_date",
-        "idx_messages_peer_date",
-        "idx_transcripts_media_queue",
-        "idx_transcripts_status",
-    }
     cols = {row[1] for row in conn.execute("PRAGMA table_info(sync_state)").fetchall()}
-    need_indexes = not (wanted <= existing)
+    need_indexes = not (_INDEXES.keys() <= existing)
     need_channel_pts = "channel_pts" not in cols
     if not need_indexes and not need_channel_pts:
         return
