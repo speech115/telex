@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from tgcli import safety
 from tgcli.archive import limits, store as store_mod
 from tgcli.config import Config, load_config, resolve_account
 from tgcli.errors import ConfigError, NotFoundError, PolicyError
@@ -103,11 +104,15 @@ async def add_chat(tg, alias: str, chat: str, config: Config | None = None) -> d
     try:
         store_mod.require_bound_user(conn, int(me.id), alias)
         entity = await backfill_mod.resolve_entity(tg, chat)
+        peer = scope_mod.peer_id(entity)
+        safety.enforce_peer_allowed(
+            peer, deny_chats=config.deny_chats if config is not None else None
+        )
         kind = scope_mod.classify_entity(entity)
         scope_mod.require_explicit_kind(kind)
         entry = store_mod.add_scope(
             conn,
-            peer_id=scope_mod.peer_id(entity),
+            peer_id=peer,
             kind=kind,
             title=scope_mod.entity_title(entity),
             username=getattr(entity, "username", None),
@@ -136,11 +141,16 @@ async def remove_chat(tg, alias: str, chat: str, config: Config | None = None) -
 
 
 def list_scope(alias: str, config: Config | None = None) -> dict:
+    denied = safety.denied_peers(config.deny_chats if config is not None else None)
     with store_mod.reading(db_path(alias, config)):
         conn = _open_existing(alias, config, verify=False)
         try:
             store_mod.require_bound_alias(conn, alias)
-            explicit = store_mod.list_scope(conn)
+            explicit = [
+                row
+                for row in store_mod.list_scope(conn)
+                if int(row["peer_id"]) not in denied
+            ]
         finally:
             conn.close()
     return {
@@ -154,6 +164,7 @@ def list_scope(alias: str, config: Config | None = None) -> dict:
 
 
 def status(alias: str, config: Config | None = None) -> dict:
+    denied = safety.denied_peers(config.deny_chats if config is not None else None)
     with store_mod.reading(db_path(alias, config)):
         conn = _open_existing(alias, config, verify=False)
         try:
@@ -164,6 +175,7 @@ def status(alias: str, config: Config | None = None) -> dict:
             dialogs = [
                 {key: value for key, value in row.items() if key != "channel_pts"}
                 for row in store_mod.list_sync_state(conn)
+                if int(row["peer_id"]) not in denied
             ]
             account_sync = store_mod.read_account_sync(conn)
             last_errors = [
@@ -219,6 +231,7 @@ async def backfill(
             data: dict[str, Any]
 
             async def _run_history(history_tg, page_wait: float) -> dict[str, Any]:
+                deny_chats = config.deny_chats if config is not None else None
                 if private:
                     assert max_dialogs is not None
                     return await backfill_mod.backfill_private(
@@ -229,6 +242,7 @@ async def backfill(
                         account_user_id=int(me.id),
                         history_tg=history_tg,
                         page_wait=page_wait,
+                        deny_chats=deny_chats,
                     )
                 dialogs, stop_reason = await backfill_mod.backfill_dialogs(
                     tg,
@@ -238,6 +252,7 @@ async def backfill(
                     account_user_id=int(me.id),
                     history_tg=history_tg,
                     page_wait=page_wait,
+                    deny_chats=deny_chats,
                 )
                 result: dict[str, Any] = {
                     "mode": "chats",
@@ -309,6 +324,7 @@ async def sync(
                     account_alias=alias,
                     account_dir=directory,
                     should_stop=should_stop,
+                    deny_chats=config.deny_chats if config is not None else None,
                 )
         finally:
             conn.close()

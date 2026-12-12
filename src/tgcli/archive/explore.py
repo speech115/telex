@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
+from tgcli import safety
 from tgcli.archive import limits, peers as peers_mod, search as search_mod
 from tgcli.errors import PolicyError
 from tgcli.media_kinds import MEDIA_KINDS
@@ -77,9 +78,16 @@ def tg_link(
     return f"tg://openmessage?chat_id={peer_id}&message_id={message_id}"
 
 
-def _scope(conn: sqlite3.Connection) -> dict[str, Any]:
+def _scope(
+    conn: sqlite3.Connection,
+    *,
+    deny_chats: frozenset[int] | None = None,
+) -> dict[str, Any]:
+    denied = safety.denied_peers(deny_chats)
     stale = any(
-        row["more"] for row in search_mod.store_mod.list_scoped_sync_state(conn)
+        row["more"]
+        for row in search_mod.store_mod.list_scoped_sync_state(conn)
+        if int(row["peer_id"]) not in denied
     )
     note = "Results cover archived peers only."
     if stale:
@@ -132,6 +140,23 @@ def _date_parts(
     return (" AND " + " AND ".join(clauses)) if clauses else "", params
 
 
+def _resolve_allowed_peer(
+    conn: sqlite3.Connection,
+    chat: str,
+    *,
+    deny_chats: frozenset[int] | None = None,
+) -> int:
+    try:
+        numeric_peer = int(str(chat).strip())
+    except ValueError:
+        numeric_peer = None
+    if numeric_peer is not None:
+        safety.enforce_peer_allowed(numeric_peer, deny_chats=deny_chats)
+    peer_id = search_mod.resolve_peer_id(conn, chat)
+    safety.enforce_peer_allowed(peer_id, deny_chats=deny_chats)
+    return peer_id
+
+
 def _search_filters(
     conn: sqlite3.Connection,
     *,
@@ -141,14 +166,21 @@ def _search_filters(
     until: datetime | None,
     kind: str | None,
     transcripts_only: bool,
+    deny_chats: frozenset[int] | None = None,
 ) -> tuple[str, list[Any], int | None]:
     peer_id = None
     clauses: list[str] = []
     params: list[Any] = []
     if chat is not None:
-        peer_id = search_mod.resolve_peer_id(conn, chat)
+        peer_id = _resolve_allowed_peer(conn, chat, deny_chats=deny_chats)
         clauses.append("m.peer_id = ?")
         params.append(peer_id)
+    else:
+        denied = sorted(safety.denied_peers(deny_chats))
+        if denied:
+            placeholders = ", ".join("?" for _ in denied)
+            clauses.append(f"m.peer_id NOT IN ({placeholders})")
+            params.extend(denied)
     if from_user is not None:
         wanted = validate_filter(from_user, "--from") or ""
         if wanted.lstrip("@").isdigit():
@@ -225,6 +257,7 @@ def search(
     sort: str = "relevance",
     limit: int = limits.default("search", "--limit"),
     page: int = 1,
+    deny_chats: frozenset[int] | None = None,
 ) -> dict[str, Any]:
     query = search_mod.validate_query(query)
     kind = validate_kind(kind)
@@ -238,6 +271,7 @@ def search(
         until=until,
         kind=kind,
         transcripts_only=transcripts_only,
+        deny_chats=deny_chats,
     )
     fts_match = f"transcript : ({match})" if transcripts_only else match
     sql = (
@@ -299,7 +333,7 @@ def search(
         },
         "sort": sort,
         "hits": hits,
-        "scope": _scope(conn),
+        "scope": _scope(conn, deny_chats=deny_chats),
     }
 
 
@@ -370,11 +404,12 @@ def read(
     around_id: int | None = None,
     around_date: datetime | None = None,
     limit: int = limits.default("read", "--limit"),
+    deny_chats: frozenset[int] | None = None,
 ) -> dict[str, Any]:
     if not str(chat).strip():
         raise PolicyError("archive read CHAT must be non-empty")
     validate_read_centers(around_id, around_date)
-    peer_id = search_mod.resolve_peer_id(conn, chat)
+    peer_id = _resolve_allowed_peer(conn, chat, deny_chats=deny_chats)
     identity = peers_mod.resolve(conn, peer_id)
     rows = _read_rows(
         conn,
@@ -407,5 +442,5 @@ def read(
         "until": _iso(until),
         "limit": limit,
         "messages": messages,
-        "scope": _scope(conn),
+        "scope": _scope(conn, deny_chats=deny_chats),
     }
