@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from tests.conftest import make_session_fake
 from tests.fakes.archive import archive_client, block_telegram_session
 from tgcli.archive import store as store_mod
@@ -303,3 +305,81 @@ def test_archive_read_validates_caps_and_readonly(
     assert "around" in capsys.readouterr().err.lower()
     assert main(["--readonly", "archive", "read", "@alice", "--json"]) == 0
     capsys.readouterr()
+
+
+@pytest.mark.parametrize(
+    ("since", "until", "around"),
+    [
+        (
+            "2026-01-02T00:00:00+00:00",
+            "2026-01-04T00:00:00+00:00",
+            "2026-01-03T00:00:00+00:00",
+        ),
+        (
+            "2026-01-02T03:00:00+03:00",
+            "2026-01-04T03:00:00+03:00",
+            "2026-01-03T03:00:00+03:00",
+        ),
+        (
+            "2026-01-01T19:00:00-05:00",
+            "2026-01-03T19:00:00-05:00",
+            "2026-01-02T19:00:00-05:00",
+        ),
+    ],
+    ids=["utc", "plus3", "minus5"],
+)
+def test_archive_date_offsets_match_utc_and_normalize_writes(
+    archive_config_env, monkeypatch, capsys, since, until, around
+):
+    _seed_phase5_corpus(monkeypatch)
+    conn = store_mod.connect(archive_cmd.db_path("main"))
+    try:
+        with conn:
+            for mid, raw in (
+                (4, "2026-01-03T12:00:00Z"),
+                (5, "2026-01-03T18:00:00+03:00"),
+                (6, None),
+            ):
+                store_mod.upsert_message(
+                    conn, 7, {"id": mid, "date": raw, "text": "common extra"}
+                )
+        q = "SELECT message_id, date FROM messages WHERE peer_id=7 AND message_id>=4"
+        assert dict(conn.execute(q).fetchall()) == {
+            4: "2026-01-03T12:00:00+00:00",
+            5: "2026-01-03T15:00:00+00:00",
+            6: None,
+        }
+    finally:
+        conn.close()
+    capsys.readouterr()
+    block_telegram_session(monkeypatch)
+
+    def _run(argv: list[str]) -> dict:
+        assert main([*argv, "--json"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    read = _run(["archive", "read", "@alice", "--since", since, "--until", until])
+    assert [m["id"] for m in read["messages"]] == [2, 4, 5]
+    assert (read["since"], read["until"]) == (since, until)
+
+    centered = _run(
+        ["archive", "read", "@alice", "--around-date", around, "--limit", "2"]
+    )
+    assert [m["id"] for m in centered["messages"]] == [2, 4]
+    assert centered["around_date"] == around
+
+    found = _run(
+        [
+            "archive",
+            "search",
+            "common",
+            "--since",
+            since,
+            "--until",
+            until,
+            "--sort",
+            "date",
+        ]
+    )
+    assert [h["message_id"] for h in found["hits"]] == [10, 5, 4, 2]
+    assert (found["filters"]["since"], found["filters"]["until"]) == (since, until)

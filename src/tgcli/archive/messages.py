@@ -39,6 +39,9 @@ def upsert_message(
     media_kind = media_kind or payload.get("media_kind")
     text = payload.get("text")
     date = payload.get("date")
+    parsed_date = _parse_utc(date)
+    if parsed_date is not None:
+        date = parsed_date.isoformat()
     edited_at = payload.get("edited_at")
     from_id = None
     from_block = payload.get("from")
