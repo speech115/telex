@@ -213,6 +213,48 @@ def test_channel_difference_flood_records_the_wait_and_exits_rate_limited(
     assert client.iter_messages_calls == []
 
 
+@pytest.mark.parametrize("concurrent_pts", [None, 45, -99])
+def test_channel_page_never_partially_commits_or_rewinds(
+    archive_config_env, monkeypatch, capsys, concurrent_pts
+):
+    from contextlib import closing
+
+    path = archive_cmd.db_path("main")
+
+    def page(request):
+        assert request.pts == 40
+        with closing(store_mod.connect(path)) as other, other:
+            if concurrent_pts is None:
+                other.execute(
+                    "CREATE TRIGGER stop_checkpoint BEFORE UPDATE ON sync_state "
+                    "WHEN NEW.channel_pts = 41 BEGIN SELECT RAISE(ABORT, 'stop'); END"
+                )
+            else:
+                other.execute(
+                    "UPDATE sync_state SET channel_pts = ?", (concurrent_pts,)
+                )
+        return ChannelDifference(
+            pts=41,
+            new_messages=_history(),
+            other_updates=[],
+            chats=[CHANNEL],
+            users=[],
+            final=True,
+        )
+
+    client = ChannelClient(channel_diff=page, me=archive_me(), entities={PEER: CHANNEL})
+    code, data, state = _run_channel_sync(monkeypatch, capsys, client)
+    assert state["channel_pts"] == (concurrent_pts or 40)
+    assert state["newest_id"] == 5
+    with closing(store_mod.connect(path)) as conn:
+        assert not conn.execute("SELECT 1 FROM messages").fetchone()
+        if concurrent_pts is None:
+            assert code == 2 and data["error"]["code"] == "BLOCKED"
+        else:
+            assert code == 0 and data["remaining"]
+            assert store_mod.read_account_sync(conn)["pending_catchups"] == [PEER]
+
+
 def test_channel_difference_on_a_lost_channel_reports_it_unavailable(
     archive_config_env, monkeypatch, capsys
 ):
