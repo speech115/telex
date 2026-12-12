@@ -22,7 +22,7 @@ from typing import Any, assert_never
 from telethon import errors as telethon_errors
 from telethon.tl import functions
 
-from tgcli import pace
+from tgcli import pace, safety
 from tgcli.archive import (
     changes as changes_engine,
     changes_cursor,
@@ -46,7 +46,15 @@ _COMMIT_BATCH = 100
 ARCHIVE_MEDIA_CONCURRENCY = 3
 
 
-def _in_archive_scope(conn: sqlite3.Connection, peer_id: int, kind: str | None) -> bool:
+def _in_archive_scope(
+    conn: sqlite3.Connection,
+    peer_id: int,
+    kind: str | None,
+    *,
+    deny_chats: frozenset[int] | None = None,
+) -> bool:
+    if safety.is_peer_denied(peer_id, deny_chats=deny_chats):
+        return False
     if kind == "user":
         return True
     if store_mod.in_explicit_scope(conn, peer_id):
@@ -71,6 +79,8 @@ def _apply_message(
     etype: str,
     event: dict[str, Any],
     behind: frozenset[int],
+    *,
+    deny_chats: frozenset[int] | None = None,
 ) -> tuple[str, ...] | None:
     peer = event.get("peer")
     message = event.get("message") or {}
@@ -78,7 +88,7 @@ def _apply_message(
         return None
     peer_id = int(peer)
     kind = "user" if peer_id > 0 else None
-    if not _in_archive_scope(conn, peer_id, kind):
+    if not _in_archive_scope(conn, peer_id, kind, deny_chats=deny_chats):
         return ("skipped_out_of_scope",)
     moved_id = (
         int(message["id"]) if etype == "message_new" and peer_id not in behind else None
@@ -106,12 +116,21 @@ def _apply_message(
     return ("edits",) if etype == "message_edit" else ()
 
 
-def _apply_delete(conn: sqlite3.Connection, event: dict[str, Any]) -> tuple[str, ...]:
+def _apply_delete(
+    conn: sqlite3.Connection,
+    event: dict[str, Any],
+    *,
+    deny_chats: frozenset[int] | None = None,
+) -> tuple[str, ...]:
     peer = event.get("peer")
     ids = [int(mid) for mid in (event.get("ids") or [])]
     if peer is None:
-        targets = store_mod.find_message_peers(conn, ids)
-    elif _in_archive_scope(conn, int(peer), None):
+        targets = [
+            (peer_id, mid)
+            for peer_id, mid in store_mod.find_message_peers(conn, ids)
+            if not safety.is_peer_denied(peer_id, deny_chats=deny_chats)
+        ]
+    elif _in_archive_scope(conn, int(peer), None, deny_chats=deny_chats):
         targets = [(int(peer), mid) for mid in ids]
     else:
         return ("skipped_out_of_scope",)
@@ -128,6 +147,7 @@ def apply_events(
     *,
     behind: frozenset[int] = frozenset(),
     commit: bool = True,
+    deny_chats: frozenset[int] | None = None,
 ) -> dict[str, Any]:
     """Apply every event from a difference pass (never truncate).
 
@@ -144,15 +164,19 @@ def apply_events(
         for event in events:
             match event.get("type"):
                 case "message_new" | "message_edit" as etype:
-                    counts = _apply_message(conn, etype, event, behind)
+                    counts = _apply_message(
+                        conn, etype, event, behind, deny_chats=deny_chats
+                    )
                     if counts is None:
                         continue
                 case "message_delete":
-                    counts = _apply_delete(conn, event)
+                    counts = _apply_delete(conn, event, deny_chats=deny_chats)
                 case "channel_activity":
                     peer = event.get("peer")
-                    if peer is not None and store_mod.in_explicit_scope(
-                        conn, int(peer)
+                    if (
+                        peer is not None
+                        and not safety.is_peer_denied(int(peer), deny_chats=deny_chats)
+                        and store_mod.in_explicit_scope(conn, int(peer))
                     ):
                         activity_peers.append(int(peer))
                         counts = ("channel_activity",)
@@ -166,6 +190,7 @@ def apply_events(
                         peer is not None
                         and max_id is not None
                         and still_unread is not None
+                        and not safety.is_peer_denied(int(peer), deny_chats=deny_chats)
                     ):
                         dialogs_cache.mark_read(
                             conn,
@@ -177,7 +202,11 @@ def apply_events(
                 case "read_outbox":
                     peer = event.get("peer")
                     max_id = event.get("max_id")
-                    if peer is not None and max_id is not None:
+                    if (
+                        peer is not None
+                        and max_id is not None
+                        and not safety.is_peer_denied(int(peer), deny_chats=deny_chats)
+                    ):
                         dialogs_cache.mark_outbox_read(
                             conn,
                             int(peer),
@@ -657,20 +686,36 @@ async def fetch_media(
     }
 
 
-def _scoped(conn: sqlite3.Connection, peer_id: int) -> bool:
+def _scoped(
+    conn: sqlite3.Connection,
+    peer_id: int,
+    *,
+    deny_chats: frozenset[int] | None = None,
+) -> bool:
+    if safety.is_peer_denied(peer_id, deny_chats=deny_chats):
+        return False
     return peer_id > 0 or store_mod.in_explicit_scope(conn, peer_id)
 
 
-def _scoped_queue(conn: sqlite3.Connection, peers: list[int]) -> list[int]:
+def _scoped_queue(
+    conn: sqlite3.Connection,
+    peers: list[int],
+    *,
+    deny_chats: frozenset[int] | None = None,
+) -> list[int]:
     queue: list[int] = []
     for peer in peers:
-        if peer not in queue and _scoped(conn, peer):
+        if peer not in queue and _scoped(conn, peer, deny_chats=deny_chats):
             queue.append(int(peer))
     return queue
 
 
 async def _dialogs_behind(
-    tg, conn: sqlite3.Connection, *, stored_only: bool = False
+    tg,
+    conn: sqlite3.Connection,
+    *,
+    stored_only: bool = False,
+    deny_chats: frozenset[int] | None = None,
 ) -> list[int]:
     """Chats in scope whose newest message is past the stored ``newest_id``.
 
@@ -683,11 +728,13 @@ async def _dialogs_behind(
     refreshed: list[tuple[int, int, int | None, int | None]] = []
     async for dialog in pace.paged(tg.iter_dialogs(), pace.DIALOGS_PAGE):
         peer_id = int(dialog.id)
+        if safety.is_peer_denied(peer_id, deny_chats=deny_chats):
+            continue
         wm = watermarks_from_dialog(getattr(dialog, "dialog", None))
         unread = int(getattr(dialog, "unread_count", 0) or 0)
         refreshed.append((peer_id, unread, wm.read_inbox_max_id, wm.read_outbox_max_id))
         top = int(getattr(getattr(dialog, "message", None), "id", 0) or 0)
-        if not top or not _scoped(conn, peer_id):
+        if not top or not _scoped(conn, peer_id, deny_chats=deny_chats):
             continue
         state = store_mod.get_sync_state(conn, peer_id)
         newest = int((state or {}).get("newest_id") or 0)
@@ -697,7 +744,13 @@ async def _dialogs_behind(
     return moved
 
 
-def _keep_partial_pass(conn: sqlite3.Connection, cursor, behind: list[int]) -> None:
+def _keep_partial_pass(
+    conn: sqlite3.Connection,
+    cursor,
+    behind: list[int],
+    *,
+    deny_chats: frozenset[int] | None = None,
+) -> None:
     """Store the cursor of a pass cut short, with its chats still to catch up.
 
     Its events are already applied; without the cursor a later
@@ -706,7 +759,7 @@ def _keep_partial_pass(conn: sqlite3.Connection, cursor, behind: list[int]) -> N
     store_mod.write_account_sync(
         conn,
         changes_cursor=changes_cursor.encode(cursor),
-        pending_catchups=_scoped_queue(conn, behind),
+        pending_catchups=_scoped_queue(conn, behind, deny_chats=deny_chats),
     )
 
 
@@ -759,6 +812,7 @@ async def sync_archive(
     account_alias: str,
     account_dir: Path,
     should_stop: Callable[[], bool] | None = None,
+    deny_chats: frozenset[int] | None = None,
 ) -> dict[str, Any]:
     """Apply a full difference pass, then budgeted catch-ups.
 
@@ -784,22 +838,36 @@ async def sync_archive(
             for event in events
             if event.get("type") == "channel_activity"
             and event.get("peer") is not None
+            and not safety.is_peer_denied(int(event["peer"]), deny_chats=deny_chats)
             and store_mod.in_explicit_scope(conn, int(event["peer"]))
         ),
     ]
-    applied = apply_events(conn, events, behind=frozenset(behind))
+    applied = apply_events(
+        conn, events, behind=frozenset(behind), deny_chats=deny_chats
+    )
     if interrupted is not None:
-        _keep_partial_pass(conn, cursor, behind)
+        _keep_partial_pass(conn, cursor, behind, deny_chats=deny_chats)
         raise interrupted
-    await _enrich_private_identity(tg, conn, events, known_users=doc.get("users") or {})
+    await _enrich_private_identity(
+        tg,
+        conn,
+        events,
+        known_users=doc.get("users") or {},
+        deny_chats=deny_chats,
+    )
     recovered: list[int] = []
     if new_gaps or initialized:
         dialogs_cache.invalidate_watermarks(conn)
-        recovered = await _dialogs_behind(tg, conn, stored_only=not new_gaps)
+        if deny_chats is None:
+            recovered = await _dialogs_behind(tg, conn, stored_only=not new_gaps)
+        else:
+            recovered = await _dialogs_behind(
+                tg, conn, stored_only=not new_gaps, deny_chats=deny_chats
+            )
     catchups, unfinished, stopped = await _run_catchups(
         tg,
         conn,
-        _scoped_queue(conn, [*behind, *recovered]),
+        _scoped_queue(conn, [*behind, *recovered], deny_chats=deny_chats),
         budget=max_events,
         max_dialogs=max_dialogs,
         should_stop=stop,
@@ -849,6 +917,7 @@ async def _enrich_private_identity(
     events: list[dict[str, Any]],
     *,
     known_users: dict[int, dict[str, Any]] | None = None,
+    deny_chats: frozenset[int] | None = None,
 ) -> None:
     peers = {
         int(event["peer"])
@@ -856,6 +925,7 @@ async def _enrich_private_identity(
         if event.get("type") in ("message_new", "message_edit")
         and isinstance(event.get("peer"), int)
         and int(event["peer"]) > 0
+        and not safety.is_peer_denied(int(event["peer"]), deny_chats=deny_chats)
     }
     known = known_users or {}
     for peer_id in peers:
