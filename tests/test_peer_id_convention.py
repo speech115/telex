@@ -20,6 +20,7 @@ from telethon.tl.custom.message import Message
 
 from tests.conftest import FakeClient, make_session_fake, ns
 from tgcli.cli import main
+from tgcli.safety import SERVICE_PEER_IDS
 
 DATE = dt.datetime(2026, 7, 6, 10, 0, tzinfo=dt.UTC)
 
@@ -60,7 +61,9 @@ ENTITIES = st.builds(
             lambda peer_id: _channel(peer_id, megagroup=True),
         ]
     ),
-    st.integers(min_value=1, max_value=2**40),
+    st.integers(min_value=1, max_value=2**40).filter(
+        lambda peer_id: peer_id not in SERVICE_PEER_IDS
+    ),
 )
 
 ENTITY_SCOPED = [
