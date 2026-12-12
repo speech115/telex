@@ -2,6 +2,8 @@
 
 import asyncio
 import hashlib
+import http.client
+import json
 import os
 import re
 import threading
@@ -10,6 +12,7 @@ import unittest
 from typing import Literal
 from unittest import mock
 
+import httpx2
 from mcp.client.extension import ClaimContext, ClientExtension, ResultClaim
 from mcp.shared.exceptions import MCPError
 from mcp_types import (
@@ -20,6 +23,7 @@ from mcp_types import (
     Result,
 )
 
+import telex_mcp
 from telex_mcp import confirm, outbox, tools
 
 from .harness import RAW, live, request, reset_tg_calls, stop_live, tg_calls
@@ -785,6 +789,364 @@ class Tasks(unittest.TestCase):
             [e.code for e in (unknown, other, cancel)], [INVALID_PARAMS] * 3
         )
         self.assertEqual(undeclared.code, MISSING_REQUIRED_CLIENT_CAPABILITY)
+
+
+def _send_chunked_post(
+    port: int,
+    total_bytes: int,
+    chunk_size: int = 64 * 1024,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, int]:
+    """Stream a chunked POST /mcp body and return (status_code, bytes_sent)."""
+    chunk_frame = f"{chunk_size:x}\r\n".encode("ascii") + (b"A" * chunk_size) + b"\r\n"
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    bytes_sent = 0
+    try:
+        conn.putrequest("POST", "/mcp")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Accept", "application/json, text/event-stream")
+        conn.putheader("Transfer-Encoding", "chunked")
+        for key, value in (headers or {}).items():
+            conn.putheader(key, value)
+        conn.endheaders()
+        try:
+            for _ in range(total_bytes // chunk_size):
+                conn.send(chunk_frame)
+                bytes_sent += chunk_size
+            conn.send(b"0\r\n\r\n")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        resp = conn.getresponse()
+        resp.read()
+        return resp.status, bytes_sent
+    finally:
+        conn.close()
+
+
+class BodyInspectionBounds(unittest.TestCase):
+    """_AdvertiseEventsCapability skips pre-auth reads and bounds body inspection."""
+
+    def setUp(self):
+        reset_tg_calls()
+
+    def test_unauthenticated_post_skips_body_buffering(self):
+        receive_calls = 0
+
+        async def receive():
+            nonlocal receive_calls
+            receive_calls += 1
+            return {
+                "type": "http.request",
+                "body": b"A" * (64 * 1024),
+                "more_body": receive_calls < 8,
+            }
+
+        sent: list[dict] = []
+
+        async def send(message):
+            sent.append(message)
+
+        async def inner_app(scope, recv, snd):
+            await snd({"type": "http.response.start", "status": 401, "headers": []})
+            await snd({"type": "http.response.body", "body": b"", "more_body": False})
+
+        middleware = telex_mcp._AdvertiseEventsCapability(inner_app)
+        scope = {"type": "http", "method": "POST", "path": "/mcp", "headers": []}
+        run(middleware(scope, receive, send))
+
+        self.assertEqual(sent[0]["status"], 401)
+        self.assertEqual(receive_calls, 0)
+
+    def test_unauthenticated_and_invalid_token_chunked_posts_rejected_live(self):
+        srv = live()
+        port = int(srv.url.rsplit(":", 1)[1])
+
+        status_no_auth, _ = _send_chunked_post(port, 5 * 1024 * 1024)
+        self.assertEqual(status_no_auth, 401)
+
+        status_bad_auth, _ = _send_chunked_post(
+            port,
+            5 * 1024 * 1024,
+            headers={"Authorization": "Bearer invalid-token"},
+        )
+        self.assertEqual(status_bad_auth, 401)
+
+    def test_oversized_authenticated_chunked_body_streams_without_full_buffering(self):
+        chunk = b"B" * (32 * 1024)
+        total_chunks = 10
+        receive_calls = 0
+        calls_at_inner_entry: list[int] = []
+        received_by_inner = bytearray()
+
+        async def receive():
+            nonlocal receive_calls
+            receive_calls += 1
+            return {
+                "type": "http.request",
+                "body": chunk,
+                "more_body": receive_calls < total_chunks,
+            }
+
+        async def send(message):
+            return None
+
+        async def inner_app(scope, recv, snd):
+            calls_at_inner_entry.append(receive_calls)
+            while True:
+                msg = await recv()
+                if msg["type"] == "http.request":
+                    received_by_inner.extend(msg.get("body", b""))
+                    if not msg.get("more_body", False):
+                        break
+                else:
+                    break
+            await snd({"type": "http.response.start", "status": 200, "headers": []})
+            await snd({"type": "http.response.body", "body": b"ok", "more_body": False})
+
+        middleware = telex_mcp._AdvertiseEventsCapability(inner_app)
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/mcp",
+            "headers": [(b"authorization", b"Bearer valid-token")],
+        }
+        run(middleware(scope, receive, send))
+
+        self.assertEqual(len(calls_at_inner_entry), 1)
+        self.assertLess(calls_at_inner_entry[0], total_chunks)
+        self.assertEqual(len(received_by_inner), len(chunk) * total_chunks)
+        self.assertEqual(bytes(received_by_inner), chunk * total_chunks)
+
+    def test_authenticated_body_over_cap_reaches_tool_and_sdk_413_limit(self):
+        srv = live()
+        token = srv.token("large-payload-client")
+        port = int(srv.url.rsplit(":", 1)[1])
+
+        large_content = "x" * (80 * 1024)
+        payload = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "tg_send",
+                    "arguments": {
+                        "chat": "Anna",
+                        "file_content": large_content,
+                        "file_name": "big.txt",
+                    },
+                },
+            }
+        ).encode("utf-8")
+
+        async def send_large_tool_calls():
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+                "MCP-Protocol-Version": "2025-11-25",
+            }
+            async with httpx2.AsyncClient(timeout=15) as http:
+                cl_resp = await http.post(
+                    f"{srv.url}/mcp", headers=headers, content=payload
+                )
+
+                async def chunk_iter():
+                    step = 16 * 1024
+                    for offset in range(0, len(payload), step):
+                        yield payload[offset : offset + step]
+
+                chunked_resp = await http.post(
+                    f"{srv.url}/mcp", headers=headers, content=chunk_iter()
+                )
+                over_4mib_cl = await http.post(
+                    f"{srv.url}/mcp",
+                    headers=headers,
+                    content=b"A" * (4 * 1024 * 1024 + 1024),
+                )
+            return cl_resp, chunked_resp, over_4mib_cl
+
+        cl_resp, chunked_resp, over_4mib_cl = run(send_large_tool_calls())
+        self.assertEqual(cl_resp.status_code, 200)
+        self.assertEqual(chunked_resp.status_code, 200)
+        self.assertEqual(len(write_calls()), 2)
+        self.assertEqual(over_4mib_cl.status_code, 413)
+
+        status_413_chunked, _ = _send_chunked_post(
+            port,
+            5 * 1024 * 1024,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        self.assertEqual(status_413_chunked, 413)
+
+    def test_initialize_and_discover_advertise_events_for_json_and_sse(self):
+        for method in ("initialize", "server/discover"):
+            for content_type, body in (
+                (
+                    b"application/json",
+                    json.dumps(
+                        {"jsonrpc": "2.0", "id": 1, "result": {"capabilities": {}}}
+                    ).encode("utf-8"),
+                ),
+                (
+                    b"text/event-stream",
+                    b"event: message\r\ndata: "
+                    + json.dumps(
+                        {"jsonrpc": "2.0", "id": 1, "result": {"capabilities": {}}}
+                    ).encode("utf-8")
+                    + b"\r\n\r\n",
+                ),
+            ):
+                with self.subTest(method=method, content_type=content_type):
+                    req_bytes = json.dumps(
+                        {"jsonrpc": "2.0", "id": 1, "method": method, "params": {}}
+                    ).encode("utf-8")
+                    sent: list[dict] = []
+                    delivered = False
+
+                    async def receive(raw=req_bytes):
+                        nonlocal delivered
+                        if not delivered:
+                            delivered = True
+                            return {
+                                "type": "http.request",
+                                "body": raw,
+                                "more_body": False,
+                            }
+                        return {"type": "http.disconnect"}
+
+                    async def send(msg, out=sent):
+                        out.append(msg)
+
+                    async def inner_app(
+                        scope, recv, snd, ctype=content_type, resp=body
+                    ):
+                        await recv()
+                        await snd(
+                            {
+                                "type": "http.response.start",
+                                "status": 200,
+                                "headers": [(b"content-type", ctype)],
+                            }
+                        )
+                        await snd(
+                            {
+                                "type": "http.response.body",
+                                "body": resp,
+                                "more_body": False,
+                            }
+                        )
+
+                    middleware = telex_mcp._AdvertiseEventsCapability(inner_app)
+                    scope = {
+                        "type": "http",
+                        "method": "POST",
+                        "path": "/mcp",
+                        "headers": [
+                            (b"authorization", b"Bearer tok"),
+                            (b"content-length", str(len(req_bytes)).encode("ascii")),
+                        ],
+                    }
+                    run(middleware(scope, receive, send))
+                    raw_out = sent[1]["body"]
+                    if content_type == b"text/event-stream":
+                        data_line = next(
+                            line
+                            for line in raw_out.splitlines()
+                            if line.startswith(b"data:")
+                        )
+                        doc = json.loads(data_line.removeprefix(b"data:").strip())
+                    else:
+                        doc = json.loads(raw_out)
+                    self.assertEqual(doc["result"]["capabilities"]["events"], {})
+
+    def test_invalid_content_length_and_disconnect_handled_cleanly(self):
+        for bad_cl in (b"not-an-int", b"-10"):
+            with self.subTest(content_length=bad_cl):
+                seen_messages: list[dict] = []
+                sent_req = False
+
+                async def receive():
+                    nonlocal sent_req
+                    if not sent_req:
+                        sent_req = True
+                        return {
+                            "type": "http.request",
+                            "body": b"{}",
+                            "more_body": False,
+                        }
+                    return {"type": "http.disconnect"}
+
+                async def inner_app(scope, recv, snd, seen=seen_messages):
+                    seen.append(await recv())
+                    await snd(
+                        {"type": "http.response.start", "status": 200, "headers": []}
+                    )
+                    await snd(
+                        {"type": "http.response.body", "body": b"", "more_body": False}
+                    )
+
+                async def send(msg):
+                    return None
+
+                middleware = telex_mcp._AdvertiseEventsCapability(inner_app)
+                scope = {
+                    "type": "http",
+                    "method": "POST",
+                    "path": "/mcp",
+                    "headers": [
+                        (b"authorization", b"Bearer tok"),
+                        (b"content-length", bad_cl),
+                    ],
+                }
+                run(middleware(scope, receive, send))
+                self.assertEqual(seen_messages[0]["body"], b"{}")
+
+        for sequence in (
+            [{"type": "http.disconnect"}],
+            [
+                {"type": "http.request", "body": b'{"method":', "more_body": True},
+                {"type": "http.disconnect"},
+            ],
+        ):
+            with self.subTest(sequence=sequence):
+                idx = 0
+                replayed: list[dict] = []
+
+                async def receive_seq(seq=sequence):
+                    nonlocal idx
+                    if idx < len(seq):
+                        msg = seq[idx]
+                        idx += 1
+                        return msg
+                    return {"type": "http.disconnect"}
+
+                expected_count = len(sequence)
+
+                async def inner_seq(
+                    scope, recv, snd, out=replayed, count=expected_count
+                ):
+                    for _ in range(count):
+                        out.append(await recv())
+                    await snd(
+                        {"type": "http.response.start", "status": 200, "headers": []}
+                    )
+                    await snd(
+                        {"type": "http.response.body", "body": b"", "more_body": False}
+                    )
+
+                async def send_seq(msg):
+                    return None
+
+                middleware = telex_mcp._AdvertiseEventsCapability(inner_seq)
+                scope = {
+                    "type": "http",
+                    "method": "POST",
+                    "path": "/mcp",
+                    "headers": [(b"authorization", b"Bearer tok")],
+                }
+                run(middleware(scope, receive_seq, send_seq))
+                self.assertEqual(replayed, sequence)
 
 
 if __name__ == "__main__":
