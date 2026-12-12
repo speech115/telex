@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from tgcli import pace, safety
-from tgcli.commands.dialogs import _kind, top_message_fields
+from tgcli.commands.dialogs import match_dialog
 from tgcli.messages import dialog_name, message_to_dict
 from tgcli.read_receipts import (
     annotate_message,
@@ -43,19 +43,10 @@ async def fetch_inbox(
     async for dialog in tg.iter_dialogs():
         if dialog.id in denied:
             continue
-        mentions = (
-            getattr(getattr(dialog, "dialog", None), "unread_mentions_count", 0) or 0
-        )
-        if unread_only and not (dialog.unread_count or mentions):
+        match = match_dialog(dialog, unread_only, unanswered_only, kind, excluded)
+        if match is None:
             continue
-        dialog_kind = _kind(dialog)
-        if kind is not None and dialog_kind != kind:
-            continue
-        if dialog_kind in excluded:
-            continue
-        last_message_out, _ = top_message_fields(dialog)
-        if unanswered_only and last_message_out is not False:
-            continue
+        dialog_kind, mentions, _ = match
         if since is not None and dialog.date is not None and dialog.date < since:
             continue
         if len(matched) >= dialog_cap:
