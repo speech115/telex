@@ -515,20 +515,6 @@ def load_meta(clone_id: str) -> CloneMeta | None:
         ) from exc
 
 
-def load_meta_with_count(clone_id: str) -> tuple[CloneMeta, int] | None:
-    """Validated metadata plus copied count (`COUNT(*) FROM id_map`), or None."""
-    db_path = path_for(clone_id)
-    if not db_path.exists():
-        return None
-    try:
-        meta_row, copied = statedb.load_meta_with_count(db_path)
-        return _meta_from_row(meta_row), copied
-    except (KeyError, TypeError, ValueError) as exc:
-        raise PolicyError(
-            f"clone state {db_path.name} is invalid; manual repair is required"
-        ) from exc
-
-
 def finish_idle(clone_id: str, last_synced_at: str) -> None:
     """Persist an idle sync timestamp and clear any flood deadline."""
     statedb.update_idle_sync(path_for(clone_id), last_synced_at)

@@ -6,7 +6,7 @@ from tgcli.clone import lookup, state, statedb
 from tgcli.errors import PolicyError
 
 
-def _entry(s: state.CloneMeta, slot_id: str, copied: int) -> dict:
+def _entry(s: state.CloneState, slot_id: str) -> dict:
     """``slot_id`` is the file the state was read from: a pre-kind-aware slot
     keeps its kind-blind name until the next init/sync migrates it."""
     return {
@@ -22,7 +22,7 @@ def _entry(s: state.CloneMeta, slot_id: str, copied: int) -> dict:
             "username": s.destination_username,
         },
         "cursor": s.cursor,
-        "copied": copied,
+        "copied": len(s.id_map),
         "created_at": s.created_at,
         "last_synced_at": s.last_synced_at,
         "retry_not_before": s.retry_not_before,
@@ -66,16 +66,13 @@ def list_clones(source: str | None = None) -> dict:
     entries = []
     for clone_id in lookup.slot_ids():
         try:
-            loaded = state.load_meta_with_count(clone_id)
+            loaded = state.load(clone_id)
         except PolicyError:
             if source is None:
                 entries.append(_unreadable_entry(clone_id))
             continue
-        if loaded is None:
+        if loaded is None or not lookup.matches(loaded, source):
             continue
-        meta, copied = loaded
-        if not lookup.matches(meta, source):
-            continue
-        entries.append(_entry(meta, clone_id, copied))
+        entries.append(_entry(loaded, clone_id))
     entries.sort(key=lambda entry: entry["created_at"] or "")
     return {"clones": entries}

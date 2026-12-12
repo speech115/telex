@@ -95,12 +95,12 @@ def test_recorded_source_ref_uses_loaded_meta_not_loaded_states(
     )
     state.save(s)
 
-    def fail_loaded_states():
+    def fail_state_load(_clone_id):
         raise AssertionError(
-            "recorded_source_ref should use loaded_meta(), not loaded_states()"
+            "recorded_source_ref should use loaded_meta(), not state.load()"
         )
 
-    monkeypatch.setattr(lookup, "loaded_states", fail_loaded_states)
+    monkeypatch.setattr(state, "load", fail_state_load)
     peer = lookup.recorded_source_ref(7, "My Private Channel")
     assert peer == types.PeerChannel(123456)
 

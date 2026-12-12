@@ -181,14 +181,16 @@ async def sync_text(
 
 
 async def _finish_if_idle(
-    tg, slot: str, peer, known=None
+    tg, slot: str, peer, known: dict[int, int] | None = None
 ) -> tuple[dict | None, state.CloneState | None]:
-    held = state.load_meta(slot)
+    held: state.CloneMeta | None = (
+        state.load_meta(slot) if known is not None else state.load(slot)
+    )
     if held is None:
         return None, None
     _refuse_during_flood(held)
     if not await idle.up_to_date(tg, held, peer, known):
-        return None, None
+        return None, held if isinstance(held, state.CloneState) else None
     idle.finish(held)
     return _idle_document(held), None
 
@@ -212,11 +214,7 @@ async def sync_all(
     """
     me_id = await idle.account_id(tg)
     clones = sorted(
-        (
-            found
-            for found in lookup.loaded_clone_metas()
-            if found.account_user_id == me_id
-        ),
+        (found for found in lookup.loaded_meta() if found.account_user_id == me_id),
         key=lambda found: found.clone_id,
     )
     waits = [left for found in clones if (left := found.flood_left()) is not None]

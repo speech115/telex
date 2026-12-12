@@ -136,3 +136,28 @@ def test_sync_all_active_loads_once_and_idle_skips_full_load_and_updates_meta(
     assert after.id_map == before.id_map
     assert after.source_title == before.source_title
     assert after.destination_peer_id == before.destination_peer_id
+
+
+def test_single_sync_refuses_corrupt_idle_state(config_env, monkeypatch, capsys):
+    clone_state = seed_clone()
+    client = CloneSyncClient([message(2)])
+    make_session_fake(monkeypatch, client)
+
+    assert main(["clone", "sync", "-1000000000123", "--json"]) == 0
+    capsys.readouterr()
+    before = state.load_meta(clone_state.clone_id)
+    assert before is not None
+
+    conn = statedb.connect(state.path_for(clone_state.clone_id), verify_integrity=False)
+    try:
+        with conn:
+            conn.execute("INSERT INTO edit_map (source, dest) VALUES (-7, -7)")
+    finally:
+        conn.close()
+
+    assert main(["clone", "sync", "-1000000000123", "--json"]) == 2
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["code"] == "BLOCKED"
+    after = state.load_meta(clone_state.clone_id)
+    assert after is not None
+    assert after.last_synced_at == before.last_synced_at
