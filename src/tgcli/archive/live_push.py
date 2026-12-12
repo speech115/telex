@@ -130,6 +130,7 @@ def _touch_cached_dialogs(
             peer,
             last_message_at=message.get("date"),
             outgoing=bool(message.get("out")),
+            preview=message.get("text"),
         )
 
 

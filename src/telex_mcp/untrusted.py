@@ -40,6 +40,7 @@ UNTRUSTED_KEYS = frozenset(
         "snippet",
         "forwarded_from",
         "old_text",
+        "last_message_preview",
     }
 )
 

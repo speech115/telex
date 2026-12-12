@@ -95,6 +95,14 @@ def prepare_search(parser: argparse.ArgumentParser, args) -> None:
     bounds("since")(parser, args)
 
 
+def prepare_inbox(parser: argparse.ArgumentParser, args) -> None:
+    if args.max_dialogs is not None and args.max_dialogs < 0:
+        raise PolicyError("inbox --max-dialogs must not be negative")
+    if args.per_dialog_limit is not None and args.per_dialog_limit < 0:
+        raise PolicyError("inbox --per-dialog-limit must not be negative")
+    bounds("since")(parser, args)
+
+
 def limit(command: str, *, allow_zero: bool = False) -> Hook:
     """A hook that refuses a non-positive --limit; no --limit (None) passes.
 

@@ -14,6 +14,7 @@ from tgcli.registry import COMMANDS
 READS = {
     "clone verify",
     "dialogs",
+    "inbox",
     "info",
     "media download",
     "media manifest",

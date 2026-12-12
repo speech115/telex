@@ -9,6 +9,7 @@ import re
 import shutil
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -565,12 +566,20 @@ def opt(name: str, value) -> list[str]:
     return [name, str(value)] if value not in (None, "") else []
 
 
+def opts(name: str, values: Sequence[Any] | None) -> list[str]:
+    args: list[str] = []
+    for value in values or ():
+        if value not in (None, ""):
+            args.extend([name, str(value)])
+    return args
+
+
 EMPTY = (None, "", [], {}, False)
 ZERO_COUNTS = frozenset({"unread", "mentions", "slowmode_seconds"})
 KEEP_EMPTY_LISTS = frozenset(
     {"accounts", "dialogs", "items", "messages", "participants", "results"}
 )
-KEEP_FALSE_KEYS = frozenset({"read"})
+KEEP_FALSE_KEYS = frozenset({"read", "last_message_out"})
 REDUNDANT_MEDIA_TYPES = frozenset({"MessageMediaPhoto", "MessageMediaDocument"})
 ISO_DATE_KEYS = frozenset(
     {
@@ -812,6 +821,7 @@ def out(result: dict | list, note: dict | None = None) -> str:
 def register(server: MCPServer) -> None:
     """Register read/write Telegram tools with options before `--` and positionals."""
     _register_read_tools(server)
+    _register_inbox_tool(server)
     _register_write_tools(server)
 
 
@@ -853,14 +863,59 @@ def _maybe_cache_dialogs(
     *,
     limit: int,
     unread_only: bool,
+    unanswered_only: bool = False,
     kind: str | None,
+    exclude_kinds: Sequence[str] | None = None,
     account: str | None,
 ) -> None:
-    if unread_only or kind is not None or not isinstance(listed, dict):
+    if (
+        unread_only
+        or unanswered_only
+        or kind is not None
+        or bool(exclude_kinds)
+        or not isinstance(listed, dict)
+    ):
         return
     rows = listed.get("dialogs")
     if isinstance(rows, list) and (limit >= 300 or not listed.get("more")):
         _set_dialogs_cache(_resolve_account(account), rows)
+
+
+def _register_inbox_tool(server: MCPServer) -> None:
+    @server.tool(annotations=READ, structured_output=False)
+    async def tg_inbox(
+        unread_only: bool = True,
+        unanswered_only: bool = False,
+        kind: Literal["user", "group", "channel"] | None = None,
+        exclude_kinds: list[Literal["user", "group", "channel"]] | None = None,
+        since: str | None = None,
+        max_dialogs: int = 10,
+        per_dialog_limit: int = 10,
+        account: AccountParam = None,
+    ) -> str:
+        """Read recent messages across matching dialogs in one batch call.
+
+        Lists matching dialogs once (default `unread_only=true`) and fetches up to
+        `per_dialog_limit` (max 30) recent messages for up to `max_dialogs` (max 25)
+        matched chats without per-chat watermark lookups. Use
+        `exclude_kinds=["channel"]` to skip noisy broadcast channels,
+        `unanswered_only=true` for chats whose latest message is incoming, and `since`
+        for an ISO date/datetime lower bound. Repeated chat and sender metadata are
+        hoisted into top-level `chats` and `senders`.
+        """
+        return out(
+            await tg(
+                "inbox",
+                flag("--no-unread-only", not unread_only),
+                flag("--unanswered-only", unanswered_only),
+                *opt("--kind", kind),
+                *opts("--exclude-kind", exclude_kinds),
+                *opt("--since", since),
+                *opt("--max-dialogs", max_dialogs),
+                *opt("--per-dialog-limit", per_dialog_limit),
+                account=account,
+            )
+        )
 
 
 def _register_read_tools(server: MCPServer) -> None:
@@ -884,29 +939,37 @@ def _register_read_tools(server: MCPServer) -> None:
     async def tg_dialogs(
         limit: int = 50,
         unread_only: bool = False,
+        unanswered_only: bool = False,
         kind: Literal["user", "group", "channel"] | None = None,
+        exclude_kinds: list[Literal["user", "group", "channel"]] | None = None,
         account: AccountParam = None,
     ) -> str:
         """List Telegram dialogs (chats, groups, channels), most recent first.
 
         Use this to find exact numeric dialog IDs before calling write tools (`tg_send`,
-        `tg_edit`, `tg_delete`, `tg_forward`) or when a chat name is ambiguous.
-        Each dialog includes `read_inbox_max_id` and `read_outbox_max_id` watermarks
-        when available. Returns `dialogs: []` on empty matches and `more: true` if
-        more rows exist.
+        `tg_edit`, `tg_delete`, `tg_forward`), when a chat name is ambiguous, or to
+        triage unanswered chats (`unanswered_only=true`) without reading each chat.
+        Each dialog includes `last_message_out`, `last_message_preview`, and
+        `read_inbox_max_id`/`read_outbox_max_id` watermarks when available. Use
+        `exclude_kinds` (e.g. `["channel"]`) to skip broadcast channels. Returns
+        `dialogs: []` on empty matches and `more: true` if more rows exist.
         """
         listed = await tg(
             "dialogs",
             *opt("--limit", limit),
             flag("--unread-only", unread_only),
+            flag("--unanswered-only", unanswered_only),
             *opt("--kind", kind),
+            *opts("--exclude-kind", exclude_kinds),
             account=account,
         )
         _maybe_cache_dialogs(
             listed,
             limit=limit,
             unread_only=unread_only,
+            unanswered_only=unanswered_only,
             kind=kind,
+            exclude_kinds=exclude_kinds,
             account=account,
         )
         return out(listed)
