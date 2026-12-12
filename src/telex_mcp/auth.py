@@ -17,7 +17,6 @@ from mcp.server.auth.provider import (
     AuthorizationParams,
     IdentityAssertionParams,
     RefreshToken,
-    RegistrationError,
     TokenError,
     construct_redirect_uri,
 )
@@ -199,10 +198,14 @@ class OwnerProvider:
         write_private(self.path, self.db)
 
     def can_register(self, ip: str) -> bool:
+        if ip in _LOOPBACK or ip == "unknown":
+            return True
         recent = _recent_hits(self.registrations, ip, time.time() - 3600)
         return len(recent) < MAX_REGISTRATIONS_PER_HOUR
 
     def record_registration(self, ip: str) -> None:
+        if ip in _LOOPBACK or ip == "unknown":
+            return
         now = time.time()
         recent = _recent_hits(self.registrations, ip, now - 3600)
         _record_hit(self.registrations, ip, now, recent)
@@ -228,11 +231,8 @@ class OwnerProvider:
                 key=lambda cid: self.db["clients"][cid].get("last_used_at", 0),
                 default=None,
             )
-            if victim is None:
-                raise RegistrationError(
-                    "invalid_client_metadata", "maximum registered clients reached"
-                )
-            del self.db["clients"][victim]
+            if victim is not None:
+                del self.db["clients"][victim]
         row = client_info.model_dump(mode="json")
         row["last_used_at"] = int(now)
         self.db["clients"][client_info.client_id] = row
@@ -374,7 +374,8 @@ class OwnerProvider:
                 self.last_totp = matched
                 return True
             self.totp_failures.append(now)
-        _record_hit(self.failures, ip, now, recent)
+        if ip not in _LOOPBACK and ip != "unknown":
+            _record_hit(self.failures, ip, now, recent)
         return False
 
     async def login(self, request: Request) -> Response:

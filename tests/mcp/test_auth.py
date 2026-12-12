@@ -163,10 +163,27 @@ def test_login_lockout_loopback_exemption_and_global_password_cap(
 
     monkeypatch.setenv("TG_MCP_TRUST_PROXY", "1")
     provider.last_totp = 0
+    for i in range(100):
+        _, _, req_i = _start_authorize(app, "127.0.0.1", attacker_client["client_id"])
+        assert req_i is not None
+        st, hdrs, _ = _asgi(
+            app,
+            "POST",
+            "/login",
+            ip="127.0.0.1",
+            body=urlencode(
+                {"req": req_i, "password": "wrong-pass", "totp": f"{i:06d}"}
+            ).encode(),
+            headers={
+                "content-type": "application/x-www-form-urlencoded",
+                "x-forwarded-for": f"2001:db8::{i}",
+            },
+        )
+        assert st == 200 and "location" not in hdrs
     code = pyotp.TOTP(secret).now()
     for i in range(auth.MAX_FAILURES_PER_HOUR):
-        assert not provider.check_owner("wrong-pass", code, ip=f"2001:db8::{i}")
-    assert not provider.check_owner(PASS, code, ip="2001:db8::99")
+        assert not provider.check_owner("wrong-pass", code, ip=f"2001:db8:1::{i}")
+    assert not provider.check_owner(PASS, code, ip="2001:db8:1::99")
 
 
 @pytest.mark.parametrize(
@@ -215,8 +232,8 @@ def test_dcr_rate_limit_ignores_invalid_posts_and_evicts_unauth_clients(oauth_en
             headers={"content-type": "application/json"},
         )
         assert bad_status == 400
-    ok_status, _, _ = _register(app, "127.0.0.1", "valid-after-garbage")
-    assert ok_status == 201
+    for i in range(auth.MAX_REGISTRATIONS_PER_HOUR + 2):
+        assert _register(app, "127.0.0.1", f"loopback-{i}")[0] == 201
 
     results = [_register(app, "127.0.0.2", f"c{i}") for i in range(15)]
     assert sum(s == 201 for s, _, _ in results) == auth.MAX_REGISTRATIONS_PER_HOUR
@@ -242,9 +259,9 @@ def test_dcr_rate_limit_ignores_invalid_posts_and_evicts_unauth_clients(oauth_en
     now = int(time.time())
     for row in provider.db["clients"].values():
         row["authorized_at"] = now
-    cap_status, _, cap_body = _register(app, "10.0.1.2", "overflow-authorized")
-    assert cap_status == 400
-    assert cap_body["error"] == "invalid_client_metadata"
+    assert _register(app, "10.0.1.2", "legit-over-cap")[0] == 201
+    assert _register(app, "10.0.1.3", "evicts-latest-unauth")[0] == 201
+    assert len(json.loads(provider.path.read_text())["clients"]) == auth.MAX_CLIENTS + 1
 
 
 def test_legacy_and_active_clients_preserved_across_prune(oauth_env):
