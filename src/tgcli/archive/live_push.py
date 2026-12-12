@@ -79,9 +79,16 @@ def _short_to_new_message(
     )
 
 
-def _needs_media(events: list[dict[str, Any]]) -> bool:
+def _needs_media(
+    events: list[dict[str, Any]],
+    *,
+    deny_chats: frozenset[int] | None = None,
+) -> bool:
     for event in events:
         if event.get("type") not in ("message_new", "message_edit"):
+            continue
+        peer = event.get("peer")
+        if isinstance(peer, int) and safety.is_peer_denied(peer, deny_chats=deny_chats):
             continue
         message = event.get("message") or {}
         if message.get("media_kind") in TRANSCRIBABLE_MEDIA_KINDS:
@@ -116,7 +123,10 @@ def _channel_peer_id(update: object) -> int | None:
 
 
 def _touch_cached_dialogs(
-    conn: sqlite3.Connection, events: list[dict[str, Any]]
+    conn: sqlite3.Connection,
+    events: list[dict[str, Any]],
+    *,
+    deny_chats: frozenset[int] | None = None,
 ) -> None:
     for event in events:
         if event.get("type") != "message_new":
@@ -124,6 +134,8 @@ def _touch_cached_dialogs(
         peer = event.get("peer")
         message = event.get("message") or {}
         if not isinstance(peer, int) or not isinstance(message, dict):
+            continue
+        if safety.is_peer_denied(peer, deny_chats=deny_chats):
             continue
         dialogs_cache.touch_dialog(
             conn,
@@ -134,7 +146,12 @@ def _touch_cached_dialogs(
         )
 
 
-def _apply_private(conn: sqlite3.Connection, update: object) -> str:
+def _apply_private(
+    conn: sqlite3.Connection,
+    update: object,
+    *,
+    deny_chats: frozenset[int] | None = None,
+) -> str:
     pts = getattr(update, "pts", None)
     pts_count = getattr(update, "pts_count", None)
     if (
@@ -167,19 +184,20 @@ def _apply_private(conn: sqlite3.Connection, update: object) -> str:
             update, (types.UpdateReadHistoryInbox, types.UpdateReadHistoryOutbox)
         ):
             peer_id = telethon_utils.get_peer_id(update.peer)
-            if isinstance(update, types.UpdateReadHistoryInbox):
-                dialogs_cache.mark_read(
-                    conn,
-                    peer_id,
-                    still_unread_count=update.still_unread_count,
-                    max_id=int(update.max_id),
-                )
-            else:
-                dialogs_cache.mark_outbox_read(
-                    conn,
-                    peer_id,
-                    max_id=int(update.max_id),
-                )
+            if not safety.is_peer_denied(peer_id, deny_chats=deny_chats):
+                if isinstance(update, types.UpdateReadHistoryInbox):
+                    dialogs_cache.mark_read(
+                        conn,
+                        peer_id,
+                        still_unread_count=update.still_unread_count,
+                        max_id=int(update.max_id),
+                    )
+                else:
+                    dialogs_cache.mark_outbox_read(
+                        conn,
+                        peer_id,
+                        max_id=int(update.max_id),
+                    )
             new_cursor = ChangesCursor(
                 pts=pts,
                 qts=cursor.qts,
@@ -211,11 +229,13 @@ def _apply_private(conn: sqlite3.Connection, update: object) -> str:
                 if not isinstance(peer, int):
                     conn.rollback()
                     return "fallback"
+                if safety.is_peer_denied(peer, deny_chats=deny_chats):
+                    continue
                 if peer > 0 and store_mod.get_sync_state(conn, peer) is None:
                     conn.rollback()
                     return "fallback"
-        sync_mod.apply_events(conn, events, commit=False)
-        _touch_cached_dialogs(conn, events)
+        sync_mod.apply_events(conn, events, commit=False, deny_chats=deny_chats)
+        _touch_cached_dialogs(conn, events, deny_chats=deny_chats)
         new_cursor = ChangesCursor(
             pts=pts,
             qts=cursor.qts,
@@ -231,14 +251,22 @@ def _apply_private(conn: sqlite3.Connection, update: object) -> str:
         if conn.in_transaction:
             conn.rollback()
         raise
-    return "applied_needs_media" if _needs_media(events) else "applied"
+    return (
+        "applied_needs_media"
+        if _needs_media(events, deny_chats=deny_chats)
+        else "applied"
+    )
 
 
 def _apply_channel(
-    conn: sqlite3.Connection, update: object, channels: frozenset[int]
+    conn: sqlite3.Connection,
+    update: object,
+    channels: frozenset[int],
+    *,
+    deny_chats: frozenset[int] | None = None,
 ) -> str:
     peer_id = _channel_peer_id(update)
-    if peer_id is None:
+    if peer_id is None or safety.is_peer_denied(peer_id, deny_chats=deny_chats):
         return "ignore"
     if isinstance(
         update, (types.UpdateReadChannelInbox, types.UpdateReadChannelOutbox)
@@ -305,8 +333,8 @@ def _apply_channel(
         if not events or any(event.get("truncated") for event in events):
             conn.rollback()
             return "fallback"
-        sync_mod.apply_events(conn, events, commit=False)
-        _touch_cached_dialogs(conn, events)
+        sync_mod.apply_events(conn, events, commit=False, deny_chats=deny_chats)
+        _touch_cached_dialogs(conn, events, deny_chats=deny_chats)
         if next_channel_pts is not None:
             store_mod.upsert_sync_state(
                 conn,
@@ -323,10 +351,20 @@ def _apply_channel(
         if conn.in_transaction:
             conn.rollback()
         raise
-    return "applied_needs_media" if _needs_media(events) else "applied"
+    return (
+        "applied_needs_media"
+        if _needs_media(events, deny_chats=deny_chats)
+        else "applied"
+    )
 
 
-def apply_push(alias: str, update: object, channels: frozenset[int]) -> str:
+def apply_push(
+    alias: str,
+    update: object,
+    channels: frozenset[int],
+    *,
+    deny_chats: frozenset[int] | None = None,
+) -> str:
     """Try to apply a pushed update directly to ``archive.db``.
 
     Returns one of ``"applied"``, ``"applied_needs_media"``, ``"duplicate"``,
@@ -349,8 +387,8 @@ def apply_push(alias: str, update: object, channels: frozenset[int]) -> str:
         return "fallback"
     try:
         if isinstance(update, _DIRECT_PRIVATE):
-            return _apply_private(conn, update)
-        return _apply_channel(conn, update, channels)
+            return _apply_private(conn, update, deny_chats=deny_chats)
+        return _apply_channel(conn, update, channels, deny_chats=deny_chats)
     except (PolicyError, sqlite3.Error, ValueError):
         return "fallback"
     finally:

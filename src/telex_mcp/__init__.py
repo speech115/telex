@@ -5,8 +5,10 @@ import contextlib
 import json
 import os
 import sys
+from collections import deque
 from urllib.parse import urlsplit
 
+from mcp.server.auth.middleware.bearer_auth import RequireAuthMiddleware
 from mcp.server.auth.settings import (
     AuthSettings,
     ClientRegistrationOptions,
@@ -14,6 +16,7 @@ from mcp.server.auth.settings import (
 )
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
+from starlette.routing import Route
 
 from . import auth, events_ext, skill_catalog, tasks, tools
 
@@ -93,6 +96,40 @@ def _inject_events_capability_sse(raw: bytes) -> bytes:
     return b"".join(out)
 
 
+_MAX_INSPECT_BODY_BYTES = 64 * 1024
+
+
+def _has_authorization(scope) -> bool:
+    for key, value in scope.get("headers", ()):
+        if key.lower() == b"authorization" and value.strip():
+            return True
+    return False
+
+
+def _content_length_exceeds(scope, limit: int) -> bool:
+    for key, value in scope.get("headers", ()):
+        if key.lower() != b"content-length":
+            continue
+        try:
+            declared = int(value.decode("ascii").strip())
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if declared > limit:
+            return True
+    return False
+
+
+def _should_patch_events(raw: bytes) -> bool:
+    try:
+        req_json = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return False
+    return isinstance(req_json, dict) and req_json.get("method") in (
+        "initialize",
+        "server/discover",
+    )
+
+
 class _AdvertiseEventsCapability:
     """ASGI middleware advertising `capabilities.events` on initialize & discover."""
 
@@ -104,39 +141,38 @@ class _AdvertiseEventsCapability:
             scope["type"] != "http"
             or scope.get("method") != "POST"
             or scope.get("path") != "/mcp"
+            or not _has_authorization(scope)
+            or _content_length_exceeds(scope, _MAX_INSPECT_BODY_BYTES)
         ):
             await self.app(scope, receive, send)
             return
 
-        chunks: list[bytes] = []
+        queued: deque[dict] = deque()
+        buffered_size = 0
+        exceeded = False
+        completed = False
         while True:
             msg = await receive()
-            if msg["type"] == "http.request":
-                chunks.append(msg.get("body", b""))
-                if not msg.get("more_body", False):
-                    break
-            else:
+            queued.append(msg)
+            if msg["type"] != "http.request":
                 break
-        req_body = b"".join(chunks)
+            buffered_size += len(msg.get("body", b""))
+            if buffered_size > _MAX_INSPECT_BODY_BYTES:
+                exceeded = True
+                break
+            if not msg.get("more_body", False):
+                completed = True
+                break
 
-        needs_patch = False
-        try:
-            req_json = json.loads(req_body.decode("utf-8"))
-            if isinstance(req_json, dict) and req_json.get("method") in (
-                "initialize",
-                "server/discover",
-            ):
-                needs_patch = True
-        except (ValueError, UnicodeDecodeError):
-            pass
-
-        sent_body = False
+        needs_patch = (
+            completed
+            and not exceeded
+            and _should_patch_events(b"".join(m.get("body", b"") for m in queued))
+        )
 
         async def replay_receive():
-            nonlocal sent_body
-            if not sent_body:
-                sent_body = True
-                return {"type": "http.request", "body": req_body, "more_body": False}
+            if queued:
+                return queued.popleft()
             return await receive()
 
         if not needs_patch:
@@ -245,4 +281,12 @@ def http_app(server: MCPServer, public_url: str, port: int):
             tools.worker.stop()
 
     app.router.lifespan_context = lifespan
+    for route in app.router.routes:
+        if (
+            isinstance(route, Route)
+            and route.path == "/mcp"
+            and isinstance(route.endpoint, RequireAuthMiddleware)
+        ):
+            route.endpoint.app = _AdvertiseEventsCapability(route.endpoint.app)
+            return app
     return _AdvertiseEventsCapability(app)
