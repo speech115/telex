@@ -67,18 +67,6 @@ smoke() {
   TGCLI_READONLY=1 "$TG" --json clone status >/dev/null 2>&1 || { echo "tg clone status failed"; return 1; }
 }
 
-sync_local_main() {
-  local wt
-  wt=$(git -C "$REPO" worktree list --porcelain | awk '/^worktree /{w=substr($0, 10)} $0 == "branch refs/heads/main"{print w; exit}')
-  if [ -n "$wt" ]; then
-    git -C "$wt" merge -q --ff-only origin/main >/dev/null 2>&1 \
-      || log "local main stays on $(short main): $wt has changes in the way or main diverged"
-  else
-    git -C "$REPO" fetch -q origin main:main 2>/dev/null \
-      || log "local main stays on $(short main): main diverged from origin/main"
-  fi
-}
-
 prune_gone_branches() {
   local worktree_branches
   worktree_branches=$(git -C "$REPO" worktree list --porcelain | awk '/^branch refs\/heads\//{sub("^branch refs/heads/", ""); print}')
@@ -100,7 +88,7 @@ mkdir "$LOCK" 2>/dev/null || exit 0
 trap 'rmdir "$LOCK"' EXIT
 
 git -C "$REPO" fetch --prune -q origin 2>/dev/null || exit 0
-sync_local_main
+[ "$(git -C "$REPO" branch --show-current)" = main ] && git -C "$REPO" merge -q --ff-only origin/main
 prune_gone_branches
 head=$(cat "$DEPLOYED" 2>/dev/null)
 target=$(git -C "$REPO" rev-parse origin/main)
