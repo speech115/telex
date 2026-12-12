@@ -6,7 +6,7 @@ import sqlite3
 from typing import Any
 
 from tgcli import chatref, pace, safety
-from tgcli.archive import scope as scope_mod, store as store_mod
+from tgcli.archive import scope as scope_mod, store as store_mod, sync as sync_mod
 from tgcli.errors import NotFoundError, PolicyError, RateLimitError
 from tgcli.messages import dialog_name, message_to_dict
 from tgcli.tg_errors import FLOOD_ERRORS
@@ -148,6 +148,7 @@ async def backfill_one(
     peer: int | None = None
     kind: str | None = None
     state = None
+    channel_pts: int | None = None
     stored = 0
     inserted = 0
     updated = 0
@@ -183,6 +184,8 @@ async def backfill_one(
         peer = peer_candidate
         state = store_mod.get_sync_state(conn, peer)
         offset_id = int(state["oldest_id"]) if state and state.get("oldest_id") else 0
+        if offset_id == 0 and peer <= -1_000_000_000_000:
+            channel_pts = await sync_mod._fetch_channel_pts(tg, entity)
         reader = history_tg if history_tg is not None else tg
         async for message in reader.iter_messages(
             entity, limit=limit, offset_id=offset_id, wait_time=page_wait
@@ -232,6 +235,7 @@ async def backfill_one(
             title=title,
             username=username,
             chat_ref=chat_ref,
+            channel_pts=channel_pts,
         )
     return {
         "chat": chat,

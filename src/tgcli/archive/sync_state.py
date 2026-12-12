@@ -151,6 +151,7 @@ def upsert_sync_state(
     username: str | None = None,
     chat_ref: str | None = None,
     channel_pts: int | None = None,
+    clear_channel_pts: bool = False,
     touch_sync: bool = False,
 ) -> None:
     """Record one peer's sync progress in a single statement.
@@ -158,8 +159,15 @@ def upsert_sync_state(
     The stored id range only widens, a None id or identity field keeps the
     stored one, `more` and `last_error` always take the new value, and the
     run stamps `last_sync_at` (touch_sync) or else `last_backfill_at`.
+    Pass `clear_channel_pts=True` to reset `channel_pts` to NULL instead of
+    preserving a stored cursor via COALESCE.
     """
     now = datetime.now(UTC).isoformat()
+    pts_update = (
+        "channel_pts = NULL"
+        if clear_channel_pts
+        else "channel_pts = COALESCE(excluded.channel_pts, channel_pts)"
+    )
     conn.execute(
         "INSERT INTO sync_state("
         "peer_id, oldest_id, newest_id, last_backfill_at, last_sync_at, "
@@ -177,7 +185,7 @@ def upsert_sync_state(
         "title = COALESCE(excluded.title, title), "
         "username = COALESCE(excluded.username, username), "
         "chat_ref = COALESCE(excluded.chat_ref, chat_ref), "
-        "channel_pts = COALESCE(excluded.channel_pts, channel_pts)",
+        f"{pts_update}",
         (
             peer_id,
             oldest_id,
@@ -190,7 +198,7 @@ def upsert_sync_state(
             title,
             username,
             chat_ref,
-            channel_pts,
+            None if clear_channel_pts else channel_pts,
         ),
     )
 

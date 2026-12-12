@@ -281,6 +281,7 @@ def _keep_progress(
     newest_id: int | None,
     more: bool,
     channel_pts: int | None,
+    clear_channel_pts: bool = False,
 ) -> None:
     with conn:
         store_mod.upsert_sync_state(
@@ -296,6 +297,7 @@ def _keep_progress(
             username=getattr(entity, "username", None),
             chat_ref=chat,
             channel_pts=channel_pts,
+            clear_channel_pts=clear_channel_pts,
         )
 
 
@@ -399,6 +401,9 @@ async def _catch_up_peer(
             return caught
         seed_pts = caught.pts
 
+    if is_channel and seed_pts is None:
+        seed_pts = await _fetch_channel_pts(tg, entity)
+
     ids: list[int] = []
     page: list[dict[str, Any]] = []
     forward = min_id > 0
@@ -424,8 +429,6 @@ async def _catch_up_peer(
         _keep_error(conn, peer_id, state, ids, "channelUnavailable")
         return {"peer_id": peer_id, "stored": len(ids), "error": "channelUnavailable"}
     ids += _store_page(conn, peer_id, page)
-    if is_channel and seed_pts is None:
-        seed_pts = await _fetch_channel_pts(tg, entity)
     full_page = len(ids) >= limit
     _keep_progress(
         conn,
@@ -435,7 +438,8 @@ async def _catch_up_peer(
         chat=chat,
         newest_id=max(ids) if ids else (state or {}).get("newest_id"),
         more=bool(state and state["more"]) or (not forward and full_page),
-        channel_pts=seed_pts,
+        channel_pts=None if full_page else seed_pts,
+        clear_channel_pts=is_channel and full_page,
     )
     return {"peer_id": peer_id, "stored": len(ids), "more": forward and full_page}
 
@@ -871,6 +875,13 @@ async def sync_archive(
             and store_mod.in_explicit_scope(conn, int(event["peer"]))
         ),
     ]
+    recovered: list[int] = []
+    if interrupted is None and (new_gaps or initialized):
+        dialogs_cache.invalidate_watermarks(conn)
+        recovered = await _dialogs_behind(
+            tg, conn, stored_only=not new_gaps, deny_chats=deny_chats
+        )
+        behind.extend(recovered)
     applied = apply_events(
         conn, events, behind=frozenset(behind), deny_chats=deny_chats
     )
@@ -884,16 +895,10 @@ async def sync_archive(
         known_users=doc.get("users") or {},
         deny_chats=deny_chats,
     )
-    recovered: list[int] = []
-    if new_gaps or initialized:
-        dialogs_cache.invalidate_watermarks(conn)
-        recovered = await _dialogs_behind(
-            tg, conn, stored_only=not new_gaps, deny_chats=deny_chats
-        )
     catchups, unfinished, stopped = await _run_catchups(
         tg,
         conn,
-        _scoped_queue(conn, [*behind, *recovered], deny_chats=deny_chats),
+        _scoped_queue(conn, behind, deny_chats=deny_chats),
         budget=max_events,
         max_dialogs=max_dialogs,
         should_stop=stop,
