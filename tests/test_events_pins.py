@@ -551,6 +551,32 @@ def test_bus_close_cancels_connected_clients(env):
     asyncio.run(scenario())
 
 
+def test_socket_replay_paginates_past_1000_events(env):
+    total = 1005
+    store = events_mod.EventStore()
+    for idx in range(1, total + 1):
+        _append(store, idx)
+
+    async def scenario():
+        bus = events_mod.EventBus(store)
+        sock = await bus.start_unix(env / "ev.sock")
+        try:
+            reader, writer = await _session(sock, b'{"since_seq": 0}\n')
+            seqs = [
+                json.loads(await asyncio.wait_for(reader.readline(), timeout=2.0))[
+                    "seq"
+                ]
+                for _ in range(total)
+            ]
+            assert seqs == list(range(1, total + 1))
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            await bus.close()
+
+    asyncio.run(scenario())
+
+
 def test_webhook_url_validation():
     ok = events_mod.validate_webhook_url
     for url in (

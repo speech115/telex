@@ -586,16 +586,18 @@ class EventBus:
     async def _replay(
         self, writer: asyncio.StreamWriter, filt: EventFilter, since_seq: int
     ) -> int:
-        backlog, gap_oldest = await asyncio.to_thread(
-            self.store.read_since, since_seq, limit=1000, filt=filt
-        )
-        if gap_oldest is not None:
-            await _write_ndjson(writer, {"type": "gap", "oldest_seq": gap_oldest})
         last_sent = since_seq
-        for item in backlog:
-            await _write_ndjson(writer, item)
-            last_sent = max(last_sent, int(item["seq"]))
-        return last_sent
+        while True:
+            backlog, gap_oldest = await asyncio.to_thread(
+                self.store.read_since, last_sent, limit=1000, filt=filt
+            )
+            if gap_oldest is not None:
+                await _write_ndjson(writer, {"type": "gap", "oldest_seq": gap_oldest})
+            for item in backlog:
+                await _write_ndjson(writer, item)
+                last_sent = max(last_sent, int(item["seq"]))
+            if len(backlog) < 1000:
+                return last_sent
 
 
 async def _write_ndjson(writer: asyncio.StreamWriter, payload: dict[str, Any]) -> None:
