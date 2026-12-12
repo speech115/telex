@@ -15,7 +15,6 @@ from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
     AuthorizationParams,
-    AuthorizeError,
     IdentityAssertionParams,
     RefreshToken,
     RegistrationError,
@@ -35,21 +34,32 @@ LOGIN_TTL = 600
 MAX_FAILURES_PER_HOUR = 8
 MAX_LOGIN_ATTEMPTS_PER_REQUEST = 3
 MAX_PENDING_LOGINS = 64
+MAX_PENDING_PER_CLIENT = 8
 MAX_TRACKED_IPS = 1024
 MAX_REGISTRATIONS_PER_HOUR = 10
 MAX_CLIENTS = 32
-CLIENT_IDLE_TTL = 24 * 3600
+CLIENT_IDLE_TTL = 30 * 24 * 3600
+_LOOPBACK = frozenset({"127.0.0.1", "::1"})
 
 
 def client_ip(scope: Mapping[str, Any]) -> str:
-    """Verified client IP; trusts X-Forwarded-For only if TG_MCP_TRUST_PROXY allows."""
+    """Verified client IP; trusts proxy headers only when TG_MCP_TRUST_PROXY allows."""
     client = scope.get("client")
     peer = client[0] if client else "unknown"
     raw = os.environ.get("TG_MCP_TRUST_PROXY", "").strip()
     if not raw or raw.lower() in {"0", "false", "no", "off"}:
         return peer
+    if raw.lower() == "cloudflare":
+        if peer not in _LOOPBACK:
+            return peer
+        for key, value in scope.get("headers", ()):
+            if key.lower() == b"cf-connecting-ip":
+                ip = value.decode("latin1").strip()
+                if ip:
+                    return ip
+        return peer
     trusted = (
-        {"127.0.0.1", "::1"}
+        _LOOPBACK
         if raw.lower() in {"1", "true", "yes", "on"}
         else {p.strip() for p in raw.split(",") if p.strip()}
     )
@@ -152,41 +162,50 @@ class OwnerProvider:
         self.db = json.loads(self.path.read_text()) if self.path.exists() else {}
         for table in ("clients", "access", "refresh"):
             self.db.setdefault(table, {})
+        now = int(time.time())
+        for row in self.db["clients"].values():
+            if "last_used_at" not in row:
+                row["last_used_at"] = now
+                row.setdefault("authorized_at", now)
         self.pending: dict[str, tuple[float, str, AuthorizationParams, int]] = {}
         self.codes: dict[str, AuthorizationCode] = {}
         self.failures: dict[str, list[float]] = {}
+        self.totp_failures: list[float] = []
         self.registrations: dict[str, list[float]] = {}
         self.last_totp = 0
+
+    def _active_client_ids(self) -> set[str]:
+        return {
+            v["client_id"]
+            for table in ("access", "refresh")
+            for v in self.db[table].values()
+        }
 
     def _prune(self, now: float) -> None:
         for table in ("access", "refresh"):
             self.db[table] = {
                 k: v for k, v in self.db[table].items() if v["expires_at"] > now
             }
-        active = {
-            v["client_id"]
-            for table in ("access", "refresh")
-            for v in self.db[table].values()
-        }
+        active = self._active_client_ids()
         cutoff = now - CLIENT_IDLE_TTL
         self.db["clients"] = {
             cid: row
             for cid, row in self.db["clients"].items()
-            if cid in active
-            or (row.get("last_used_at") or row.get("client_id_issued_at") or 0) > cutoff
+            if cid in active or row.get("last_used_at", now) > cutoff
         }
 
     def save(self) -> None:
         self._prune(time.time())
         write_private(self.path, self.db)
 
-    def allow_registration(self, ip: str) -> bool:
+    def can_register(self, ip: str) -> bool:
+        recent = _recent_hits(self.registrations, ip, time.time() - 3600)
+        return len(recent) < MAX_REGISTRATIONS_PER_HOUR
+
+    def record_registration(self, ip: str) -> None:
         now = time.time()
         recent = _recent_hits(self.registrations, ip, now - 3600)
-        if len(recent) >= MAX_REGISTRATIONS_PER_HOUR:
-            return False
         _record_hit(self.registrations, ip, now, recent)
-        return True
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         raw = self.db["clients"].get(client_id)
@@ -199,9 +218,21 @@ class OwnerProvider:
             client_info.client_id not in self.db["clients"]
             and len(self.db["clients"]) >= MAX_CLIENTS
         ):
-            raise RegistrationError(
-                "invalid_client_metadata", "maximum registered clients reached"
+            active = self._active_client_ids()
+            victim = min(
+                (
+                    cid
+                    for cid, row in self.db["clients"].items()
+                    if cid not in active and "authorized_at" not in row
+                ),
+                key=lambda cid: self.db["clients"][cid].get("last_used_at", 0),
+                default=None,
             )
+            if victim is None:
+                raise RegistrationError(
+                    "invalid_client_metadata", "maximum registered clients reached"
+                )
+            del self.db["clients"][victim]
         row = client_info.model_dump(mode="json")
         row["last_used_at"] = int(now)
         self.db["clients"][client_info.client_id] = row
@@ -212,10 +243,11 @@ class OwnerProvider:
     ) -> str:
         now = time.time()
         self.pending = {k: v for k, v in self.pending.items() if v[0] > now}
-        if len(self.pending) >= MAX_PENDING_LOGINS:
-            raise AuthorizeError(
-                "temporarily_unavailable", "too many pending login requests"
-            )
+        same_client = [k for k, v in self.pending.items() if v[1] == client.client_id]
+        while len(same_client) >= MAX_PENDING_PER_CLIENT:
+            self.pending.pop(same_client.pop(0), None)
+        while len(self.pending) >= MAX_PENDING_LOGINS:
+            self.pending.pop(next(iter(self.pending)))
         request_id = secrets.token_urlsafe(24)
         self.pending[request_id] = (now + LOGIN_TTL, client.client_id, params, 0)
         return f"{self.issuer}/login?req={request_id}"
@@ -247,6 +279,7 @@ class OwnerProvider:
         self.db["refresh"][digest(refresh)] = {**grant, "expires_at": now + REFRESH_TTL}
         if client_id in self.db["clients"]:
             self.db["clients"][client_id]["last_used_at"] = now
+            self.db["clients"][client_id]["authorized_at"] = now
         self.save()
         return OAuthToken(
             access_token=access,
@@ -287,7 +320,11 @@ class OwnerProvider:
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         row = self.db["access"].get(digest(token))
-        if row and row["expires_at"] > time.time():
+        now = time.time()
+        if row and row["expires_at"] > now:
+            client = self.db["clients"].get(row["client_id"])
+            if client is not None:
+                client["last_used_at"] = int(now)
             return AccessToken(token=token, **row)
         return None
 
@@ -308,8 +345,16 @@ class OwnerProvider:
 
     def check_owner(self, password: str, code: str, ip: str = "unknown") -> bool:
         now = time.time()
-        recent = _recent_hits(self.failures, ip, now - 3600)
-        if len(recent) >= MAX_FAILURES_PER_HOUR:
+        cutoff = now - 3600
+        self.totp_failures = [t for t in self.totp_failures if t > cutoff]
+        if len(self.totp_failures) >= MAX_FAILURES_PER_HOUR:
+            return False
+        recent = _recent_hits(self.failures, ip, cutoff)
+        if (
+            ip not in _LOOPBACK
+            and ip != "unknown"
+            and len(recent) >= MAX_FAILURES_PER_HOUR
+        ):
             return False
         import pyotp
 
@@ -324,11 +369,11 @@ class OwnerProvider:
             ),
             None,
         )
-        if matched is not None and check_password(
-            password, self.owner["password_scrypt"]
-        ):
-            self.last_totp = matched
-            return True
+        if matched is not None:
+            if check_password(password, self.owner["password_scrypt"]):
+                self.last_totp = matched
+                return True
+            self.totp_failures.append(now)
         _record_hit(self.failures, ip, now, recent)
         return False
 

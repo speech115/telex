@@ -226,18 +226,18 @@ class _AdvertiseEventsCapability:
 
 
 class _RateLimitRegister:
-    """ASGI middleware rate-limiting POST /register per client IP."""
+    """ASGI middleware rate-limiting successful POST /register per client IP."""
 
     def __init__(self, app, provider: auth.OwnerProvider):
         self.app = app
         self.provider = provider
 
     async def __call__(self, scope, receive, send):
-        if (
-            scope["type"] == "http"
-            and scope.get("method") == "POST"
-            and not self.provider.allow_registration(auth.client_ip(scope))
-        ):
+        if scope["type"] != "http" or scope.get("method") != "POST":
+            await self.app(scope, receive, send)
+            return
+        ip = auth.client_ip(scope)
+        if not self.provider.can_register(ip):
             body = json.dumps(
                 {
                     "error": "invalid_client_metadata",
@@ -258,7 +258,16 @@ class _RateLimitRegister:
             )
             await send({"type": "http.response.body", "body": body, "more_body": False})
             return
-        await self.app(scope, receive, send)
+
+        async def track_send(message):
+            if (
+                message["type"] == "http.response.start"
+                and message.get("status") == 201
+            ):
+                self.provider.record_registration(ip)
+            await send(message)
+
+        await self.app(scope, receive, track_send)
 
 
 def main() -> None:
