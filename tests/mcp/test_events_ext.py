@@ -12,8 +12,10 @@ import os
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx2
 from mcp.shared.exceptions import MCPError
@@ -230,6 +232,85 @@ class EventsExtensionTests(unittest.TestCase):
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+    def test_webhook_pump_drains_journal_after_socket_lag_and_restart(self):
+        sub = events_ext.Subscription(
+            "test",
+            None,
+            "telegram.message_new",
+            "webhook",
+            "https://example.test",
+            events_ext.generate_webhook_secret(),
+            {},
+            0,
+            time.time(),
+            time.time() + 60,
+        )
+        events_ext.store.put(sub)
+        for i in range(1, 407):
+            _insert_event(self.db_path, event_id=f"evt-{i}")
+
+        async def tail():
+            reader = asyncio.StreamReader()
+            reader.feed_data(b'{"type":"lag","dropped":150}\n')
+            for event in events_ext.read_events_after(150, limit=256):
+                reader.feed_data(json.dumps(event).encode() + b"\n")
+            reader.feed_eof()
+            writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock())
+            with patch.object(
+                asyncio,
+                "open_unix_connection",
+                AsyncMock(return_value=(reader, writer)),
+            ):
+                await events_ext.EventPump()._tail_socket(
+                    self.tmp / "wake.sock", None, 2
+                )
+
+        received = []
+
+        async def post(_url, _body, headers, **_kwargs):
+            received.append(headers["webhook-id"])
+            return 204, b""
+
+        with patch.object(events_ext, "post_webhook", post):
+            run(tail())
+            self.assertEqual(received, [f"evt-{i}" for i in range(1, 407)])
+            restarted = events_ext.SubscriptionStore()
+            _insert_event(self.db_path, event_id="evt-407")
+            with patch.object(events_ext, "store", restarted):
+                self.assertEqual(run(events_ext.sweep_once()), 1)
+                self.assertEqual(run(events_ext.sweep_once()), 0)
+            self.assertEqual(received, [f"evt-{i}" for i in range(1, 408)])
+
+    def test_webhook_checkpoints_filtered_page_without_sending_it(self):
+        sub = events_ext.Subscription(
+            "test",
+            None,
+            "telegram.message_new",
+            "webhook",
+            "https://example.test",
+            events_ext.generate_webhook_secret(),
+            {"direction": "in"},
+            0,
+            time.time(),
+            time.time() + 60,
+        )
+        events_ext.store.put(sub)
+        for i in range(1, 101):
+            _insert_event(
+                self.db_path,
+                event_id=f"evt-{i}",
+                peer_id=777000 if i % 2 else 3003,
+                payload={"out": True},
+            )
+        with (
+            patch.object(events_ext, "post_webhook", AsyncMock()) as post,
+            patch.object(events_ext.store, "save", wraps=events_ext.store.save) as save,
+        ):
+            self.assertEqual(run(events_ext.sweep_once()), 0)
+            post.assert_not_awaited()
+            save.assert_called_once()
+        self.assertEqual(events_ext.SubscriptionStore().list_all()[0].cursor_seq, 100)
 
     def test_capabilities_advertise_top_level_events_and_list_matches_openai_schema(
         self,
