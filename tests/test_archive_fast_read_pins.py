@@ -93,23 +93,27 @@ def _now(seconds: int = 0) -> datetime:
 @pytest.mark.parametrize(
     ("synced", "gap", "pending", "live", "served"),
     [
-        (_now(5), None, None, False, True),
-        (_now(5), None, "[]", False, True),
-        (_now(5), None, "null", False, True),
-        (_now(5).replace(tzinfo=None), None, None, False, True),
-        (_now(5), '[{"scope": "common"}]', None, False, False),
-        (_now(5), None, "[7]", False, False),
+        (5, None, None, False, True),
+        (5, None, "[]", False, True),
+        (5, None, "null", False, True),
+        ("naive5", None, None, False, True),
+        (5, '[{"scope": "common"}]', None, False, False),
+        (5, None, "[7]", False, False),
         ("not a date", None, None, False, False),
         ("", None, None, False, False),
-        (_now(-60), None, None, False, False),
-        (_now(600), None, None, False, False),
-        (_now(600), None, None, True, True),
-        (_now(2000), None, None, True, False),
+        (-60, None, None, False, False),
+        (600, None, None, False, False),
+        (600, None, None, True, True),
+        (2000, None, None, True, False),
     ],
 )
 def test_the_archive_answers_only_when_fresh_and_complete(
     archive, synced, gap, pending, live, served
 ):
+    if isinstance(synced, int):
+        synced = _now(synced)
+    elif synced == "naive5":
+        synced = _now(5).replace(tzinfo=None)
     with archive:
         _set_sync(archive, synced, gap, pending)
     assert (_read("7", listener_live=live) is not None) is served
