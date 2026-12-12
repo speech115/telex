@@ -300,9 +300,6 @@ def _apply_channel(
             conn.rollback()
             return "ignore"
         account = store_mod.read_account_sync(conn)
-        if peer_id in (account.get("pending_catchups") or ()):
-            conn.rollback()
-            return "fallback"
         state = store_mod.get_sync_state(conn, peer_id)
         if state is None:
             conn.rollback()
@@ -311,9 +308,16 @@ def _apply_channel(
         pts_count = getattr(update, "pts_count", None)
         stored_pts = state.get("channel_pts")
         next_channel_pts: int | None = None
-        if (
+        needs_anchor = not (
             isinstance(stored_pts, int)
+            and not isinstance(stored_pts, bool)
             and stored_pts > 0
+        )
+        if not needs_anchor and peer_id in (account.get("pending_catchups") or ()):
+            conn.rollback()
+            return "fallback"
+        if (
+            not needs_anchor
             and not isinstance(pts, bool)
             and not isinstance(pts_count, bool)
             and isinstance(pts, int)
@@ -333,7 +337,13 @@ def _apply_channel(
         if not events or any(event.get("truncated") for event in events):
             conn.rollback()
             return "fallback"
-        sync_mod.apply_events(conn, events, commit=False, deny_chats=deny_chats)
+        sync_mod.apply_events(
+            conn,
+            events,
+            behind=frozenset({peer_id}) if needs_anchor else frozenset(),
+            commit=False,
+            deny_chats=deny_chats,
+        )
         _touch_cached_dialogs(conn, events, deny_chats=deny_chats)
         if next_channel_pts is not None:
             store_mod.upsert_sync_state(
@@ -346,7 +356,12 @@ def _apply_channel(
                 channel_pts=next_channel_pts,
                 touch_sync=True,
             )
-        store_mod.write_account_sync(conn, touch_sync=True)
+        pending = (
+            [*account["pending_catchups"], peer_id]
+            if needs_anchor and peer_id not in account["pending_catchups"]
+            else None
+        )
+        store_mod.write_account_sync(conn, touch_sync=True, pending_catchups=pending)
     except Exception:
         if conn.in_transaction:
             conn.rollback()
