@@ -17,8 +17,11 @@ from telethon.tl.types import (
     Channel,
     ChatPhotoEmpty,
     Message,
+    MessageEmpty,
     PeerChannel,
     UpdateChannelTooLong,
+    UpdateEditChannelMessage,
+    UpdateNewChannelMessage,
 )
 from telethon.tl.types.updates import Difference, State
 
@@ -56,6 +59,7 @@ def _flood(seconds: int = 30):
 
 class ChannelClient(FakeClient):
     def __init__(self, *, channel_diff, get_entity_error=None, full_channel=None, **kw):
+        self._other_updates = kw.pop("other_updates", None)
         super().__init__(**kw)
         self._channel_diff = channel_diff
         self._get_entity_error = get_entity_error
@@ -74,10 +78,13 @@ class ChannelClient(FakeClient):
     async def __call__(self, request):
         self.call_requests.append(request)
         if isinstance(request, GetDifferenceRequest):
+            updates = self._other_updates or [
+                UpdateChannelTooLong(channel_id=1234, pts=None)
+            ]
             return Difference(
                 new_messages=[],
                 new_encrypted_messages=[],
-                other_updates=[UpdateChannelTooLong(channel_id=1234, pts=None)],
+                other_updates=updates,
                 chats=[CHANNEL],
                 users=[],
                 state=State(
@@ -519,3 +526,46 @@ def test_only_an_unchanged_edit_counts_as_an_edit(media_queue):
     for etype, edits in (("message_edit", 1), ("message_new", 0)):
         event = {"type": etype, "peer": 7, "message": message}
         assert sync_mod.apply_events(conn, [event])["edits"] == edits
+
+
+def test_sync_skips_truncated_stubs(archive_config_env, monkeypatch, capsys):
+    peer = PeerChannel(1234)
+    updates = [
+        UpdateEditChannelMessage(MessageEmpty(5, peer), pts=1, pts_count=1),
+        UpdateNewChannelMessage(MessageEmpty(9, peer), pts=2, pts_count=1),
+    ]
+    client = ChannelClient(
+        channel_diff=AssertionError(),
+        other_updates=updates,
+        me=archive_me(),
+        entities={PEER: CHANNEL},
+    )
+    code, data, state = _run_channel_sync(monkeypatch, capsys, client)
+    assert code == 0 and data["applied"]["events"] == 0
+    assert data["skipped"] == {"truncated": 2} and state["newest_id"] == 5
+
+
+@pytest.mark.parametrize(
+    ("base_ed", "ed", "action", "text", "revs"),
+    [
+        ("2026-01-01T12:00Z", None, "unchanged", "v2", 0),
+        ("2026-01-01T12:00Z", "2026-01-01T13:30+02:00", "unchanged", "v2", 0),
+        (None, ..., "unchanged", "v2", 0),
+        ("2026-01-01T12:00Z", "2026-01-01T13:00Z", "updated", "v3", 1),
+    ],
+    ids=["unedited-stale", "older-edit-tz", "id-only-stub", "newer-edit"],
+)
+def test_upsert_guards_stale_edits_and_stubs(
+    media_queue, base_ed, ed, action, text, revs
+):
+    conn, _ = media_queue
+    base = {"id": 1, "date": "2026-01-01T00:00Z", "text": "v2", "edited_at": base_ed}
+    store_mod.upsert_message(conn, 7, base)
+    inc = {"id": 1} if ed is ... else {**base, "text": "v3", "edited_at": ed}
+    assert store_mod.upsert_message(conn, 7, inc) == action
+    row = conn.execute(
+        "SELECT m.text, f.text, (SELECT COUNT(*) FROM revisions WHERE peer_id=7) "
+        "FROM messages m JOIN messages_fts f USING (peer_id, message_id) "
+        "WHERE m.peer_id=7"
+    ).fetchone()
+    assert tuple(row) == (text, text, revs)

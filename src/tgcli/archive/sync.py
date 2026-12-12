@@ -82,6 +82,8 @@ def _apply_message(
     *,
     deny_chats: frozenset[int] | None = None,
 ) -> tuple[str, ...] | None:
+    if event.get("truncated"):
+        return None
     peer = event.get("peer")
     message = event.get("message") or {}
     if peer is None or not isinstance(message, dict) or message.get("id") is None:
@@ -855,6 +857,9 @@ async def sync_archive(
     if doc["too_long"]:
         new_gaps.append(gaps_mod.gap("common", reason="differenceTooLong"))
     events = list(doc.get("events") or [])
+    skipped = dict(doc.get("skipped") or {})
+    if truncated := sum(1 for event in events if event.get("truncated")):
+        skipped["truncated"] = skipped.get("truncated", 0) + truncated
     behind = [
         *account["pending_catchups"],
         *(
@@ -927,7 +932,7 @@ async def sync_archive(
         "media": media,
         "gap": gaps[-1] if gaps else None,
         "gaps": gaps,
-        "skipped": doc.get("skipped") or {},
+        "skipped": skipped,
         "next_cursor": persisted,
         "requests": len(requests),
         "remaining": bool(stopped or unfinished or media["remaining"]),
