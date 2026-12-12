@@ -172,3 +172,31 @@ async def test_adaptive_pace_reacts_to_flood_retried_inside_client():
     assert spacing.interval == 3.0
     await spacing.wait()
     assert time.sleeps == [3.0]
+
+
+async def test_adaptive_pace_persist_durability_and_dedup(monkeypatch, pace_clock):
+    from tgcli import atomic
+
+    durables: list[bool] = []
+    real = atomic.replace_text
+
+    def spy(*args, durable=True, **kwargs):
+        durables.append(durable)
+        return real(*args, durable=durable, **kwargs)
+
+    monkeypatch.setattr(atomic, "replace_text", spy)
+    spacing = pace.Pace(
+        0.5,
+        min_interval=0.25,
+        max_interval=2.0,
+        recover_after=1,
+        recover_factor=0.5,
+        bucket="send",
+        account_alias="main",
+    )
+    spacing.backoff(1.0)
+    for _ in range(4):
+        await spacing.wait()
+
+    assert durables == [True, False, False]
+    assert pace.load_bucket_interval("main", "send") == 0.25
