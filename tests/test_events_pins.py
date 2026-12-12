@@ -455,6 +455,10 @@ def test_subscriber_drops_oldest_and_counts_lag():
         for seq in range(1, 5):
             sub.offer({"seq": seq})
         assert sub.dropped == 2
+        sub.drop_through(1)
+        assert sub.dropped == 2
+        sub.drop_through(2)
+        assert sub.dropped == 0
         assert [sub.queue.get_nowait()["seq"] for _ in range(2)] == [3, 4]
         picky = events_mod._Subscriber(events_mod.EventFilter(kinds=frozenset({"x"})))
         picky.offer({"seq": 1, "chat_kind": "user"})
@@ -569,6 +573,46 @@ def test_socket_replay_paginates_past_1000_events(env):
                 for _ in range(total)
             ]
             assert seqs == list(range(1, total + 1))
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            await bus.close()
+
+    asyncio.run(scenario())
+
+
+def test_socket_replay_clears_replayed_queue_lag(env, monkeypatch):
+    backlog, burst = 1005, events_mod.SUBSCRIBER_QUEUE_MAX + 44
+    store = events_mod.EventStore()
+    for idx in range(1, backlog + 1):
+        _append(store, idx)
+
+    async def scenario():
+        bus = events_mod.EventBus(store)
+        orig_write = events_mod._write_ndjson
+        fired = False
+
+        async def write_with_burst(writer, payload):
+            nonlocal fired
+            if not fired:
+                fired = True
+                for idx in range(backlog + 1, backlog + burst + 1):
+                    bus.publish(_append(store, idx))
+            await orig_write(writer, payload)
+
+        monkeypatch.setattr(events_mod, "_write_ndjson", write_with_burst)
+        sock = await bus.start_unix(env / "ev.sock")
+        try:
+            reader, writer = await _session(sock, b'{"since_seq": 0}\n')
+            frames = [
+                json.loads(await asyncio.wait_for(reader.readline(), timeout=2.0))
+                for _ in range(backlog + burst)
+            ]
+            bus.publish(_append(store, backlog + burst + 1))
+            frames.append(
+                json.loads(await asyncio.wait_for(reader.readline(), timeout=2.0))
+            )
+            assert [f.get("seq") for f in frames] == list(range(1, backlog + burst + 2))
             writer.close()
             await writer.wait_closed()
         finally:

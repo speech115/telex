@@ -464,16 +464,32 @@ class _Subscriber:
         self.filt = filt
         self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=maxsize)
         self.dropped = 0
+        self.dropped_max_seq = 0
 
     def offer(self, event: dict[str, Any]) -> None:
         if not self.filt.matches(event):
             return
         if self.queue.full():
             with contextlib.suppress(asyncio.QueueEmpty):
-                self.queue.get_nowait()
+                evicted = self.queue.get_nowait()
+                self.dropped_max_seq = max(
+                    self.dropped_max_seq, int(evicted.get("seq", 0))
+                )
             self.dropped += 1
         with contextlib.suppress(asyncio.QueueFull):
             self.queue.put_nowait(event)
+
+    def drop_through(self, seq: int) -> None:
+        kept: list[dict[str, Any]] = []
+        while not self.queue.empty():
+            item = self.queue.get_nowait()
+            if int(item["seq"]) > seq:
+                kept.append(item)
+        for item in kept:
+            self.queue.put_nowait(item)
+        if self.dropped_max_seq <= seq:
+            self.dropped = 0
+            self.dropped_max_seq = 0
 
 
 async def _read_handshake(
@@ -571,6 +587,7 @@ class EventBus:
             last_sent = since_seq
             if since_seq >= 0:
                 last_sent = await self._replay(writer, filt, since_seq)
+                sub.drop_through(last_sent)
             while (event := await _next_event(sub, eof)) is not None:
                 if sub.dropped:
                     dropped, sub.dropped = sub.dropped, 0
