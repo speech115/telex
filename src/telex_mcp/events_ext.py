@@ -510,6 +510,28 @@ def _seq_bounds(db_path: Path | None = None) -> tuple[int, int]:
         return 0, 0
 
 
+def _has_intervening_events(
+    after_seq: int, before_seq: int, db_path: Path | None = None
+) -> bool:
+    if before_seq <= after_seq + 1:
+        return False
+    path = db_path or events_db_path()
+    if not path.is_file():
+        return False
+    try:
+        with contextlib.closing(
+            sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        ) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM events WHERE seq > ? AND seq < ? "
+                "AND (peer_id IS NULL OR peer_id != 777000) LIMIT 1",
+                (after_seq, before_seq),
+            ).fetchone()
+            return row is not None
+    except sqlite3.Error:
+        return False
+
+
 def latest_event_seq(db_path: Path | None = None) -> int:
     return _seq_bounds(db_path)[1]
 
@@ -676,37 +698,78 @@ class Subscription:
         return summary
 
 
+def _read_subscriptions_file(path: Path) -> dict[str, Subscription]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or not isinstance(raw.get("subscriptions"), list):
+        raise ValueError("invalid subscriptions payload")
+    subs: dict[str, Subscription] = {}
+    for item in raw["subscriptions"]:
+        sub = Subscription.from_disk(item)
+        if not sub.expired():
+            subs[sub.id] = sub
+    return subs
+
+
 class SubscriptionStore:
     """In-memory + private JSON-file registry of MCP event subscriptions."""
 
     def __init__(self) -> None:
         self._subs: dict[str, Subscription] = {}
         self._loaded_path: Path | None = None
+        self._corrupt_error: str | None = None
         self._verified: dict[tuple[str | None, str], float] = {}
 
     def _ensure_loaded(self) -> None:
         path = subscriptions_path()
         if self._loaded_path == path:
+            if self._corrupt_error is not None:
+                raise RuntimeError(self._corrupt_error)
             return
         self._subs = {}
+        self._corrupt_error = None
         self._loaded_path = path
-        if path.is_file():
-            try:
-                raw = json.loads(path.read_text())
-                for item in raw.get("subscriptions", []):
-                    sub = Subscription.from_disk(item)
-                    if not sub.expired():
-                        self._subs[sub.id] = sub
-            except (OSError, ValueError, KeyError):
-                logger.warning("Ignoring corrupt event subscriptions file at %s", path)
+        if not path.is_file():
+            return
+        try:
+            self._subs = _read_subscriptions_file(path)
+            return
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            bak = path.with_name(f"{path.name}.bak")
+            if bak.is_file():
+                try:
+                    self._subs = _read_subscriptions_file(bak)
+                    quarantine = path.with_name(f"{path.name}.corrupt.{time.time_ns()}")
+                    with contextlib.suppress(OSError):
+                        path.replace(quarantine)
+                    auth.write_private(
+                        path,
+                        {"subscriptions": [s.to_disk() for s in self._subs.values()]},
+                    )
+                    logger.warning(
+                        "Recovered event subscriptions from backup %s after "
+                        "corrupt %s (%s)",
+                        bak,
+                        path,
+                        exc,
+                    )
+                    return
+                except (OSError, ValueError, KeyError, TypeError) as bak_exc:
+                    exc = bak_exc
+            self._corrupt_error = (
+                f"Corrupt event subscriptions file at {path} "
+                f"and no valid backup at {bak}: {exc}"
+            )
+            logger.error("%s", self._corrupt_error)
+            raise RuntimeError(self._corrupt_error) from exc
 
     def save(self) -> None:
         self._ensure_loaded()
         self.prune()
-        auth.write_private(
-            subscriptions_path(),
-            {"subscriptions": [s.to_disk() for s in self._subs.values()]},
-        )
+        path = subscriptions_path()
+        bak = path.with_name(f"{path.name}.bak")
+        payload = {"subscriptions": [s.to_disk() for s in self._subs.values()]}
+        auth.write_private(bak, payload)
+        auth.write_private(path, payload)
 
     def prune(self) -> None:
         now = time.time()
@@ -769,6 +832,7 @@ class SubscriptionStore:
     def reset_for_tests(self) -> None:
         self._subs = {}
         self._loaded_path = None
+        self._corrupt_error = None
         self._verified = {}
 
 
@@ -849,6 +913,21 @@ async def deliver_event_to_subscription(
     if sub.delivery_mode != "webhook" or not sub.webhook_url or not sub.secret:
         return False
     seq = int(event.get("seq", 0))
+    if seq <= sub.cursor_seq:
+        return True
+    while _has_intervening_events(sub.cursor_seq, seq):
+        before = sub.cursor_seq
+        pending = [
+            item
+            for item in read_events_after(sub.cursor_seq, limit=100)
+            if int(item.get("seq", 0)) < seq
+        ]
+        if not pending:
+            break
+        for item in pending:
+            await deliver_event_to_subscription(sub, item, http_client=http_client)
+        if sub.cursor_seq <= before:
+            break
     if seq <= sub.cursor_seq:
         return True
     if not sub.matches(event):
@@ -1003,11 +1082,16 @@ class EventPump:
                     continue
                 if "seq" not in frame:
                     continue
+                frame_seq = int(frame["seq"])
                 for sub in store.list_all():
-                    if sub.delivery_mode == "webhook" and sub.webhook_url:
-                        await deliver_event_to_subscription(
-                            sub, frame, http_client=client
-                        )
+                    if sub.delivery_mode != "webhook" or not sub.webhook_url:
+                        continue
+                    while _has_intervening_events(sub.cursor_seq, frame_seq):
+                        before = sub.cursor_seq
+                        await sweep_once(http_client=client)
+                        if sub.cursor_seq <= before:
+                            break
+                    await deliver_event_to_subscription(sub, frame, http_client=client)
         finally:
             writer.close()
             with contextlib.suppress(OSError):

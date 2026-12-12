@@ -48,6 +48,7 @@ from tgcli.state_paths import (
 )
 
 MAX_STORED_EVENTS = 50_000
+REPLAY_BATCH_SIZE = 1000
 SUBSCRIBER_QUEUE_MAX = 256
 DEFAULT_WEBHOOK_TIMEOUT = 10.0
 
@@ -72,10 +73,17 @@ CREATE TABLE IF NOT EXISTS events (
     peer_id INTEGER,
     chat_kind TEXT NOT NULL,
     pts INTEGER,
+    dedup_key TEXT,
     payload TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_account_seq ON events(account, seq);
 CREATE INDEX IF NOT EXISTS idx_events_name_seq ON events(name, seq);
+CREATE TABLE IF NOT EXISTS restart_markers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    after_seq INTEGER NOT NULL,
+    ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_restart_markers_seq ON restart_markers(after_seq);
 CREATE TABLE IF NOT EXISTS delivery_cursors (
     consumer TEXT PRIMARY KEY,
     last_seq INTEGER NOT NULL,
@@ -287,6 +295,34 @@ class EventFilter:
         )
 
 
+def _dedup_key(event: dict[str, Any]) -> str | None:
+    explicit = event.get("dedup_key")
+    if isinstance(explicit, str) and explicit:
+        return explicit
+    account = event.get("account")
+    name = event.get("name")
+    if not isinstance(account, str) or not isinstance(name, str):
+        return None
+    peer_id = event.get("peer_id")
+    pts = event.get("pts")
+    data = event.get("data")
+    msg = data.get("message") if isinstance(data, dict) else None
+    msg_id = msg.get("id") if isinstance(msg, dict) else None
+    if name == "telegram.message_new":
+        if msg_id is not None:
+            return f"{account}:{name}:{peer_id}:msg:{msg_id}"
+        if pts is not None:
+            return f"{account}:{name}:{peer_id}:pts:{pts}"
+        return None
+    if name == "telegram.message_edit":
+        if pts is not None:
+            return f"{account}:{name}:{peer_id}:msg:{msg_id}:pts:{pts}"
+        return None
+    if pts is not None:
+        return f"{account}:{name}:{peer_id}:pts:{pts}"
+    return None
+
+
 def _connect(path: Path) -> sqlite3.Connection:
     ensure_state_dir()
     if not path.exists():
@@ -296,6 +332,13 @@ def _connect(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(_SCHEMA_SQL)
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
+    if "dedup_key" not in cols:
+        conn.execute("ALTER TABLE events ADD COLUMN dedup_key TEXT")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_events_dedup_key "
+        "ON events(dedup_key) WHERE dedup_key IS NOT NULL"
+    )
     restrict_file(path)
     for suffix in ("-wal", "-shm"):
         sidecar = Path(f"{path}{suffix}")
@@ -327,14 +370,23 @@ class EventStore:
                 self._conn = None
 
     def append(self, event: dict[str, Any]) -> dict[str, Any]:
+        dedup_key = _dedup_key(event)
         with self._lock:
             conn = self._get_conn()
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
+                if dedup_key is not None:
+                    existing = conn.execute(
+                        "SELECT payload FROM events WHERE dedup_key = ?",
+                        (dedup_key,),
+                    ).fetchone()
+                    if existing is not None:
+                        return json.loads(existing["payload"])
                 cur = conn.execute(
                     "INSERT INTO events("
-                    "event_id, name, ts, account, peer_id, chat_kind, pts, payload"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "event_id, name, ts, account, peer_id, chat_kind, pts, "
+                    "dedup_key, payload"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         f"pending_{time.time_ns()}",
                         event["name"],
@@ -343,6 +395,7 @@ class EventStore:
                         event.get("peer_id"),
                         event["chat_kind"],
                         event.get("pts"),
+                        dedup_key,
                         "{}",
                     ),
                 )
@@ -357,6 +410,21 @@ class EventStore:
                     "DELETE FROM events WHERE seq <= ?", (seq - self.max_events,)
                 )
                 return full
+
+    def record_restart(self) -> int:
+        with self._lock:
+            conn = self._get_conn()
+            with conn:
+                after_seq = int(
+                    conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[
+                        0
+                    ]
+                )
+                conn.execute(
+                    "INSERT INTO restart_markers(after_seq, ts) VALUES (?, ?)",
+                    (after_seq, datetime.now(UTC).isoformat()),
+                )
+                return after_seq
 
     def latest_seq(self) -> int:
         if not self.path.is_file():
@@ -378,6 +446,14 @@ class EventStore:
         keep = (filt or EventFilter()).matches
         with closing(_connect(self.path)) as conn:
             oldest = conn.execute("SELECT MIN(seq) FROM events").fetchone()[0]
+            restart_after = (
+                conn.execute(
+                    "SELECT MIN(after_seq) FROM restart_markers WHERE after_seq >= ?",
+                    (since_seq,),
+                ).fetchone()[0]
+                if since_seq > 0
+                else None
+            )
             rows = conn.execute(
                 "SELECT payload FROM events WHERE seq > ? ORDER BY seq ASC",
                 (since_seq,),
@@ -385,7 +461,11 @@ class EventStore:
             items = (json.loads(row["payload"]) for row in rows)
             matched = list(itertools.islice(filter(keep, items), max(limit, 1)))
         behind = since_seq > 0 and oldest is not None and since_seq < oldest - 1
-        return matched, oldest if behind else None
+        if behind:
+            return matched, int(oldest)
+        if restart_after is not None:
+            return matched, int(restart_after) + 1
+        return matched, None
 
     def get_cursor(self, consumer: str) -> int:
         if not self.path.is_file():
@@ -575,6 +655,8 @@ class EventBus:
                 if sub.dropped:
                     dropped, sub.dropped = sub.dropped, 0
                     await _write_ndjson(writer, {"type": "lag", "dropped": dropped})
+                    if last_sent >= 0:
+                        last_sent = await self._replay(writer, filt, last_sent)
                 if int(event["seq"]) > last_sent:
                     await _write_ndjson(writer, event)
                     last_sent = int(event["seq"])
@@ -586,16 +668,18 @@ class EventBus:
     async def _replay(
         self, writer: asyncio.StreamWriter, filt: EventFilter, since_seq: int
     ) -> int:
-        backlog, gap_oldest = await asyncio.to_thread(
-            self.store.read_since, since_seq, limit=1000, filt=filt
-        )
-        if gap_oldest is not None:
-            await _write_ndjson(writer, {"type": "gap", "oldest_seq": gap_oldest})
         last_sent = since_seq
-        for item in backlog:
-            await _write_ndjson(writer, item)
-            last_sent = max(last_sent, int(item["seq"]))
-        return last_sent
+        while True:
+            backlog, gap_oldest = await asyncio.to_thread(
+                self.store.read_since, last_sent, limit=REPLAY_BATCH_SIZE, filt=filt
+            )
+            if gap_oldest is not None:
+                await _write_ndjson(writer, {"type": "gap", "oldest_seq": gap_oldest})
+            for item in backlog:
+                await _write_ndjson(writer, item)
+                last_sent = max(last_sent, int(item["seq"]))
+            if len(backlog) < REPLAY_BATCH_SIZE:
+                return last_sent
 
 
 async def _write_ndjson(writer: asyncio.StreamWriter, payload: dict[str, Any]) -> None:

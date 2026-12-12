@@ -547,3 +547,112 @@ class EventsExtensionTests(unittest.TestCase):
         self.assertEqual(len(polled["events"]), 1)
         self.assertIn("⟦u:", polled["events"][0]["data"]["text"])
         self.assertEqual(other_err.code, INVALID_PARAMS)
+
+    def test_write_private_fsyncs_file_and_parent_dir(self):
+        from unittest.mock import patch
+
+        from telex_mcp import auth
+
+        target = self.tmp / "private" / "state.json"
+        synced_fds: list[int] = []
+        real_fsync = os.fsync
+
+        def spy_fsync(fd: int) -> None:
+            synced_fds.append(fd)
+            real_fsync(fd)
+
+        with patch("telex_mcp.auth.os.fsync", side_effect=spy_fsync):
+            auth.write_private(target, {"ok": True})
+
+        self.assertEqual(len(synced_fds), 2)
+        self.assertEqual(oct(target.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(json.loads(target.read_text()), {"ok": True})
+
+    def test_subscription_store_backup_recovery_and_fail_closed(self):
+        path = events_ext.subscriptions_path()
+        bak = path.with_name(f"{path.name}.bak")
+        bak.unlink(missing_ok=True)
+        for stale in path.parent.glob(f"{path.name}.corrupt.*"):
+            stale.unlink(missing_ok=True)
+
+        sub = events_ext.Subscription(
+            id="sub_durable",
+            principal="owner",
+            name="telegram.message_new",
+            arguments={},
+            delivery_mode="poll",
+            webhook_url=None,
+            secret=None,
+            cursor_seq=5,
+            created_at=1.0,
+            expires_at=9_999_999_999.0,
+        )
+        events_ext.store.put(sub)
+        self.assertTrue(path.is_file())
+        self.assertTrue(bak.is_file())
+        self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(oct(bak.stat().st_mode & 0o777), "0o600")
+
+        path.write_text('{"subscriptions": [', encoding="utf-8")
+        events_ext.store.reset_for_tests()
+        recovered = events_ext.store.list_all()
+        self.assertEqual([s.id for s in recovered], ["sub_durable"])
+        quarantined = list(path.parent.glob(f"{path.name}.corrupt.*"))
+        self.assertTrue(quarantined)
+        self.assertEqual(
+            json.loads(path.read_text())["subscriptions"][0]["id"], "sub_durable"
+        )
+
+        corrupt_text = "{truncated"
+        path.write_text(corrupt_text, encoding="utf-8")
+        bak.unlink(missing_ok=True)
+        events_ext.store.reset_for_tests()
+        with self.assertRaises(RuntimeError):
+            events_ext.store.list_all()
+        with self.assertRaises(RuntimeError):
+            events_ext.store.save()
+        self.assertEqual(path.read_text(encoding="utf-8"), corrupt_text)
+
+    def test_sequence_continuity_drains_intervening_backlog(self):
+        secret = events_ext.generate_webhook_secret()
+        for idx in range(1, 106):
+            _insert_event(
+                self.db_path,
+                event_id=f"evt-seq-{idx}",
+                peer_id=3003,
+                payload={"message_id": idx, "text": f"msg-{idx}", "out": False},
+            )
+        with _WebhookReceiver() as hook:
+            sub = events_ext.Subscription(
+                id="sub_seq",
+                principal="owner",
+                name="telegram.message_new",
+                arguments={"account": "main"},
+                delivery_mode="webhook",
+                webhook_url=hook.url,
+                secret=secret,
+                cursor_seq=0,
+                created_at=1.0,
+                expires_at=9_999_999_999.0,
+            )
+            jumped = {
+                "seq": 105,
+                "event_id": "evt-seq-105",
+                "name": "telegram.message_new",
+                "ts": "2026-12-06T12:00:00+00:00",
+                "account": "main",
+                "peer_id": 3003,
+                "chat_kind": "user",
+                "data": {"message": {"id": 105, "text": "msg-105", "outgoing": False}},
+            }
+
+            async def deliver() -> bool:
+                async with httpx2.AsyncClient() as client:
+                    return await events_ext.deliver_event_to_subscription(
+                        sub, jumped, http_client=client
+                    )
+
+            self.assertTrue(run(deliver()))
+            self.assertEqual(sub.cursor_seq, 105)
+            delivered_cursors = [int(item[2]["cursor"]) for item in hook.received]
+            self.assertEqual(delivered_cursors, list(range(1, 106)))

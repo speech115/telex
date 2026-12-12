@@ -703,3 +703,120 @@ def test_dispatch_single_attempt_without_sleep(env, monkeypatch):
     with pytest.raises(ConfigError):
         events_mod.dispatch_pending(store, consumer="c", url="ftp://x/y")
     store.close()
+
+
+def test_event_bus_paginated_replay_and_lag_catchup(env):
+    store = events_mod.EventStore()
+    for idx in range(1, 1006):
+        _append(store, idx)
+
+    async def frame(reader):
+        return json.loads(await reader.readline())
+
+    async def scenario():
+        bus = events_mod.EventBus(store)
+        sock = await bus.start_unix(env / "paged.sock")
+        try:
+            reader, writer = await _session(sock, b'{"since_seq": 0}\n')
+            replayed = [(await frame(reader))["seq"] for _ in range(1005)]
+            assert replayed == list(range(1, 1006))
+
+            live = _append(store, 1006)
+            bus.publish(live)
+            assert (await frame(reader))["seq"] == 1006
+
+            sub = next(iter(bus._subscribers))
+            missed = [_append(store, idx) for idx in range(1007, 1011)]
+            for _ in range(events_mod.SUBSCRIBER_QUEUE_MAX + 2):
+                sub.offer(missed[-1])
+            lag_frame = await frame(reader)
+            assert lag_frame == {"type": "lag", "dropped": 2}
+            caught_up = [(await frame(reader))["seq"] for _ in range(4)]
+            assert caught_up == [1007, 1008, 1009, 1010]
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            await bus.close()
+
+    asyncio.run(scenario())
+
+    ring = events_mod.EventStore(env / "ring.db", max_events=2)
+    e1 = _append(ring, 1)
+
+    async def ring_lag():
+        bus = events_mod.EventBus(ring)
+        sock = await bus.start_unix(env / "ring.sock")
+        try:
+            reader, writer = await _session(sock, b'{"since_seq": 0}\n')
+            assert (await frame(reader))["seq"] == e1["seq"]
+            sub = next(iter(bus._subscribers))
+            for idx in range(2, 6):
+                last = _append(ring, idx)
+            for _ in range(events_mod.SUBSCRIBER_QUEUE_MAX + 1):
+                sub.offer(last)
+            assert await frame(reader) == {"type": "lag", "dropped": 1}
+            assert await frame(reader) == {"type": "gap", "oldest_seq": 4}
+            assert [(await frame(reader))["seq"] for _ in range(2)] == [4, 5]
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            await bus.close()
+
+    asyncio.run(ring_lag())
+
+
+@pytest.mark.parametrize(
+    ("name", "pts", "data"),
+    [
+        ("telegram.message_new", 10, {"message": {"id": 42, "out": False}}),
+        ("telegram.message_edit", 11, {"message": {"id": 42, "out": False}}),
+        ("telegram.read_inbox", 12, {"max_id": 42, "still_unread_count": 0}),
+    ],
+)
+def test_event_store_dedup_by_natural_key(env, name, pts, data):
+    store = events_mod.EventStore()
+    evt = {
+        "name": name,
+        "ts": "2026-12-06T10:00:00+00:00",
+        "account": "main",
+        "peer_id": 7,
+        "chat_kind": "user",
+        "pts": pts,
+        "data": data,
+    }
+    first = store.append(evt)
+    dup = store.append({**evt, "ts": "2026-12-06T10:00:05+00:00"})
+    assert dup == first
+    assert store.latest_seq() == 1
+    if name == "telegram.message_edit":
+        edited_again = store.append({**evt, "pts": pts + 1})
+        assert edited_again["seq"] == 2
+    store.close()
+
+
+def test_event_store_restart_gap_marker_and_legacy_migration(env):
+    import sqlite3
+
+    legacy_db = env / "legacy.db"
+    conn = sqlite3.connect(legacy_db)
+    conn.execute(
+        "CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+        "event_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL, ts TEXT NOT NULL, "
+        "account TEXT NOT NULL, peer_id INTEGER, chat_kind TEXT NOT NULL, "
+        "pts INTEGER, payload TEXT NOT NULL)"
+    )
+    conn.commit()
+    conn.close()
+
+    store = events_mod.EventStore(legacy_db)
+    _append(store, 1)
+    _append(store, 2)
+    assert store.record_restart() == 2
+    _append(store, 3)
+
+    assert store.read_since(0)[1] is None
+    assert store.read_since(1)[1] == 3
+    items, gap = store.read_since(2)
+    assert gap == 3 and [i["seq"] for i in items] == [3]
+    assert store.read_since(3)[1] is None
+    store.close()

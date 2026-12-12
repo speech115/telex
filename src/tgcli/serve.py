@@ -1182,6 +1182,8 @@ def daemon(
         from tgcli import events as events_mod
 
         bus = events_mod.EventBus()
+        if bus.store.latest_seq() > 0:
+            bus.store.record_restart()
         last_shim_meta: str | None = None
         with _own_loop("tg-daemon-loop"), output.thread_local_streams():
             loop.run(bus.start_unix())
