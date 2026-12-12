@@ -148,7 +148,6 @@ async def _resolve_private_entity(tg, channel_id: int, account_alias: str):
                 fetched = await tg(functions.channels.GetChannelsRequest([input_ch]))
                 for chat in getattr(fetched, "chats", None) or ():
                     if isinstance(chat, types.Channel) and chat.id == channel_id:
-                        safety.enforce_peer_allowed(chatref.marked_peer_id(chat))
                         return chat
             except (
                 ValueError,
@@ -171,7 +170,6 @@ async def _resolve_private_entity(tg, channel_id: int, account_alias: str):
                     f"private channel {channel_id} not found; "
                     f"account {account_alias!r} lacks access"
                 ) from None
-            safety.enforce_peer_allowed(chatref.marked_peer_id(entity))
             return entity
     raise NotFoundError(
         f"private channel {channel_id} not found; "

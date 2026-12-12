@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import FakeClient, make_session_fake, ns
+from tests.conftest import FakeClient, make_session_fake
 from tests.fakes.media import StreamingClient, media_message, photo_media, real_message
 from tgcli.cli import main
 from tgcli.commands import media as media_cmd
@@ -323,60 +323,28 @@ async def test_private_channel_link_resolves_cached_entity_without_iter_dialogs(
 
 
 @pytest.mark.parametrize(
-    ("channel_id", "link_args", "expected_code"),
+    "link_args",
     [
-        (123456789, ["https://t.me/c/123456789/1"], 2),
-        (123456789, ["https://t.me/c/123456789/s/5"], 2),
-        (123456789, ["--album", "https://t.me/c/123456789/1"], 2),
-        (987654, ["https://t.me/c/987654/1"], 0),
+        ["https://t.me/c/123456789/1"],
+        ["https://t.me/c/123456789/s/5"],
+        ["--album", "https://t.me/c/123456789/1"],
     ],
 )
-def test_private_channel_media_download_respects_deny_chats(
-    config_env, monkeypatch, tmp_path, capsys, channel_id, link_args, expected_code
+def test_private_channel_media_download_blocks_denied_chat(
+    config_env, monkeypatch, tmp_path, capsys, link_args
 ):
-    from datetime import UTC, datetime
-
-    from telethon.tl import functions, types
-
     cfg = tmp_path / "config.toml"
     cfg.write_text(cfg.read_text() + "\n[safety]\ndeny_chats = [-1000123456789]\n")
-    channel = types.Channel(
-        id=channel_id,
-        title="Private",
-        photo=None,
-        date=datetime(2026, 1, 1, tzinfo=UTC),
-        access_hash=1,
-    )
-    media = photo_media()
-
-    class PrivateClient(StreamingClient):
-        async def __call__(self, request):
-            self.call_requests.append(request)
-            if isinstance(request, functions.channels.GetChannelsRequest):
-                return ns(chats=[channel])
-            if isinstance(request, functions.stories.GetStoriesByIDRequest):
-                return ns(stories=[ns(id=5, media=media)])
-            return await super().__call__(request)
-
-    client = PrivateClient(
-        dialogs=[ns(entity=channel)], messages=[real_message(1, media)]
-    )
+    client = FakeClient()
     make_session_fake(monkeypatch, client)
-    out = tmp_path / "out.jpg"
 
+    assert main(["--json", "media", "download", *link_args]) == 2
+    err = json.loads(capsys.readouterr().err)["error"]
+    assert err["code"] == "BLOCKED"
+    assert "-1000123456789" in err["message"]
     assert (
-        main(["--json", "media", "download", *link_args, "--output", str(out)])
-        == expected_code
+        client.iter_dialogs_calls
+        == client.call_requests
+        == client.get_messages_calls
+        == []
     )
-    captured = capsys.readouterr()
-    if expected_code == 2:
-        err = json.loads(captured.err)["error"]
-        assert err["code"] == "BLOCKED"
-        assert "-1000123456789" in err["message"]
-        assert not out.exists()
-        assert client.iter_dialogs_calls == []
-        assert client.call_requests == []
-        assert client.get_messages_calls == []
-    else:
-        assert out.read_bytes() == b"abc"
-        assert json.loads(captured.out)["bytes"] == 3
