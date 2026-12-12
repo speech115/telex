@@ -17,8 +17,11 @@ from telethon.tl.types import (
     Channel,
     ChatPhotoEmpty,
     Message,
+    MessageEmpty,
     PeerChannel,
     UpdateChannelTooLong,
+    UpdateEditChannelMessage,
+    UpdateNewChannelMessage,
 )
 from telethon.tl.types.updates import Difference, State
 
@@ -26,7 +29,6 @@ from tests.conftest import FakeClient, make_session_fake
 from tests.fakes.archive import archive_me
 from tgcli.archive import (
     changes_cursor,
-    gaps as gaps_mod,
     media as media_mod,
     store as store_mod,
     sync as sync_mod,
@@ -57,6 +59,7 @@ def _flood(seconds: int = 30):
 
 class ChannelClient(FakeClient):
     def __init__(self, *, channel_diff, get_entity_error=None, full_channel=None, **kw):
+        self._other_updates = kw.pop("other_updates", None)
         super().__init__(**kw)
         self._channel_diff = channel_diff
         self._get_entity_error = get_entity_error
@@ -75,10 +78,13 @@ class ChannelClient(FakeClient):
     async def __call__(self, request):
         self.call_requests.append(request)
         if isinstance(request, GetDifferenceRequest):
+            updates = self._other_updates or [
+                UpdateChannelTooLong(channel_id=1234, pts=None)
+            ]
             return Difference(
                 new_messages=[],
                 new_encrypted_messages=[],
-                other_updates=[UpdateChannelTooLong(channel_id=1234, pts=None)],
+                other_updates=updates,
                 chats=[CHANNEL],
                 users=[],
                 state=State(
@@ -99,12 +105,7 @@ class ChannelClient(FakeClient):
 
 
 def _run_channel_sync(
-    monkeypatch,
-    capsys,
-    client,
-    *,
-    channel_pts: int | None = 40,
-    gaps: list[dict] | None = None,
+    monkeypatch, capsys, client, *, channel_pts: int | None = 40
 ) -> tuple[int, dict, dict]:
     make_session_fake(monkeypatch, client)
     assert main(["archive", "init", "--json"]) == 0
@@ -133,9 +134,7 @@ def _run_channel_sync(
             channel_pts=channel_pts,
         )
         cursor = ChangesCursor(pts=5, qts=1, date=1_735_689_600, seq=1)
-        store_mod.write_account_sync(
-            conn, changes_cursor=changes_cursor.encode(cursor), gaps=gaps
-        )
+        store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
         conn.commit()
     finally:
         conn.close()
@@ -248,28 +247,15 @@ def test_history_catch_up_without_full_channel_keeps_no_pts(
 
 
 @pytest.mark.parametrize(
-    ("error", "expected", "remaining", "last_error", "pending"),
+    ("error", "expected"),
     [
-        (ValueError("no entity"), "unresolvable", True, "unresolvable", [PEER]),
-        (
-            telethon_errors.ChannelPrivateError(request=None),
-            "channelUnavailable",
-            False,
-            None,
-            [],
-        ),
+        (ValueError("no entity"), "unresolvable"),
+        (telethon_errors.ChannelPrivateError(request=None), "channelUnavailable"),
     ],
     ids=["unresolvable", "channel-lost"],
 )
 def test_catch_up_of_a_chat_that_cannot_be_resolved(
-    archive_config_env,
-    monkeypatch,
-    capsys,
-    error,
-    expected,
-    remaining,
-    last_error,
-    pending,
+    archive_config_env, monkeypatch, capsys, error, expected
 ):
     client = ChannelClient(
         channel_diff=AssertionError("never asked"),
@@ -277,18 +263,11 @@ def test_catch_up_of_a_chat_that_cannot_be_resolved(
         me=archive_me(),
         entities={PEER: CHANNEL},
     )
-    gap = [gaps_mod.gap("common", reason="differenceTooLong")]
-    code, data, state = _run_channel_sync(monkeypatch, capsys, client, gaps=gap)
+    code, data, state = _run_channel_sync(monkeypatch, capsys, client)
     assert code == 0
     assert data["catchups"] == [{"peer_id": PEER, "stored": 0, "error": expected}]
-    assert data["remaining"] is remaining
-    assert bool(data["gaps"]) is remaining
-    assert state["last_error"] == last_error
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
-        assert store_mod.read_account_sync(conn)["pending_catchups"] == pending
-    finally:
-        conn.close()
+    assert data["remaining"] is False
+    assert state["last_error"] is None
 
 
 def _payload(message_id: int) -> dict:
@@ -549,69 +528,44 @@ def test_only_an_unchanged_edit_counts_as_an_edit(media_queue):
         assert sync_mod.apply_events(conn, [event])["edits"] == edits
 
 
-def test_apply_events_skips_truncated_message_empty_stub(media_queue):
-    conn, _ = media_queue
-    msg = {"id": 5, "date": "2026-01-01T00:00:00+00:00", "text": "keep"}
-    sync_mod.apply_events(conn, [{"type": "message_new", "peer": 7, "message": msg}])
-    stubs = [
-        {"type": "message_edit", "peer": 7, "message": {"id": 5}, "truncated": True},
-        {"type": "message_new", "peer": 7, "message": {"id": 9}, "truncated": True},
+def test_sync_skips_truncated_stubs(archive_config_env, monkeypatch, capsys):
+    peer = PeerChannel(1234)
+    updates = [
+        UpdateEditChannelMessage(MessageEmpty(5, peer), pts=1, pts_count=1),
+        UpdateNewChannelMessage(MessageEmpty(9, peer), pts=2, pts_count=1),
     ]
-    assert sync_mod.apply_events(conn, stubs)["events"] == 0
-    row = conn.execute(
-        "SELECT m.text, f.text FROM messages m "
-        "JOIN messages_fts f USING (peer_id, message_id) "
-        "WHERE m.peer_id = 7 AND m.message_id = 5"
-    ).fetchone()
-    state = store_mod.get_sync_state(conn, 7)
-    assert (*row, state and state["newest_id"]) == ("keep", "keep", 5)
+    client = ChannelClient(
+        channel_diff=AssertionError(),
+        other_updates=updates,
+        me=archive_me(),
+        entities={PEER: CHANNEL},
+    )
+    code, data, state = _run_channel_sync(monkeypatch, capsys, client)
+    assert code == 0 and data["applied"]["events"] == 0
+    assert data["skipped"] == {"truncated": 2} and state["newest_id"] == 5
 
 
 @pytest.mark.parametrize(
-    ("base_edited", "patch", "action", "text", "revs"),
+    ("base_ed", "ed", "action", "text", "revs"),
     [
-        (
-            "2026-01-01T12:00:00+00:00",
-            {"text": "v1", "edited_at": None},
-            "unchanged",
-            "v2",
-            0,
-        ),
-        (
-            "2026-01-01T12:00:00+00:00",
-            {"text": "v1", "edited_at": "2026-01-01T13:30:00+02:00"},
-            "unchanged",
-            "v2",
-            0,
-        ),
-        (None, None, "unchanged", "v2", 0),
-        (
-            "2026-01-01T12:00:00+00:00",
-            {"text": "v3", "edited_at": "2026-01-01T13:00:00+00:00"},
-            "updated",
-            "v3",
-            1,
-        ),
+        ("2026-01-01T12:00Z", None, "unchanged", "v2", 0),
+        ("2026-01-01T12:00Z", "2026-01-01T13:30+02:00", "unchanged", "v2", 0),
+        (None, ..., "unchanged", "v2", 0),
+        ("2026-01-01T12:00Z", "2026-01-01T13:00Z", "updated", "v3", 1),
     ],
     ids=["unedited-stale", "older-edit-tz", "id-only-stub", "newer-edit"],
 )
-def test_upsert_message_guards_stale_edits_and_stubs(
-    media_queue, base_edited, patch, action, text, revs
+def test_upsert_guards_stale_edits_and_stubs(
+    media_queue, base_ed, ed, action, text, revs
 ):
     conn, _ = media_queue
-    base = {
-        "id": 1,
-        "date": "2026-01-01T00:00:00+00:00",
-        "text": "v2",
-        "edited_at": base_edited,
-    }
+    base = {"id": 1, "date": "2026-01-01T00:00Z", "text": "v2", "edited_at": base_ed}
     store_mod.upsert_message(conn, 7, base)
-    incoming = {"id": 1} if patch is None else {**base, **patch}
-    assert store_mod.upsert_message(conn, 7, incoming) == action
+    inc = {"id": 1} if ed is ... else {**base, "text": "v3", "edited_at": ed}
+    assert store_mod.upsert_message(conn, 7, inc) == action
     row = conn.execute(
-        "SELECT m.text, f.text, (SELECT COUNT(*) FROM revisions r "
-        "WHERE r.peer_id = m.peer_id AND r.message_id = m.message_id) "
+        "SELECT m.text, f.text, (SELECT COUNT(*) FROM revisions WHERE peer_id=7) "
         "FROM messages m JOIN messages_fts f USING (peer_id, message_id) "
-        "WHERE m.peer_id = 7 AND m.message_id = 1"
+        "WHERE m.peer_id=7"
     ).fetchone()
     assert tuple(row) == (text, text, revs)

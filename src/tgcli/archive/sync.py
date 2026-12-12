@@ -376,7 +376,6 @@ async def _catch_up_peer(
     try:
         entity = await tg.get_entity(peer_id)
     except ValueError:
-        _keep_error(conn, peer_id, state, [], "unresolvable")
         return {"peer_id": peer_id, "stored": 0, "error": "unresolvable"}
     except changes_engine.CHANNEL_LOST_ERRORS:
         return {"peer_id": peer_id, "stored": 0, "error": "channelUnavailable"}
@@ -823,11 +822,7 @@ async def _run_catchups(
         )
         catchups.append(result)
         budget = max(0, budget - int(result.get("stored") or 0))
-        if (
-            result.get("skipped_budget")
-            or result.get("more")
-            or result.get("error") == "unresolvable"
-        ):
+        if result.get("skipped_budget") or result.get("more"):
             unfinished.append(peer)
     return catchups, unfinished, False
 
@@ -862,6 +857,9 @@ async def sync_archive(
     if doc["too_long"]:
         new_gaps.append(gaps_mod.gap("common", reason="differenceTooLong"))
     events = list(doc.get("events") or [])
+    skipped = dict(doc.get("skipped") or {})
+    if truncated := sum(1 for event in events if event.get("truncated")):
+        skipped["truncated"] = skipped.get("truncated", 0) + truncated
     behind = [
         *account["pending_catchups"],
         *(
@@ -934,7 +932,7 @@ async def sync_archive(
         "media": media,
         "gap": gaps[-1] if gaps else None,
         "gaps": gaps,
-        "skipped": doc.get("skipped") or {},
+        "skipped": skipped,
         "next_cursor": persisted,
         "requests": len(requests),
         "remaining": bool(stopped or unfinished or media["remaining"]),
