@@ -1,6 +1,7 @@
 """OAuth for one owner: connectors register, owner logs in via password + TOTP."""
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import html
@@ -8,7 +9,6 @@ import json
 import os
 import secrets
 import time
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -31,73 +31,10 @@ ACCESS_TTL = 24 * 3600
 REFRESH_TTL = 90 * 24 * 3600
 CODE_TTL = 300
 LOGIN_TTL = 600
-MAX_FAILURES_PER_HOUR = 8
-GLOBAL_FAILURE_DELAY = 1.0
-MAX_LOGIN_ATTEMPTS_PER_REQUEST = 3
-MAX_PENDING_LOGINS = 64
-MAX_PENDING_PER_CLIENT = 8
-MAX_TRACKED_IPS = 1024
-MAX_REGISTRATIONS_PER_HOUR = 10
-MAX_CLIENTS = 32
+EPHEMERAL_CLIENT_TTL = 900
 CLIENT_IDLE_TTL = 30 * 24 * 3600
-_LOOPBACK = frozenset({"127.0.0.1", "::1"})
-
-
-def client_ip(scope: Mapping[str, Any]) -> str:
-    """Verified client IP; trusts proxy headers only when TG_MCP_TRUST_PROXY allows."""
-    client = scope.get("client")
-    peer = client[0] if client else "unknown"
-    raw = os.environ.get("TG_MCP_TRUST_PROXY", "").strip()
-    if not raw or raw.lower() in {"0", "false", "no", "off"}:
-        return peer
-    if raw.lower() == "cloudflare":
-        if peer not in _LOOPBACK:
-            return peer
-        for key, value in scope.get("headers", ()):
-            if key.lower() == b"cf-connecting-ip":
-                ip = value.decode("latin1").strip()
-                if ip:
-                    return ip
-        return peer
-    trusted = (
-        _LOOPBACK
-        if raw.lower() in {"1", "true", "yes", "on"}
-        else {p.strip() for p in raw.split(",") if p.strip()}
-    )
-    if peer not in trusted:
-        return peer
-    xff = [
-        p.strip()
-        for key, value in scope.get("headers", ())
-        if key.lower() == b"x-forwarded-for"
-        for p in value.decode("latin1").split(",")
-        if p.strip()
-    ]
-    for ip in reversed(xff):
-        if ip not in trusted:
-            return ip
-    return xff[0] if xff else peer
-
-
-def _recent_hits(
-    buckets: dict[str, list[float]], ip: str, cutoff: float
-) -> list[float]:
-    recent = [t for t in buckets.get(ip, ()) if t > cutoff]
-    if recent:
-        buckets[ip] = recent
-    else:
-        buckets.pop(ip, None)
-    return recent
-
-
-def _record_hit(
-    buckets: dict[str, list[float]], ip: str, now: float, recent: list[float]
-) -> None:
-    buckets.pop(ip, None)
-    recent.append(now)
-    buckets[ip] = recent
-    while len(buckets) > MAX_TRACKED_IPS:
-        buckets.pop(next(iter(buckets)))
+MAX_FAILURES_PER_HOUR = 8
+FAILURE_DELAY = 1.0
 
 
 def digest(token: str) -> str:
@@ -151,10 +88,10 @@ def setup_owner(password: str, totp: str) -> None:
 
 
 class OwnerProvider:
-    """State: registered clients and hashed tokens persist in STATE/oauth.json.
+    """State: authorized clients and hashed tokens persist in STATE/oauth.json.
 
-    Pending logins and codes live in memory, so a restart only forces an unfinished
-    sign-in to start over."""
+    Fresh registrations, login nonces, and codes live in memory, so a restart only
+    forces an unfinished sign-in to start over."""
 
     def __init__(self, issuer: str):
         self.issuer = issuer.rstrip("/")
@@ -165,95 +102,116 @@ class OwnerProvider:
             self.db.setdefault(table, {})
         now = int(time.time())
         for row in self.db["clients"].values():
-            if "last_used_at" not in row:
-                row["last_used_at"] = now
-                row.setdefault("authorized_at", now)
-        self.pending: dict[str, tuple[float, str, AuthorizationParams, int]] = {}
+            row.setdefault("last_used_at", now)
+        self.ephemeral_clients: dict[str, tuple[float, dict[str, Any]]] = {}
         self.codes: dict[str, AuthorizationCode] = {}
-        self.failures: dict[str, list[float]] = {}
-        self.totp_failures: list[float] = []
-        self.global_failures: list[float] = []
-        self.registrations: dict[str, list[float]] = {}
+        self.failures: list[float] = []
         self.last_totp = 0
-
-    def _active_client_ids(self) -> set[str]:
-        return {
-            v["client_id"]
-            for table in ("access", "refresh")
-            for v in self.db[table].values()
-        }
+        self._req_key = secrets.token_bytes(32)
+        self._used_nonces: dict[str, float] = {}
+        self._auth_lock = asyncio.Lock()
+        self._next_check_at = 0.0
 
     def _prune(self, now: float) -> None:
         for table in ("access", "refresh"):
             self.db[table] = {
                 k: v for k, v in self.db[table].items() if v["expires_at"] > now
             }
-        active = self._active_client_ids()
+        active = {
+            v["client_id"]
+            for table in ("access", "refresh")
+            for v in self.db[table].values()
+        }
         cutoff = now - CLIENT_IDLE_TTL
         self.db["clients"] = {
             cid: row
             for cid, row in self.db["clients"].items()
             if cid in active or row.get("last_used_at", now) > cutoff
         }
+        self.ephemeral_clients = {
+            cid: v for cid, v in self.ephemeral_clients.items() if v[0] > now
+        }
 
     def save(self) -> None:
         self._prune(time.time())
         write_private(self.path, self.db)
 
-    def can_register(self, ip: str) -> bool:
-        if ip in _LOOPBACK or ip == "unknown":
-            return True
-        recent = _recent_hits(self.registrations, ip, time.time() - 3600)
-        return len(recent) < MAX_REGISTRATIONS_PER_HOUR
+    def _encode_req(self, client_id: str, params: AuthorizationParams) -> str:
+        payload = {
+            "exp": int(time.time()) + LOGIN_TTL,
+            "nonce": secrets.token_urlsafe(12),
+            "client_id": client_id,
+            "params": params.model_dump(mode="json"),
+        }
+        raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+        body = base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+        sig = (
+            base64.urlsafe_b64encode(
+                hmac.new(self._req_key, body.encode(), hashlib.sha256).digest()
+            )
+            .rstrip(b"=")
+            .decode("ascii")
+        )
+        return f"{body}.{sig}"
 
-    def record_registration(self, ip: str) -> None:
-        if ip in _LOOPBACK or ip == "unknown":
-            return
+    def _decode_req(
+        self, token: str
+    ) -> tuple[float, str, str, AuthorizationParams] | None:
+        parts = token.split(".")
+        if len(parts) != 2:
+            return None
+        body, sig = parts
+        expected = (
+            base64.urlsafe_b64encode(
+                hmac.new(self._req_key, body.encode(), hashlib.sha256).digest()
+            )
+            .rstrip(b"=")
+            .decode("ascii")
+        )
+        if not hmac.compare_digest(sig, expected):
+            return None
+        try:
+            raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4))
+            data = json.loads(raw.decode("utf-8"))
+            exp = float(data["exp"])
+            nonce = str(data["nonce"])
+            client_id = str(data["client_id"])
+            params = AuthorizationParams.model_validate(data["params"])
+        except (KeyError, TypeError, ValueError):
+            return None
         now = time.time()
-        recent = _recent_hits(self.registrations, ip, now - 3600)
-        _record_hit(self.registrations, ip, now, recent)
+        self._used_nonces = {k: v for k, v in self._used_nonces.items() if v > now}
+        if exp <= now or nonce in self._used_nonces:
+            return None
+        return exp, nonce, client_id, params
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         raw = self.db["clients"].get(client_id)
-        return OAuthClientInformationFull.model_validate(raw) if raw else None
+        if raw is not None:
+            return OAuthClientInformationFull.model_validate(raw)
+        ephemeral = self.ephemeral_clients.get(client_id)
+        if ephemeral is None:
+            return None
+        if ephemeral[0] <= time.time():
+            self.ephemeral_clients.pop(client_id, None)
+            return None
+        return OAuthClientInformationFull.model_validate(ephemeral[1])
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         now = time.time()
-        self._prune(now)
-        if (
-            client_info.client_id not in self.db["clients"]
-            and len(self.db["clients"]) >= MAX_CLIENTS
-        ):
-            active = self._active_client_ids()
-            victim = min(
-                (
-                    cid
-                    for cid, row in self.db["clients"].items()
-                    if cid not in active and "authorized_at" not in row
-                ),
-                key=lambda cid: self.db["clients"][cid].get("last_used_at", 0),
-                default=None,
-            )
-            if victim is not None:
-                del self.db["clients"][victim]
-        row = client_info.model_dump(mode="json")
-        row["last_used_at"] = int(now)
-        self.db["clients"][client_info.client_id] = row
-        self.save()
+        self.ephemeral_clients = {
+            cid: v for cid, v in self.ephemeral_clients.items() if v[0] > now
+        }
+        self.ephemeral_clients[client_info.client_id] = (
+            now + EPHEMERAL_CLIENT_TTL,
+            client_info.model_dump(mode="json"),
+        )
 
     async def authorize(
         self, client: OAuthClientInformationFull, params: AuthorizationParams
     ) -> str:
-        now = time.time()
-        self.pending = {k: v for k, v in self.pending.items() if v[0] > now}
-        same_client = [k for k, v in self.pending.items() if v[1] == client.client_id]
-        while len(same_client) >= MAX_PENDING_PER_CLIENT:
-            self.pending.pop(same_client.pop(0), None)
-        while len(self.pending) >= MAX_PENDING_LOGINS:
-            self.pending.pop(next(iter(self.pending)))
-        request_id = secrets.token_urlsafe(24)
-        self.pending[request_id] = (now + LOGIN_TTL, client.client_id, params, 0)
-        return f"{self.issuer}/login?req={request_id}"
+        req = self._encode_req(client.client_id, params)
+        return f"{self.issuer}/login?req={req}"
 
     async def load_authorization_code(
         self, client, authorization_code: str
@@ -280,9 +238,13 @@ class OwnerProvider:
         }
         self.db["access"][digest(access)] = {**grant, "expires_at": now + ACCESS_TTL}
         self.db["refresh"][digest(refresh)] = {**grant, "expires_at": now + REFRESH_TTL}
-        if client_id in self.db["clients"]:
+        ephemeral = self.ephemeral_clients.pop(client_id, None)
+        if ephemeral is not None:
+            row = ephemeral[1]
+            row["last_used_at"] = now
+            self.db["clients"][client_id] = row
+        elif client_id in self.db["clients"]:
             self.db["clients"][client_id]["last_used_at"] = now
-            self.db["clients"][client_id]["authorized_at"] = now
         self.save()
         return OAuthToken(
             access_token=access,
@@ -346,67 +308,75 @@ class OwnerProvider:
             "The JWT bearer grant is not supported by this authorization server",
         )
 
-    def check_owner(self, password: str, code: str, ip: str = "unknown") -> bool:
-        now = time.time()
-        cutoff = now - 3600
-        self.totp_failures = [t for t in self.totp_failures if t > cutoff]
-        self.global_failures = [t for t in self.global_failures if t > cutoff]
-        if len(self.totp_failures) >= MAX_FAILURES_PER_HOUR:
-            self.global_failures.append(now)
-            return False
-        recent = _recent_hits(self.failures, ip, cutoff)
-        if (
-            ip not in _LOOPBACK
-            and ip != "unknown"
-            and len(recent) >= MAX_FAILURES_PER_HOUR
-        ):
-            self.global_failures.append(now)
-            return False
-        import pyotp
+    async def check_owner(self, password: str, code: str) -> bool:
+        async with self._auth_lock:
+            now = time.time()
+            self.failures = [t for t in self.failures if t > now - 3600]
+            throttled = (
+                len(self.failures) >= MAX_FAILURES_PER_HOUR and FAILURE_DELAY > 0
+            )
+            if throttled:
+                wait = self._next_check_at - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                now = time.time()
+                self._next_check_at = time.monotonic() + FAILURE_DELAY
+            import pyotp
 
-        totp = pyotp.TOTP(self.owner["totp_secret"])
-        counter = int(now // totp.interval)
-        matched = next(
-            (
-                c
-                for c in (counter - 1, counter, counter + 1)
-                if c > self.last_totp
-                and hmac.compare_digest(totp.generate_otp(c), code.strip())
-            ),
-            None,
-        )
-        if matched is not None:
-            if check_password(password, self.owner["password_scrypt"]):
+            totp = pyotp.TOTP(self.owner["totp_secret"])
+            counter = int(now // totp.interval)
+            matched = next(
+                (
+                    c
+                    for c in (counter - 1, counter, counter + 1)
+                    if c > self.last_totp
+                    and hmac.compare_digest(totp.generate_otp(c), code.strip())
+                ),
+                None,
+            )
+            if matched is not None:
                 self.last_totp = matched
-                return True
-            self.totp_failures.append(now)
-        self.global_failures.append(now)
-        if ip not in _LOOPBACK and ip != "unknown":
-            _record_hit(self.failures, ip, now, recent)
-        return False
+                if check_password(password, self.owner["password_scrypt"]):
+                    return True
+            self.failures.append(now)
+            if (
+                not throttled
+                and len(self.failures) >= MAX_FAILURES_PER_HOUR
+                and FAILURE_DELAY > 0
+            ):
+                self._next_check_at = time.monotonic() + FAILURE_DELAY
+            return False
 
     async def login(self, request: Request) -> Response:
         form = await request.form() if request.method == "POST" else {}
         request_id = str(form.get("req") or request.query_params.get("req", ""))
-        entry = self.pending.get(request_id)
-        if not entry or entry[0] < time.time():
-            self.pending.pop(request_id, None)
+        decoded = self._decode_req(request_id)
+        if not decoded:
             return HTMLResponse(
                 page("Ссылка входа устарела. Начни подключение заново."),
                 status_code=400,
             )
-        expires_at, client_id, params, attempts = entry
+        exp, nonce, client_id, params = decoded
         client = await self.get_client(client_id)
-        name = html.escape(client.client_name or client_id if client else client_id)
+        if client is None:
+            return HTMLResponse(
+                page("Ссылка входа устарела. Начни подключение заново."),
+                status_code=400,
+            )
+        name = html.escape(client.client_name or client_id)
         target = html.escape(params.redirect_uri.host or str(params.redirect_uri))
         error = ""
         if request.method == "POST":
-            if self.check_owner(
-                str(form.get("password", "")),
-                str(form.get("totp", "")),
-                client_ip(request.scope),
+            if await self.check_owner(
+                str(form.get("password", "")), str(form.get("totp", ""))
             ):
-                del self.pending[request_id]
+                self._used_nonces[nonce] = exp
+                if client_id in self.ephemeral_clients:
+                    e_exp, e_row = self.ephemeral_clients[client_id]
+                    self.ephemeral_clients[client_id] = (
+                        max(e_exp, time.time() + CODE_TTL + 60),
+                        e_row,
+                    )
                 code = secrets.token_urlsafe(32)
                 self.codes[code] = AuthorizationCode(
                     code=code,
@@ -427,19 +397,6 @@ class OwnerProvider:
                     ),
                     status_code=302,
                 )
-            if (
-                len(self.global_failures) >= MAX_FAILURES_PER_HOUR
-                and GLOBAL_FAILURE_DELAY > 0
-            ):
-                await asyncio.sleep(GLOBAL_FAILURE_DELAY)
-            attempts += 1
-            if attempts >= MAX_LOGIN_ATTEMPTS_PER_REQUEST:
-                self.pending.pop(request_id, None)
-                return HTMLResponse(
-                    page("Слишком много попыток. Начни подключение заново."),
-                    status_code=400,
-                )
-            self.pending[request_id] = (expires_at, client_id, params, attempts)
             error = "<p class=err>Неверный пароль или код.</p>"
         return HTMLResponse(
             page(
