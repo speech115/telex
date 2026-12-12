@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from datetime import UTC, datetime
 
@@ -500,10 +501,14 @@ def test_fetch_media_and_transcript_queue_skip_preexisting_denied_rows(
 ):
     _init_db(monkeypatch, capsys)
     account_dir = archive_cmd.account_dir("main")
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with contextlib.closing(store_mod.connect(archive_cmd.db_path("main"))) as conn:
         with conn:
-            for peer_id, mid in ((777000, 1), (DENIED_PEER, 2), (7, 3)):
+            for peer_id, mid in (
+                (777000, 1),
+                (DENIED_PEER, 2),
+                (DENIED_PEER, 20),
+                (7, 3),
+            ):
                 store_mod.upsert_message(
                     conn,
                     peer_id,
@@ -516,24 +521,8 @@ def test_fetch_media_and_transcript_queue_skip_preexisting_denied_rows(
                     },
                     media_kind="voice",
                 )
-            store_mod.upsert_message(
-                conn,
-                DENIED_PEER,
-                {
-                    "id": 20,
-                    "peer_id": DENIED_PEER,
-                    "date": "2026-01-02T10:05:00+00:00",
-                    "text": "",
-                    "media_kind": "voice",
-                },
-                media_kind="voice",
-            )
             media_mod.set_media_path(
-                conn,
-                DENIED_PEER,
-                20,
-                path="media/vanished.ogg",
-                media_kind="voice",
+                conn, DENIED_PEER, 20, path="media/vanished.ogg", media_kind="voice"
             )
         candidates = sync_mod._media_candidates(conn, account_dir, limit=10)
         assert [(int(r["peer_id"]), int(r["message_id"])) for r in candidates] == [
@@ -558,87 +547,118 @@ def test_fetch_media_and_transcript_queue_skip_preexisting_denied_rows(
         assert exhausted == 1
         assert store_mod.transcript_row(conn, DENIED_PEER, 2)["status"] == "pending"
         assert store_mod.transcript_row(conn, 7, 3)["status"] == "no_transcript"
-    finally:
-        conn.close()
 
 
-def test_serve_archived_channels_and_push_archive_ignore_denied_channels(
-    deny_env, monkeypatch, capsys
-):
+def test_serve_and_live_push_deny_and_oserror_handling(deny_env, monkeypatch, capsys):
     _init_db(monkeypatch, capsys)
-    allowed_channel_peer = telethon_utils.get_peer_id(types.PeerChannel(999111))
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
-        with conn:
+    allowed_ch = telethon_utils.get_peer_id(types.PeerChannel(999111))
+    with (
+        contextlib.closing(store_mod.connect(archive_cmd.db_path("main"))) as conn,
+        conn,
+    ):
+        for peer_id, title in (
+            (777000, "Service"),
+            (DENIED_CHANNEL_PEER, "DeniedNews"),
+            (allowed_ch, "AllowedNews"),
+        ):
             store_mod.add_scope(
                 conn,
-                peer_id=DENIED_CHANNEL_PEER,
+                peer_id=peer_id,
                 kind="channel",
-                title="DeniedNews",
-                username="deniednews",
-                chat_ref="@deniednews",
+                title=title,
+                username=None,
+                chat_ref=str(peer_id),
             )
-            store_mod.add_scope(
-                conn,
-                peer_id=allowed_channel_peer,
-                kind="channel",
-                title="AllowedNews",
-                username="allowednews",
-                chat_ref="@allowednews",
-            )
-    finally:
-        conn.close()
+        store_mod.write_account_sync(
+            conn,
+            changes_cursor=changes_cursor.encode(
+                ChangesCursor(pts=10, qts=0, date=1_700_000_000, seq=1)
+            ),
+            touch_sync=True,
+        )
 
-    assert serve._archived_channels("main") == frozenset({allowed_channel_peer})
+    assert serve._archived_channels("main") == frozenset({allowed_ch})
 
-    listener = serve.Listener("main", [])
+    published: list[object] = []
+    bus = ns(store=ns(append=lambda item: item), publish=published.append)
+    listener = serve.Listener("main", [], event_bus=bus)
     listener.channels = frozenset({DENIED_CHANNEL_PEER})
-    ch_msg = types.Message(
-        id=9,
-        peer_id=types.PeerChannel(DENIED_CHANNEL_RAW),
-        date=datetime(2026, 1, 2, 12, 0, tzinfo=UTC),
-        message="Denied channel push",
+    ch_upd = types.UpdateNewChannelMessage(
+        message=types.Message(
+            id=9,
+            peer_id=types.PeerChannel(DENIED_CHANNEL_RAW),
+            date=datetime(2026, 1, 2, 12, 0, tzinfo=UTC),
+            message="Denied channel push",
+        ),
+        pts=1,
+        pts_count=1,
     )
-    ch_upd = types.UpdateNewChannelMessage(message=ch_msg, pts=1, pts_count=1)
     asyncio.run(listener._push_archive(ch_upd, 100.0))
-    assert listener.first is None
-    assert listener.last is None
+    assert listener.first is None and listener.last is None
 
+    def raise_perm_error(*_args, **_kwargs):
+        raise PermissionError("cannot stat config")
 
-def test_channel_catchup_forwards_explicit_deny_chats(tmp_path, monkeypatch, capsys):
-    cfg_path = tmp_path / "config.toml"
-    cfg_path.write_text(
-        """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-session = "main"
-"""
+    monkeypatch.setattr("tgcli.config.load_config", raise_perm_error)
+    assert serve._archived_channels("main") == frozenset(
+        {DENIED_CHANNEL_PEER, allowed_ch}
     )
-    state = tmp_path / "state"
-    (state / "sessions").mkdir(parents=True)
-    (state / "sessions" / "main.session").write_bytes(b"x")
-    monkeypatch.setenv("TGCLI_CONFIG", str(cfg_path))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
-    _init_db(monkeypatch, capsys)
 
-    ch = _channel(777888, "ExplicitDenied", "explicitdenied")
+    short_upd = types.UpdateShortMessage(
+        id=101,
+        user_id=7,
+        message="hello",
+        pts=11,
+        pts_count=1,
+        date=datetime(2026, 1, 2, 12, 0, tzinfo=UTC),
+    )
+    asyncio.run(listener._publish(short_upd))
+    assert published == []
+    assert live_push.apply_push("main", short_upd, frozenset()) == "fallback"
+
+
+def test_channel_catchup_forwards_explicit_deny_chats(deny_env, monkeypatch, capsys):
+    _init_db(monkeypatch, capsys)
+    ch = _channel(999222, "AllowedChannel", "allowedchannel")
     ch_peer = telethon_utils.get_peer_id(ch)
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    explicit_denied_peer = 888999
+    cursor = ChangesCursor(pts=10, qts=0, date=1_700_000_000, seq=1)
+    with contextlib.closing(store_mod.connect(archive_cmd.db_path("main"))) as conn:
         with conn:
             store_mod.add_scope(
                 conn,
                 peer_id=ch_peer,
                 kind="channel",
-                title="ExplicitDenied",
-                username="explicitdenied",
-                chat_ref="@explicitdenied",
+                title="AllowedChannel",
+                username="allowedchannel",
+                chat_ref="@allowedchannel",
+            )
+            store_mod.upsert_sync_state(
+                conn,
+                ch_peer,
+                oldest_id=1,
+                newest_id=1,
+                more=False,
+                kind="channel",
+                title="AllowedChannel",
+                username="allowedchannel",
+                chat_ref="@allowedchannel",
+                channel_pts=5,
+            )
+            store_mod.write_account_sync(
+                conn,
+                changes_cursor=changes_cursor.encode(cursor),
+                pending_catchups=[ch_peer],
             )
 
-        async def fake_poll_channel(tg, input_ch, pts, *, limit):
+        async def fake_once(_tg, cur, **_kwargs):
+            return (
+                {"too_long": False, "events": [], "users": {}, "skipped": {}},
+                cur,
+                [],
+            )
+
+        async def fake_poll_channel(_tg, _input_ch, pts, *, limit):
             return {
                 "too_long": False,
                 "pts": pts + 1,
@@ -646,7 +666,7 @@ session = "main"
                 "events": [
                     {
                         "type": "message_new",
-                        "peer": ch_peer,
+                        "peer": explicit_denied_peer,
                         "message": {
                             "id": 10,
                             "date": "2026-01-02T10:00:00+00:00",
@@ -656,39 +676,36 @@ session = "main"
                 ],
             }
 
+        monkeypatch.setattr(changes_engine, "once", fake_once)
         monkeypatch.setattr(changes_engine, "poll_channel", fake_poll_channel)
-        client = archive_client(entities={ch_peer: ch})
         res = asyncio.run(
-            sync_mod._catch_up_by_difference(
-                client,
+            sync_mod.sync_archive(
+                archive_client(entities={ch_peer: ch}),
                 conn,
-                ch_peer,
-                None,
-                ch,
-                pts=5,
-                chat="@explicitdenied",
-                limit=10,
-                deny_chats=frozenset({ch_peer}),
+                account_user_id=1,
+                max_events=10,
+                max_dialogs=5,
+                max_media=0,
+                account_alias="main",
+                account_dir=archive_cmd.account_dir("main"),
+                deny_chats=frozenset({explicit_denied_peer}),
             )
         )
-        assert res["stored"] == 0
+        assert res["catchups"][0]["stored"] == 0
         assert conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
-    finally:
-        conn.close()
 
 
 def test_archive_status_filters_denied_peers_from_counts_and_transcript_errors(
     deny_env, monkeypatch, capsys
 ):
     _init_db(monkeypatch, capsys)
-    allowed_channel_peer = telethon_utils.get_peer_id(types.PeerChannel(999111))
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    allowed_ch = telethon_utils.get_peer_id(types.PeerChannel(999111))
+    with contextlib.closing(store_mod.connect(archive_cmd.db_path("main"))) as conn:
         _seed_messages(
             conn,
             [
-                (DENIED_PEER, 1, "original denied", "Secret", "secret"),
-                (7, 2, "original allowed", "Alice", "alice"),
+                (DENIED_PEER, 1, "denied", "Secret", "secret"),
+                (7, 2, "allowed", "Alice", "alice"),
             ],
         )
         with conn:
@@ -704,32 +721,28 @@ def test_archive_status_filters_denied_peers_from_counts_and_transcript_errors(
                 },
             )
             store_mod.insert_tombstone(conn, DENIED_PEER, 99)
-            store_mod.add_scope(
-                conn,
-                peer_id=DENIED_CHANNEL_PEER,
-                kind="channel",
-                title="DeniedNews",
-                username="deniednews",
-                chat_ref="@deniednews",
-            )
-            store_mod.add_scope(
-                conn,
-                peer_id=allowed_channel_peer,
-                kind="channel",
-                title="AllowedNews",
-                username="allowednews",
-                chat_ref="@allowednews",
-            )
-            store_mod.ensure_transcript_queue(conn, DENIED_PEER, 1, media_kind="voice")
-            store_mod.record_transcript_failure(
-                conn, DENIED_PEER, 1, status="retryable", error="denied err"
-            )
-            store_mod.ensure_transcript_queue(conn, 7, 2, media_kind="voice")
-            store_mod.record_transcript_failure(
-                conn, 7, 2, status="retryable", error="allowed err"
-            )
-    finally:
-        conn.close()
+            for peer_id, title in (
+                (DENIED_CHANNEL_PEER, "DeniedNews"),
+                (allowed_ch, "AllowedNews"),
+            ):
+                store_mod.add_scope(
+                    conn,
+                    peer_id=peer_id,
+                    kind="channel",
+                    title=title,
+                    username=None,
+                    chat_ref=str(peer_id),
+                )
+            for peer_id, mid, err in (
+                (DENIED_PEER, 1, "denied err"),
+                (7, 2, "allowed err"),
+            ):
+                store_mod.ensure_transcript_queue(
+                    conn, peer_id, mid, media_kind="voice"
+                )
+                store_mod.record_transcript_failure(
+                    conn, peer_id, mid, status="retryable", error=err
+                )
 
     block_telegram_session(monkeypatch)
     assert main(["archive", "status", "--json"]) == 0
@@ -746,35 +759,3 @@ def test_archive_status_filters_denied_peers_from_counts_and_transcript_errors(
     assert status["transcript_status"]["retryable"] == 1
     assert [e["peer_id"] for e in status["transcript_errors"]] == [7]
     assert [d["peer_id"] for d in status["dialogs"]] == [7]
-
-
-def test_live_push_returns_fallback_on_config_stat_oserror(
-    deny_env, monkeypatch, capsys
-):
-    _init_db(monkeypatch, capsys)
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
-        with conn:
-            store_mod.write_account_sync(
-                conn,
-                changes_cursor=changes_cursor.encode(
-                    ChangesCursor(pts=10, qts=0, date=1_700_000_000, seq=1)
-                ),
-                touch_sync=True,
-            )
-    finally:
-        conn.close()
-
-    def raise_perm_error(*args, **kwargs):
-        raise PermissionError("cannot stat config")
-
-    monkeypatch.setattr("tgcli.config.load_config", raise_perm_error)
-    upd = types.UpdateShortMessage(
-        id=101,
-        user_id=7,
-        message="hello",
-        pts=11,
-        pts_count=1,
-        date=datetime(2026, 1, 2, 12, 0, tzinfo=UTC),
-    )
-    assert live_push.apply_push("main", upd, frozenset()) == "fallback"

@@ -718,14 +718,16 @@ def _archived_channels(alias: str) -> frozenset[int]:
         with contextlib.closing(
             sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
         ) as conn:
-            denied = safety.denied_peers()
-            return frozenset(
-                int(r[0])
-                for r in conn.execute("SELECT peer_id FROM scope")
-                if int(r[0]) not in denied
+            scoped = frozenset(
+                int(r[0]) for r in conn.execute("SELECT peer_id FROM scope")
             )
-    except (sqlite3.Error, OSError):
+    except sqlite3.Error:
         return frozenset()
+    try:
+        denied = safety.denied_peers()
+    except OSError:
+        denied = safety.SERVICE_PEER_IDS
+    return scoped - denied
 
 
 def _account_user_id_from_archive(alias: str) -> int | None:
@@ -950,9 +952,11 @@ class Listener:
             return
         from tgcli import events as events_mod
 
-        normalized = events_mod.normalize_update(
-            self.alias, update, deny_chats=safety.denied_peers()
-        )
+        try:
+            denied = safety.denied_peers()
+        except OSError:
+            return
+        normalized = events_mod.normalize_update(self.alias, update, deny_chats=denied)
         if normalized is not None:
             stored = await asyncio.to_thread(bus.store.append, normalized)
             bus.publish(stored)
