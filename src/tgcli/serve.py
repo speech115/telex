@@ -55,7 +55,7 @@ from tgcli import (
     session,
 )
 from tgcli.config import Account, Config, load_config, resolve_account
-from tgcli.errors import ConfigError, TgcliError
+from tgcli.errors import CommandTimeoutError, ConfigError, TgcliError
 from tgcli.parser import build_parser, command_path
 from tgcli.state_paths import ensure_state_dir
 
@@ -244,6 +244,10 @@ def _own_loop(name: str) -> Generator[None]:
             event_loop.close()
 
 
+HOLD_CONNECT_TIMEOUT_SECONDS = 30.0
+HOLD_DISCONNECT_TIMEOUT_SECONDS = 10.0
+
+
 @contextlib.contextmanager
 def _holding(
     account: Account, role: str | None, *, updates: bool = False
@@ -251,11 +255,26 @@ def _holding(
     """Keep the session connected on the shared loop (or a dedicated one)."""
     held = session.hold(account, role=role, updates=updates)
     with _own_loop("tg-serve") if loop._loop is None else contextlib.nullcontext():
-        tg = loop.run(held.__aenter__())
+        try:
+            tg = loop.run(held.__aenter__(), timeout=HOLD_CONNECT_TIMEOUT_SECONDS)
+        except TimeoutError:
+            raise CommandTimeoutError(
+                f"timed out connecting session {account.alias!r} "
+                f"after {HOLD_CONNECT_TIMEOUT_SECONDS:g}s"
+            ) from None
         try:
             yield tg
         finally:
-            loop.run(held.__aexit__(None, None, None))
+            try:
+                loop.run(
+                    held.__aexit__(None, None, None),
+                    timeout=HOLD_DISCONNECT_TIMEOUT_SECONDS,
+                )
+            except TimeoutError:
+                output.note(
+                    f"serve: timed out disconnecting session {account.alias!r} "
+                    f"after {HOLD_DISCONNECT_TIMEOUT_SECONDS:g}s"
+                )
 
 
 class _RWGate:

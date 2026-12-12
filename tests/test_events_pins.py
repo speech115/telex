@@ -455,7 +455,18 @@ def test_subscriber_drops_oldest_and_counts_lag():
         for seq in range(1, 5):
             sub.offer({"seq": seq})
         assert sub.dropped == 2
+        sub.drop_through(1)
+        assert sub.dropped == 1
+        sub.drop_through(2)
+        assert sub.dropped == 0
         assert [sub.queue.get_nowait()["seq"] for _ in range(2)] == [3, 4]
+        for seq in range(5, 5 + events_mod.SUBSCRIBER_QUEUE_MAX + 50):
+            sub.offer({"seq": seq})
+        assert (
+            sub._dropped_seqs is None and sub.dropped > events_mod.SUBSCRIBER_QUEUE_MAX
+        )
+        sub.drop_through(sub.dropped_max_seq)
+        assert sub.dropped == 0
         picky = events_mod._Subscriber(events_mod.EventFilter(kinds=frozenset({"x"})))
         picky.offer({"seq": 1, "chat_kind": "user"})
         assert picky.queue.empty()
@@ -547,6 +558,152 @@ def test_bus_close_cancels_connected_clients(env):
         assert await reader.read() == b""
         writer.close()
         await bus.close()
+
+        for idx in range(1, 2001):
+            _append(store, idx, data={"message": {"id": idx, "text": "x" * 1024}})
+        bus = events_mod.EventBus(store)
+        sock = await bus.start_unix(env / "ev2.sock")
+        _, stalled = await _session(sock, b'{"since_seq": 0}\n')
+        _, half_closed = await _session(sock, b'{"since_seq": 0}\n')
+        half_closed.write_eof()
+        active_r, active_w = await _session(sock, b'{"since_seq": 0}\n')
+        await _until(lambda: len(bus._subscribers) >= 2)
+        received = bytearray()
+
+        async def drain_active():
+            while chunk := await active_r.read(4096):
+                received.extend(chunk)
+
+        reader_task = asyncio.create_task(drain_active())
+        await _until(lambda: len(received) > 0)
+        await asyncio.wait_for(bus.close(), timeout=1.0)
+        await asyncio.wait_for(reader_task, timeout=1.0)
+        assert not bus._client_tasks and not bus._subscribers
+        assert received and received.endswith(b"\n")
+        for line in received.splitlines():
+            assert "seq" in json.loads(line)
+        for w in (stalled, half_closed, active_w):
+            w.close()
+
+    asyncio.run(scenario())
+
+
+def test_socket_replay_paginates_past_1000_events(env):
+    total = 1005
+    store = events_mod.EventStore()
+    for idx in range(1, total + 1):
+        _append(store, idx)
+
+    async def scenario():
+        bus = events_mod.EventBus(store)
+        sock = await bus.start_unix(env / "ev.sock")
+        try:
+            reader, writer = await _session(sock, b'{"since_seq": 0}\n')
+            seqs = [
+                json.loads(await asyncio.wait_for(reader.readline(), timeout=2.0))[
+                    "seq"
+                ]
+                for _ in range(total)
+            ]
+            assert seqs == list(range(1, total + 1))
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            await bus.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("backlog", [1005, 500])
+def test_socket_replay_clears_replayed_queue_lag(env, monkeypatch, backlog):
+    burst = events_mod.SUBSCRIBER_QUEUE_MAX + 44
+    store = events_mod.EventStore()
+    for idx in range(1, backlog + 1):
+        _append(store, idx)
+
+    async def scenario():
+        bus = events_mod.EventBus(store)
+        orig_write = events_mod._write_ndjson
+        fired = False
+
+        async def write_with_burst(writer, payload):
+            nonlocal fired
+            if not fired:
+                fired = True
+                for idx in range(backlog + 1, backlog + burst + 1):
+                    bus.publish(_append(store, idx))
+            await orig_write(writer, payload)
+
+        monkeypatch.setattr(events_mod, "_write_ndjson", write_with_burst)
+        sock = await bus.start_unix(env / "ev.sock")
+        try:
+            reader, writer = await _session(sock, b'{"since_seq": 0}\n')
+            frames = [
+                json.loads(await asyncio.wait_for(reader.readline(), timeout=2.0))
+                for _ in range(backlog + burst)
+            ]
+            bus.publish(_append(store, backlog + burst + 1))
+            frames.append(
+                json.loads(await asyncio.wait_for(reader.readline(), timeout=2.0))
+            )
+            assert [f.get("seq") for f in frames] == list(range(1, backlog + burst + 2))
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            await bus.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("max_events", "since_seq", "expected_ctrl", "first_seq"),
+    [
+        (200, 0, {"type": "lag", "dropped": 44}, 45),
+        (200, 10, {"type": "lag", "dropped": 44}, 55),
+        (270, 0, {"type": "gap", "oldest_seq": 31}, 31),
+    ],
+)
+def test_socket_replay_pruned_store_preserves_queue_and_reports_loss(
+    env, monkeypatch, max_events, since_seq, expected_ctrl, first_seq
+):
+    store = events_mod.EventStore(max_events=max_events)
+    for idx in range(1, since_seq + 1):
+        _append(store, idx)
+
+    async def scenario():
+        bus = events_mod.EventBus(store)
+        orig_read = store.read_since
+        fired = False
+
+        def read_with_prune(seq=0, *, limit=100, filt=None):
+            nonlocal fired
+            result = orig_read(seq, limit=limit, filt=filt)
+            if not fired:
+                fired = True
+                for idx in range(since_seq + 1, since_seq + 301):
+                    bus.publish(_append(store, idx))
+            return result
+
+        monkeypatch.setattr(store, "read_since", read_with_prune)
+        sock = await bus.start_unix(env / "ev.sock")
+        try:
+            reader, writer = await _session(
+                sock, json.dumps({"since_seq": since_seq}).encode() + b"\n"
+            )
+            ctrl = json.loads(await asyncio.wait_for(reader.readline(), timeout=2.0))
+            assert ctrl == expected_ctrl
+            expected_seqs = list(range(first_seq, since_seq + 301))
+            got = [
+                json.loads(await asyncio.wait_for(reader.readline(), timeout=2.0))[
+                    "seq"
+                ]
+                for _ in expected_seqs
+            ]
+            assert got == expected_seqs
+            writer.close()
+            await writer.wait_closed()
+        finally:
+            await bus.close()
 
     asyncio.run(scenario())
 

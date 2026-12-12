@@ -217,3 +217,43 @@ def test_a_caller_interrupt_lets_the_tasks_finally_finish_its_awaits(
     with pytest.raises(KeyboardInterrupt):
         loop.run(_slow_with_cleanup(started, cleaned))
     assert cleaned == ["done"]
+
+
+@pytest.mark.parametrize("mode", ["shared", "oneshot"])
+def test_cancelled_task_ignoring_cancel_returns_within_drain_timeout(
+    request, monkeypatch, capsys, mode
+):
+    import time
+
+    from tgcli import deadline
+    from tgcli.errors import CommandTimeoutError
+
+    if mode == "shared":
+        request.getfixturevalue("shared")
+    monkeypatch.setattr(loop, "DRAIN_TIMEOUT", 0.05)
+    monkeypatch.setattr(deadline, "DRAIN_TIMEOUT", 0.05)
+    monkeypatch.setattr(deadline, "GRACE", 0.01)
+    release = threading.Event()
+
+    async def stubborn():
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            while not release.is_set():
+                await asyncio.sleep(0.01)
+
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(CommandTimeoutError):
+            deadline.run(stubborn(), 0.02)
+        assert time.monotonic() - t0 < 1.0
+        assert "deadline: cancelled task did not exit" in capsys.readouterr().err
+
+        t1 = time.monotonic()
+        with pytest.raises(TimeoutError):
+            loop.run(stubborn(), timeout=0.02)
+        assert time.monotonic() - t1 < 1.0
+        assert "loop: cancelled task did not exit" in capsys.readouterr().err
+    finally:
+        release.set()
+        time.sleep(0.03)

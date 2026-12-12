@@ -464,16 +464,56 @@ class _Subscriber:
         self.filt = filt
         self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=maxsize)
         self.dropped = 0
+        self.dropped_min_seq = 0
+        self.dropped_max_seq = 0
+        self._dropped_seqs: list[int] | None = []
 
     def offer(self, event: dict[str, Any]) -> None:
         if not self.filt.matches(event):
             return
         if self.queue.full():
             with contextlib.suppress(asyncio.QueueEmpty):
-                self.queue.get_nowait()
+                evicted = self.queue.get_nowait()
+                seq = int(evicted.get("seq", 0))
+                if not self.dropped_min_seq or seq < self.dropped_min_seq:
+                    self.dropped_min_seq = seq
+                self.dropped_max_seq = max(self.dropped_max_seq, seq)
+                if self._dropped_seqs is not None:
+                    if len(self._dropped_seqs) < SUBSCRIBER_QUEUE_MAX:
+                        self._dropped_seqs.append(seq)
+                    else:
+                        self._dropped_seqs = None
             self.dropped += 1
         with contextlib.suppress(asyncio.QueueFull):
             self.queue.put_nowait(event)
+
+    def oldest_seq(self) -> int | None:
+        if self.queue.empty():
+            return None
+        items: list[dict[str, Any]] = []
+        while not self.queue.empty():
+            items.append(self.queue.get_nowait())
+        for item in items:
+            self.queue.put_nowait(item)
+        return int(items[0]["seq"])
+
+    def drop_through(self, seq: int) -> None:
+        kept: list[dict[str, Any]] = []
+        while not self.queue.empty():
+            item = self.queue.get_nowait()
+            if int(item["seq"]) > seq:
+                kept.append(item)
+        for item in kept:
+            self.queue.put_nowait(item)
+        if self._dropped_seqs is not None:
+            self._dropped_seqs = [s for s in self._dropped_seqs if s > seq]
+            self.dropped = len(self._dropped_seqs)
+            self.dropped_min_seq = min(self._dropped_seqs, default=0)
+            self.dropped_max_seq = max(self._dropped_seqs, default=0)
+        elif self.dropped_max_seq <= seq:
+            self.dropped = 0
+            self.dropped_min_seq = 0
+            self.dropped_max_seq = 0
 
 
 async def _read_handshake(
@@ -528,11 +568,12 @@ class EventBus:
 
     async def close(self) -> None:
         server, self._server = self._server, None
+        if server is not None:
+            server.close()
         for task in list(self._client_tasks):
             task.cancel()
         await asyncio.gather(*list(self._client_tasks), return_exceptions=True)
         if server is not None:
-            server.close()
             await server.wait_closed()
         if self._sock_path is not None:
             self._sock_path.unlink(missing_ok=True)
@@ -546,16 +587,17 @@ class EventBus:
         assert task is not None
         self._client_tasks.add(task)
         try:
-            handshake = await _read_handshake(reader)
-            if handshake is not None:
-                await self._stream(reader, writer, *handshake)
+            if self._server is not None:
+                handshake = await _read_handshake(reader)
+                if handshake is not None:
+                    await self._stream(reader, writer, *handshake)
         except (OSError, TimeoutError, asyncio.CancelledError):
             pass
         finally:
-            self._client_tasks.discard(task)
-            writer.close()
-            with contextlib.suppress(OSError):
-                await writer.wait_closed()
+            try:
+                await _close_writer(writer)
+            finally:
+                self._client_tasks.discard(task)
 
     async def _stream(
         self,
@@ -570,7 +612,15 @@ class EventBus:
         try:
             last_sent = since_seq
             if since_seq >= 0:
-                last_sent = await self._replay(writer, filt, since_seq)
+                last_sent = await self._replay(writer, filt, last_sent, sub)
+                sub.drop_through(last_sent)
+                while sub.dropped:
+                    new_last = await self._replay(writer, filt, last_sent, sub)
+                    sub.drop_through(new_last)
+                    if new_last == last_sent:
+                        break
+                    last_sent = new_last
+            sub._dropped_seqs = None
             while (event := await _next_event(sub, eof)) is not None:
                 if sub.dropped:
                     dropped, sub.dropped = sub.dropped, 0
@@ -584,18 +634,46 @@ class EventBus:
             self._subscribers.discard(sub)
 
     async def _replay(
-        self, writer: asyncio.StreamWriter, filt: EventFilter, since_seq: int
+        self,
+        writer: asyncio.StreamWriter,
+        filt: EventFilter,
+        since_seq: int,
+        sub: _Subscriber,
     ) -> int:
-        backlog, gap_oldest = await asyncio.to_thread(
-            self.store.read_since, since_seq, limit=1000, filt=filt
-        )
-        if gap_oldest is not None:
-            await _write_ndjson(writer, {"type": "gap", "oldest_seq": gap_oldest})
         last_sent = since_seq
-        for item in backlog:
-            await _write_ndjson(writer, item)
-            last_sent = max(last_sent, int(item["seq"]))
-        return last_sent
+        while True:
+            backlog, gap_oldest = await asyncio.to_thread(
+                self.store.read_since, last_sent, limit=1000, filt=filt
+            )
+            q_min = sub.oldest_seq()
+            if backlog and q_min is not None and int(backlog[0]["seq"]) >= q_min:
+                if not sub.dropped and gap_oldest is not None and q_min > last_sent + 1:
+                    await _write_ndjson(writer, {"type": "gap", "oldest_seq": q_min})
+                return last_sent
+            if (
+                gap_oldest is None
+                and backlog
+                and sub.dropped
+                and last_sent < sub.dropped_min_seq < int(backlog[0]["seq"])
+            ):
+                gap_oldest = int(backlog[0]["seq"])
+            if gap_oldest is not None:
+                await _write_ndjson(writer, {"type": "gap", "oldest_seq": gap_oldest})
+            for item in backlog:
+                await _write_ndjson(writer, item)
+                last_sent = max(last_sent, int(item["seq"]))
+            if len(backlog) < 1000:
+                return last_sent
+
+
+async def _close_writer(writer: asyncio.StreamWriter, *, timeout: float = 0.2) -> None:
+    writer.close()
+    try:
+        await asyncio.wait_for(writer.wait_closed(), timeout=timeout)
+    except (OSError, TimeoutError, asyncio.CancelledError):
+        writer.transport.abort()
+        with contextlib.suppress(OSError):
+            await writer.wait_closed()
 
 
 async def _write_ndjson(writer: asyncio.StreamWriter, payload: dict[str, Any]) -> None:
