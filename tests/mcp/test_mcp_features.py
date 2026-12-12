@@ -2,10 +2,11 @@
 
 import asyncio
 import hashlib
-import http.client
 import json
 import os
 import re
+import select
+import socket
 import threading
 import time
 import unittest
@@ -14,6 +15,7 @@ from unittest import mock
 
 import httpx2
 from mcp.client.extension import ClaimContext, ClientExtension, ResultClaim
+from mcp.server.auth.middleware.bearer_auth import RequireAuthMiddleware
 from mcp.shared.exceptions import MCPError
 from mcp_types import (
     INVALID_PARAMS,
@@ -22,6 +24,8 @@ from mcp_types import (
     ElicitResult,
     Result,
 )
+from starlette.applications import Starlette
+from starlette.routing import Route
 
 import telex_mcp
 from telex_mcp import confirm, outbox, tools
@@ -796,31 +800,75 @@ def _send_chunked_post(
     total_bytes: int,
     chunk_size: int = 64 * 1024,
     headers: dict[str, str] | None = None,
+    *,
+    finish: bool = True,
 ) -> tuple[int, int]:
-    """Stream a chunked POST /mcp body and return (status_code, bytes_sent)."""
-    chunk_frame = f"{chunk_size:x}\r\n".encode("ascii") + (b"A" * chunk_size) + b"\r\n"
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    """Stream a chunked POST /mcp body, draining response bytes between chunks."""
+    sock = socket.create_connection(("127.0.0.1", port), timeout=15)
+    resp_buf = bytearray()
     bytes_sent = 0
     try:
-        conn.putrequest("POST", "/mcp")
-        conn.putheader("Content-Type", "application/json")
-        conn.putheader("Accept", "application/json, text/event-stream")
-        conn.putheader("Transfer-Encoding", "chunked")
-        for key, value in (headers or {}).items():
-            conn.putheader(key, value)
-        conn.endheaders()
+        header_lines = [
+            "POST /mcp HTTP/1.1",
+            f"Host: 127.0.0.1:{port}",
+            "Content-Type: application/json",
+            "Accept: application/json, text/event-stream",
+            "Transfer-Encoding: chunked",
+            "Connection: close",
+            *(f"{key}: {value}" for key, value in (headers or {}).items()),
+            "",
+            "",
+        ]
+        sock.sendall("\r\n".join(header_lines).encode("ascii"))
+        chunk_frame = (
+            f"{chunk_size:x}\r\n".encode("ascii") + (b"A" * chunk_size) + b"\r\n"
+        )
+
+        def drain_readable() -> None:
+            while True:
+                ready, _, _ = select.select([sock], [], [], 0)
+                if not ready:
+                    return
+                try:
+                    data = sock.recv(4096)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+                if not data:
+                    return
+                resp_buf.extend(data)
+                if b"\r\n" in resp_buf:
+                    return
+
         try:
             for _ in range(total_bytes // chunk_size):
-                conn.send(chunk_frame)
+                drain_readable()
+                if b"\r\n" in resp_buf:
+                    break
+                sock.sendall(chunk_frame)
                 bytes_sent += chunk_size
-            conn.send(b"0\r\n\r\n")
+            if finish and b"\r\n" not in resp_buf:
+                drain_readable()
+                if b"\r\n" not in resp_buf:
+                    sock.sendall(b"0\r\n\r\n")
         except (BrokenPipeError, ConnectionResetError):
             pass
-        resp = conn.getresponse()
-        resp.read()
-        return resp.status, bytes_sent
+
+        while b"\r\n" not in resp_buf:
+            try:
+                data = sock.recv(4096)
+            except ConnectionResetError:
+                break
+            if not data:
+                break
+            resp_buf.extend(data)
+
+        status_line = bytes(resp_buf).split(b"\r\n", 1)[0]
+        parts = status_line.decode("ascii", errors="replace").split()
+        if len(parts) < 2 or not parts[1].isdigit():
+            raise AssertionError(f"unexpected HTTP status line: {status_line!r}")
+        return int(parts[1]), bytes_sent
     finally:
-        conn.close()
+        sock.close()
 
 
 class BodyInspectionBounds(unittest.TestCase):
@@ -828,6 +876,65 @@ class BodyInspectionBounds(unittest.TestCase):
 
     def setUp(self):
         reset_tg_calls()
+
+    def test_http_app_places_events_middleware_inside_require_auth(self):
+        srv = live()
+        port = int(srv.url.rsplit(":", 1)[1])
+        app = telex_mcp.http_app(srv.server, srv.url, port)
+
+        self.assertNotIsInstance(app, telex_mcp._AdvertiseEventsCapability)
+        mcp_routes = [
+            route
+            for route in app.router.routes
+            if isinstance(route, Route) and route.path == "/mcp"
+        ]
+        self.assertEqual(len(mcp_routes), 1)
+        self.assertIsInstance(mcp_routes[0].endpoint, RequireAuthMiddleware)
+        self.assertIsInstance(
+            mcp_routes[0].endpoint.app, telex_mcp._AdvertiseEventsCapability
+        )
+
+        receive_calls = 0
+
+        async def receive():
+            nonlocal receive_calls
+            receive_calls += 1
+            return {
+                "type": "http.request",
+                "body": b"A" * (64 * 1024),
+                "more_body": True,
+            }
+
+        sent: list[dict] = []
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/mcp",
+            "raw_path": b"/mcp",
+            "query_string": b"",
+            "headers": [
+                (b"host", f"127.0.0.1:{port}".encode("ascii")),
+                (b"authorization", b"Bearer invalid-token"),
+                (b"content-type", b"application/json"),
+            ],
+            "client": ("127.0.0.1", 12345),
+            "server": ("127.0.0.1", port),
+        }
+        run(app(scope, receive, send))
+        self.assertEqual(sent[0]["status"], 401)
+        self.assertEqual(receive_calls, 0)
+
+        fake_server = mock.MagicMock()
+        fake_server.streamable_http_app.return_value = Starlette()
+        with self.assertRaisesRegex(RuntimeError, "RequireAuthMiddleware"):
+            telex_mcp.http_app(fake_server, srv.url, port)
 
     def test_unauthenticated_post_skips_body_buffering(self):
         receive_calls = 0
@@ -860,6 +967,17 @@ class BodyInspectionBounds(unittest.TestCase):
     def test_unauthenticated_and_invalid_token_chunked_posts_rejected_live(self):
         srv = live()
         port = int(srv.url.rsplit(":", 1)[1])
+
+        status_unterminated_no_auth, _ = _send_chunked_post(port, 0, finish=False)
+        self.assertEqual(status_unterminated_no_auth, 401)
+
+        status_unterminated_bad_auth, _ = _send_chunked_post(
+            port,
+            0,
+            headers={"Authorization": "Bearer invalid-token"},
+            finish=False,
+        )
+        self.assertEqual(status_unterminated_bad_auth, 401)
 
         status_no_auth, _ = _send_chunked_post(port, 5 * 1024 * 1024)
         self.assertEqual(status_no_auth, 401)
@@ -914,6 +1032,10 @@ class BodyInspectionBounds(unittest.TestCase):
 
         self.assertEqual(len(calls_at_inner_entry), 1)
         self.assertLess(calls_at_inner_entry[0], total_chunks)
+        self.assertLessEqual(
+            calls_at_inner_entry[0] * len(chunk),
+            telex_mcp._MAX_INSPECT_BODY_BYTES + len(chunk),
+        )
         self.assertEqual(len(received_by_inner), len(chunk) * total_chunks)
         self.assertEqual(bytes(received_by_inner), chunk * total_chunks)
 

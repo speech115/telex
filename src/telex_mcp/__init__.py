@@ -289,4 +289,6 @@ def http_app(server: MCPServer, public_url: str, port: int):
         ):
             route.endpoint.app = _AdvertiseEventsCapability(route.endpoint.app)
             return app
-    return _AdvertiseEventsCapability(app)
+    raise RuntimeError(
+        "expected /mcp Route wrapped in RequireAuthMiddleware on streamable HTTP app"
+    )
