@@ -447,3 +447,19 @@ def test_claude_channel_rpc_and_daemon_event_emission(env, monkeypatch, capsys):
         thread.join(timeout=10)
     assert not events_mod.events_socket_path().exists()
     _ = SimpleNamespace()
+
+
+def test_download_media_bulk_blocks_denied_resolved_entity(env):
+    from tgcli.commands import media_bulk
+    from tgcli.errors import PolicyError
+
+    denied = types.User(id=999111, first_name="Secret", username="secret")
+    with pytest.raises(PolicyError, match="999111"):
+        asyncio.run(
+            media_bulk.download_media_bulk(
+                archive_client(),
+                "999111",
+                "main",
+                resolved_entity=denied,
+            )
+        )
