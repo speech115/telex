@@ -172,3 +172,40 @@ async def test_adaptive_pace_reacts_to_flood_retried_inside_client():
     assert spacing.interval == 3.0
     await spacing.wait()
     assert time.sleeps == [3.0]
+
+
+@pytest.mark.real_fsync
+async def test_adaptive_pace_skips_unchanged_persist_and_fsync(tmp_path, monkeypatch):
+    from tgcli import atomic
+
+    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    fsyncs: list[int] = []
+    saves: list[float] = []
+    real_save = pace.save_bucket_interval
+
+    def recording_save(alias, bucket, interval, **kwargs):
+        saves.append(interval)
+        return real_save(alias, bucket, interval, **kwargs)
+
+    monkeypatch.setattr(atomic.os, "fsync", fsyncs.append)
+    monkeypatch.setattr(pace, "save_bucket_interval", recording_save)
+    time = Clock()
+    spacing = Pace(
+        0.5,
+        free=0,
+        min_interval=0.25,
+        max_interval=4.0,
+        recover_after=2,
+        recover_factor=0.5,
+        bucket="send",
+        account_alias="main",
+        sleep=time.sleep,
+        clock=time.clock,
+    )
+
+    for _ in range(6):
+        await spacing.wait()
+
+    assert saves == [0.25]
+    assert fsyncs == []
+    assert pace.load_bucket_interval("main", "send") == 0.25

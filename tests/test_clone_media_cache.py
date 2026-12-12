@@ -156,3 +156,25 @@ def test_cached_album_items_skip_media_pace_wait(
     capsys.readouterr()
 
     assert pace_clock.sleeps == []
+
+
+@pytest.mark.real_fsync
+@pytest.mark.asyncio
+async def test_small_download_marker_skips_fsync(tmp_path, monkeypatch):
+    from tgcli import atomic
+
+    fsyncs: list[int] = []
+    monkeypatch.setattr(atomic.os, "fsync", fsyncs.append)
+    msg = _photo_message(2, size=100)
+
+    class SmallTg:
+        async def download_media(self, message, file=None):
+            out = file.with_suffix(".jpg")
+            out.write_bytes(b"p" * 100)
+            return str(out)
+
+    path = await reupload.download_for_reupload(SmallTg(), msg, tmp_path)
+
+    assert fsyncs == []
+    assert path == tmp_path / "src-2.jpg"
+    assert reupload.completed_download(tmp_path / "src-2") == path

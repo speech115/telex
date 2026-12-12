@@ -31,12 +31,14 @@ def fsync_directory(directory: Path) -> None:
         os.close(fd)
 
 
-def replace_text(path: Path, text: str, *, mode: int = 0o600) -> None:
+def replace_text(
+    path: Path, text: str, *, mode: int = 0o600, durable: bool = True
+) -> None:
     """Atomically replace `path` with `text` at `mode`.
 
-    Writes to a same-directory temp file, fsyncs, chmods, then `os.replace`s
-    over the target, so readers only ever see the old or the new content, and
-    fsyncs the parent directory so the rename is durable too.
+    Writes to a same-directory temp file, chmods, and `os.replace`s over the
+    target so readers only ever see the old or the new content. When `durable`
+    is True (the default), fsyncs both the temp file and the parent directory.
     """
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{path.name}-", suffix=".tmp", dir=path.parent
@@ -45,7 +47,8 @@ def replace_text(path: Path, text: str, *, mode: int = 0o600) -> None:
         with os.fdopen(fd, "w") as handle:
             handle.write(text)
             handle.flush()
-            os.fsync(handle.fileno())
+            if durable:
+                os.fsync(handle.fileno())
         os.chmod(tmp_name, mode)
         os.replace(tmp_name, path)
     except BaseException:
@@ -54,4 +57,5 @@ def replace_text(path: Path, text: str, *, mode: int = 0o600) -> None:
         except OSError:
             pass
         raise
-    fsync_directory(path.parent)
+    if durable:
+        fsync_directory(path.parent)

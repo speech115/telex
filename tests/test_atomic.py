@@ -77,3 +77,16 @@ def test_fsync_directory_is_the_public_parent_helper():
     """Cross-module callers must use the public name."""
     assert callable(atomic.fsync_directory)
     assert not hasattr(atomic, "_fsync_directory")
+
+
+def test_replace_text_non_durable_skips_fsync(tmp_path, monkeypatch):
+    fsyncs: list[int] = []
+    monkeypatch.setattr(atomic.os, "fsync", fsyncs.append)
+    target = tmp_path / "cache.done"
+
+    atomic.replace_text(target, "src-2.jpg", durable=False)
+
+    assert fsyncs == []
+    assert target.read_text() == "src-2.jpg"
+    assert oct(target.stat().st_mode & 0o777) == "0o600"
+    assert list(tmp_path.glob(".cache.done-*.tmp")) == []

@@ -390,5 +390,5 @@ async def download_for_reupload(
         raise PolicyError(f"clone media download failed at source message {message.id}")
     path = Path(downloaded)
     if path.parent == target.parent:
-        atomic.replace_text(marker, "" if path == target else path.name)
+        atomic.replace_text(marker, "" if path == target else path.name, durable=False)
     return path

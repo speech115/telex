@@ -123,7 +123,7 @@ def save_bucket_interval(
     from tgcli import atomic
 
     state_paths.ensure_parent_dir(path)
-    atomic.replace_text(path, json.dumps(data, sort_keys=True))
+    atomic.replace_text(path, json.dumps(data, sort_keys=True), durable=False)
     state_paths.restrict_file(path)
 
 
@@ -226,10 +226,10 @@ class Pace:
         self._clean += 1
         if self._clean >= self._recover_after:
             self._clean = 0
-            self._interval = max(
-                self._min_interval, self._interval * self._recover_factor
-            )
-            self._persist()
+            updated = max(self._min_interval, self._interval * self._recover_factor)
+            if updated != self._interval:
+                self._interval = updated
+                self._persist()
 
     def _effective_interval(self, weight: int) -> float:
         if self._per_item_interval <= 0 or weight <= 1:
