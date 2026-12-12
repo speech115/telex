@@ -754,16 +754,15 @@ def _cloned_peers_for(user_id: int | None) -> dict[int, str]:
 
     peers: dict[int, str] = {}
     for meta in clone_lookup.loaded_meta():
-        if meta.get("account_user_id") != user_id:
+        if meta.account_user_id != user_id:
             continue
-        source_kind = str(meta["source_kind"])
-        source_peer_id = int(meta["source_peer_id"])
-        marked = clone_lookup._marked_peer_id(source_kind, source_peer_id)
+        marked = clone_lookup._marked_peer_id(meta.source_kind, meta.source_peer_id)
         source_ref = str(marked)
         peers[marked] = source_ref
-        disc_peer = meta.get("discussion_source_peer_id")
-        if meta.get("comments") == "enabled" and disc_peer is not None:
-            disc_marked = telethon_utils.get_peer_id(types.PeerChannel(int(disc_peer)))
+        if meta.comments == "enabled" and meta.discussion_source_peer_id is not None:
+            disc_marked = telethon_utils.get_peer_id(
+                types.PeerChannel(meta.discussion_source_peer_id)
+            )
             peers[int(disc_marked)] = source_ref
     return peers
 

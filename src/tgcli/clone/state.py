@@ -132,20 +132,18 @@ class Comments(StrEnum):
 
 
 @dataclass
-class CloneState:
+class CloneMeta:
     account_user_id: int
     source_peer_id: int
     source_title: str
     source_kind: str = "broadcast"
     destination_kind: str = "broadcast"
-    topic_map: dict[int, int] = field(default_factory=dict)
     version: int = VERSION
     destination_peer_id: int | None = None
     destination_title: str | None = None
     destination_username: str | None = None
     creation_marker: str | None = None
     cursor: int = 0
-    id_map: dict[SourcePostId, DestPostId] = field(default_factory=dict)
     retry_not_before: str | None = None
     created_at: str = ""
     last_synced_at: str | None = None
@@ -153,21 +151,38 @@ class CloneState:
     discussion_destination_peer_id: int | None = None
     discussion_linked: bool = False
     discussion_cursor: int = 0
+    comments: Comments = Comments.NONE
+    pinned_dest_id: int | None = None
+    pin_occupied: bool = False
+    send_intents: dict[str, dict] = field(default_factory=dict)
+    source_pts: int | None = None
+    discussion_pts: int | None = None
+
+    @property
+    def clone_id(self) -> str:
+        return clone_id(self.account_user_id, self.source_peer_id, self.source_kind)
+
+    def flood_left(self) -> int | None:
+        """Whole seconds until the remembered flood ends, or None once it has."""
+        if self.retry_not_before is None:
+            return None
+        left = (datetime.fromisoformat(self.retry_not_before) - _now()).total_seconds()
+        return max(math.ceil(left), 1) if left > 0 else None
+
+
+@dataclass
+class CloneState(CloneMeta):
+    topic_map: dict[int, int] = field(default_factory=dict)
+    id_map: dict[SourcePostId, DestPostId] = field(default_factory=dict)
     discussion_id_map: dict[SourceCommentId, DestCommentId] = field(
         default_factory=dict
     )
-    comments: Comments = Comments.NONE
     avatar_photo_ids: dict[int, int] = field(default_factory=dict)
     anchor_map: dict[SourceCommentId, DestCommentId] = field(default_factory=dict)
     caption_rest_map: dict[SourcePostId, DestPostId] = field(default_factory=dict)
     discussion_caption_rest_map: dict[SourceCommentId, DestCommentId] = field(
         default_factory=dict
     )
-    pinned_dest_id: int | None = None
-    pin_occupied: bool = False
-    send_intents: dict[str, dict] = field(default_factory=dict)
-    source_pts: int | None = None
-    discussion_pts: int | None = None
     edit_map: dict[SourcePostId, DestPostId] = field(default_factory=dict)
     discussion_edit_map: dict[SourceCommentId, DestCommentId] = field(
         default_factory=dict
@@ -195,10 +210,6 @@ class CloneState:
             destination_kind="forum" if source_kind == "forum" else "broadcast",
             created_at=datetime.now(UTC).isoformat(),
         )
-
-    @property
-    def clone_id(self) -> str:
-        return clone_id(self.account_user_id, self.source_peer_id, self.source_kind)
 
     def record_mapping(
         self, source_id: SourcePostId, destination_id: DestPostId
@@ -313,13 +324,6 @@ class CloneState:
         self.discussion_id_map.clear()
         self.discussion_cursor = 0
 
-    def flood_left(self) -> int | None:
-        """Whole seconds until the remembered flood ends, or None once it has."""
-        if self.retry_not_before is None:
-            return None
-        left = (datetime.fromisoformat(self.retry_not_before) - _now()).total_seconds()
-        return max(math.ceil(left), 1) if left > 0 else None
-
     def remember_flood(self, seconds: int) -> None:
         self.retry_not_before = (_now() + timedelta(seconds=seconds)).isoformat()
 
@@ -345,70 +349,53 @@ class CloneState:
         )
 
 
-def _check_discussion(state: CloneState) -> None:
-    """Phase-2 progress lives only on an enabled clone, or on a linked one
-    whose source unlinked its group for a while ("none"): a relink of that
-    group resumes the comments where they stopped."""
-    progress = state.discussion_id_map or state.discussion_cursor
-    resumable = (
-        state.comments == Comments.NONE
-        and state.discussion_linked
-        and state.discussion_source_peer_id is not None
-        and state.source_kind == "broadcast"
+def _resumable_discussion(meta: CloneMeta) -> bool:
+    return (
+        meta.comments == Comments.NONE
+        and meta.discussion_linked
+        and meta.discussion_source_peer_id is not None
+        and meta.source_kind == "broadcast"
     )
+
+
+def _check_meta(meta: CloneMeta) -> None:
+    """The metadata invariants the schema cannot express; a slot failing one
+    is never handed to a caller."""
+    if meta.source_kind not in _PEER_CLASS:
+        raise ValueError("invalid source kind")
+    if meta.destination_kind != (
+        "forum" if meta.source_kind == "forum" else "broadcast"
+    ):
+        raise ValueError("inconsistent forum state")
     if (
-        state.discussion_cursor < 0
-        or not _in_tl_range(state.discussion_id_map.items(), 1)
+        meta.discussion_cursor < 0
         or (
-            state.comments == Comments.ENABLED
+            meta.comments == Comments.ENABLED
             and (
-                state.discussion_source_peer_id is None
-                or state.source_kind != "broadcast"
+                meta.discussion_source_peer_id is None
+                or meta.source_kind != "broadcast"
             )
         )
-        or (progress and state.comments != Comments.ENABLED and not resumable)
-        or (state.discussion_linked and state.discussion_destination_peer_id is None)
+        or (
+            meta.discussion_cursor
+            and meta.comments != Comments.ENABLED
+            and not _resumable_discussion(meta)
+        )
+        or (meta.discussion_linked and meta.discussion_destination_peer_id is None)
     ):
         raise ValueError("inconsistent discussion state")
-
-
-def _check(state: CloneState) -> None:
-    """The invariants the schema cannot express; a state failing one is never
-    handed to a caller."""
-    if state.source_kind not in _PEER_CLASS:
-        raise ValueError("invalid source kind")
-    if not _in_tl_range(state.topic_map.items(), 2):
-        raise ValueError("invalid topic map")
-    if state.destination_kind != (
-        "forum" if state.source_kind == "forum" else "broadcast"
-    ) or (state.topic_map and state.source_kind != "forum"):
-        raise ValueError("inconsistent forum state")
-    _check_discussion(state)
     if (
-        state.pinned_dest_id is not None
-        and not 1 <= state.pinned_dest_id <= _TL_INT_MAX
-    ) or (state.pin_occupied and state.pinned_dest_id is not None):
+        meta.pinned_dest_id is not None and not 1 <= meta.pinned_dest_id <= _TL_INT_MAX
+    ) or (meta.pin_occupied and meta.pinned_dest_id is not None):
         raise ValueError("inconsistent pin state")
-    if not all(
-        _in_tl_range(mapping.items(), 1)
-        for mapping in (
-            state.id_map,
-            state.anchor_map,
-            state.caption_rest_map,
-            state.discussion_caption_rest_map,
-            state.edit_map,
-            state.discussion_edit_map,
-        )
-    ):
-        raise ValueError("invalid id map")
     if (
-        state.retry_not_before is not None
-        and datetime.fromisoformat(state.retry_not_before).utcoffset() is None
+        meta.retry_not_before is not None
+        and datetime.fromisoformat(meta.retry_not_before).utcoffset() is None
     ):
         raise ValueError("invalid cooldown deadline")
-    if not isinstance(state.send_intents, dict):
+    if not isinstance(meta.send_intents, dict):
         raise ValueError("invalid send intents")
-    for leg, intent in state.send_intents.items():
+    for leg, intent in meta.send_intents.items():
         if not isinstance(intent, dict):
             raise ValueError("invalid send intent")
         sources = intent.get("sources")
@@ -436,18 +423,55 @@ def _check(state: CloneState) -> None:
             raise ValueError("invalid send intent")
 
 
-def _from_rows(
-    meta: dict[str, Any], maps: dict[MapTable, dict[int, int]]
-) -> CloneState:
-    fields: dict[str, Any] = {
+def _check(state: CloneState) -> None:
+    """The invariants the schema cannot express; a state failing one is never
+    handed to a caller."""
+    _check_meta(state)
+    if not _in_tl_range(state.topic_map.items(), 2):
+        raise ValueError("invalid topic map")
+    if state.topic_map and state.source_kind != "forum":
+        raise ValueError("inconsistent forum state")
+    if not _in_tl_range(state.discussion_id_map.items(), 1) or (
+        state.discussion_id_map
+        and state.comments != Comments.ENABLED
+        and not _resumable_discussion(state)
+    ):
+        raise ValueError("inconsistent discussion state")
+    if not all(
+        _in_tl_range(mapping.items(), 1)
+        for mapping in (
+            state.id_map,
+            state.anchor_map,
+            state.caption_rest_map,
+            state.discussion_caption_rest_map,
+            state.edit_map,
+            state.discussion_edit_map,
+        )
+    ):
+        raise ValueError("invalid id map")
+
+
+def _meta_fields(meta: dict[str, Any]) -> dict[str, Any]:
+    return {
         **meta,
         "comments": Comments(meta["comments"]),
         "discussion_linked": bool(meta["discussion_linked"]),
         "pin_occupied": bool(meta["pin_occupied"]),
         "send_intents": json.loads(meta["send_intents"] or "{}"),
     }
+
+
+def _meta_from_row(meta: dict[str, Any]) -> CloneMeta:
+    loaded = CloneMeta(**_meta_fields(meta))
+    _check_meta(loaded)
+    return loaded
+
+
+def _from_rows(
+    meta: dict[str, Any], maps: dict[MapTable, dict[int, int]]
+) -> CloneState:
     loaded = CloneState(
-        **fields,
+        **_meta_fields(meta),
         topic_map=maps[MapTable.TOPIC_MAP],
         id_map=cast("dict[SourcePostId, DestPostId]", maps[MapTable.ID_MAP]),
         discussion_id_map=cast(
@@ -476,6 +500,24 @@ def _from_rows(
     )
     _check(loaded)
     return loaded
+
+
+def load_meta(clone_id: str) -> CloneMeta | None:
+    """The slot's validated metadata without loading map tables, or None."""
+    db_path = path_for(clone_id)
+    if not db_path.exists():
+        return None
+    try:
+        return _meta_from_row(statedb.load_meta(db_path))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PolicyError(
+            f"clone state {db_path.name} is invalid; manual repair is required"
+        ) from exc
+
+
+def finish_idle(clone_id: str, last_synced_at: str) -> None:
+    """Persist an idle sync timestamp and clear any flood deadline."""
+    statedb.update_idle_sync(path_for(clone_id), last_synced_at)
 
 
 def load(clone_id: str) -> CloneState | None:

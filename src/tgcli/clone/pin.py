@@ -54,7 +54,7 @@ def decide(
     return PinDecision(status="set", destination_id=mapped)
 
 
-def snapshot(clone_state) -> dict[str, Any]:
+def snapshot(clone_state: clone_state_mod.CloneMeta) -> dict[str, Any]:
     """Report pin status from state alone — no live check this run."""
     if clone_state.pinned_dest_id is not None:
         return {

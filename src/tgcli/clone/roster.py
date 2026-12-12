@@ -52,7 +52,7 @@ def path_for(clone_id: str) -> Path:
 REFRESH_S = 24 * 60 * 60
 
 
-def due(clone_state: state.CloneState) -> bool:
+def due(clone_state: state.CloneMeta) -> bool:
     """Whether the sidecar is missing or at least a day old."""
     try:
         age = time.time() - path_for(clone_state.clone_id).stat().st_mtime
@@ -104,7 +104,7 @@ def _write(clone_id: str, rows: list[dict]) -> Path:
     return path
 
 
-def _marker(clone_state: state.CloneState, status: str, reason: str) -> dict:
+def _marker(clone_state: state.CloneMeta, status: str, reason: str) -> dict:
     return {
         "peer_id": clone_state.discussion_source_peer_id,
         "status": status,
@@ -113,7 +113,7 @@ def _marker(clone_state: state.CloneState, status: str, reason: str) -> dict:
     }
 
 
-def _skipped(clone_state: state.CloneState, status: str, reason: str) -> dict:
+def _skipped(clone_state: state.CloneMeta, status: str, reason: str) -> dict:
     """The roster this run did not list: every peer ``status``, sidecar untouched."""
     source = {
         "peer_id": clone_state.source_peer_id,
@@ -132,11 +132,11 @@ def _skipped(clone_state: state.CloneState, status: str, reason: str) -> dict:
     return {"path": str(path), "source": source, "discussion": discussion}
 
 
-def deferred(clone_state: state.CloneState, reason: str) -> dict:
+def deferred(clone_state: state.CloneMeta, reason: str) -> dict:
     return _skipped(clone_state, "deferred", reason)
 
 
-def fresh(clone_state: state.CloneState) -> dict:
+def fresh(clone_state: state.CloneMeta) -> dict:
     """The roster a run left alone because the sidecar is under a day old."""
     return _skipped(clone_state, "fresh", "collected_within_24h")
 

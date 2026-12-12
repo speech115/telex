@@ -181,16 +181,18 @@ async def sync_text(
 
 
 async def _finish_if_idle(
-    tg, slot: str, peer, known=None
+    tg, slot: str, peer, known: dict[int, int] | None = None
 ) -> tuple[dict | None, state.CloneState | None]:
-    held = state.load(slot)
+    held: state.CloneMeta | None = (
+        state.load_meta(slot) if known is not None else state.load(slot)
+    )
     if held is None:
         return None, None
     _refuse_during_flood(held)
     if not await idle.up_to_date(tg, held, peer, known):
-        return None, held
+        return None, held if isinstance(held, state.CloneState) else None
     idle.finish(held)
-    return _idle_document(held), held
+    return _idle_document(held), None
 
 
 async def sync_all(
@@ -212,7 +214,7 @@ async def sync_all(
     """
     me_id = await idle.account_id(tg)
     clones = sorted(
-        (found for found in lookup.loaded_states() if found.account_user_id == me_id),
+        (found for found in lookup.loaded_meta() if found.account_user_id == me_id),
         key=lambda found: found.clone_id,
     )
     waits = [left for found in clones if (left := found.flood_left()) is not None]
@@ -283,7 +285,7 @@ async def sync_all(
     return data
 
 
-def _refuse_during_flood(clone_state: state.CloneState) -> None:
+def _refuse_during_flood(clone_state: state.CloneMeta) -> None:
     left = clone_state.flood_left()
     if left is not None:
         raise RateLimitError(
@@ -1001,7 +1003,7 @@ async def _finish(run: _Run, warned_unstarted) -> dict:
 
 
 def _document(
-    clone_state: state.CloneState,
+    clone_state: state.CloneMeta,
     destination: dict,
     copy: dict,
     *,
@@ -1032,7 +1034,7 @@ def _document(
     }
 
 
-def _idle_document(clone_state: state.CloneState) -> dict:
+def _idle_document(clone_state: state.CloneMeta) -> dict:
     data = _document(
         clone_state,
         {"id": clone_state.destination_peer_id, "title": clone_state.destination_title},

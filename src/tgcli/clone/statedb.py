@@ -318,8 +318,34 @@ def load_meta(db_path: Path) -> dict[str, Any]:
         if row is None:
             raise PolicyError("clone state database has no meta row")
         return {name: row[name] for name in META_FIELDS}
+    except sqlite3.Error as exc:
+        raise PolicyError(
+            f"clone state {db_path.name} is corrupted; manual repair is required"
+        ) from exc
     finally:
         conn.close()
+
+
+def update_idle_sync(db_path: Path, last_synced_at: str) -> None:
+    """Record an idle sync timestamp and clear any flood deadline in one transaction."""
+    conn = connect(db_path, verify_integrity=False)
+    try:
+        with conn:
+            cursor = conn.execute(
+                "UPDATE meta SET last_synced_at = ?, retry_not_before = NULL "
+                "WHERE id = 1",
+                (last_synced_at,),
+            )
+            if cursor.rowcount != 1:
+                raise PolicyError("clone state database has no meta row")
+    except sqlite3.Error as exc:
+        raise PolicyError(
+            f"clone state {db_path.name} is corrupted; manual repair is required"
+        ) from exc
+    finally:
+        conn.close()
+    restrict_file(db_path)
+    _restrict_sidecars(db_path)
 
 
 def load(db_path: Path) -> tuple[dict[str, Any], dict[MapTable, dict[int, int]]]:
