@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
 
@@ -19,6 +19,13 @@ KINDS = ("text", *MEDIA_KINDS)
 
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
+
+
+def _utc_iso(value: datetime) -> str:
+    utc_value = (
+        value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    )
+    return utc_value.isoformat()
 
 
 def validate_filter(value: str | None, flag: str) -> str | None:
@@ -132,11 +139,11 @@ def _date_parts(
     clauses: list[str] = []
     params: list[Any] = []
     if since is not None:
-        clauses.append("julianday(m.date) >= julianday(?)")
-        params.append(since.isoformat())
+        clauses.append("m.date >= ?")
+        params.append(_utc_iso(since))
     if until is not None:
-        clauses.append("julianday(m.date) <= julianday(?)")
-        params.append(until.isoformat())
+        clauses.append("m.date <= ?")
+        params.append(_utc_iso(until))
     return (" AND " + " AND ".join(clauses)) if clauses else "", params
 
 
@@ -296,9 +303,9 @@ def search(
         + where
     )
     order = (
-        "ORDER BY julianday(m.date) DESC, m.message_id DESC, m.peer_id DESC"
+        "ORDER BY m.date DESC, m.message_id DESC, m.peer_id DESC"
         if sort == "date"
-        else "ORDER BY score ASC, julianday(m.date) DESC, m.peer_id, m.message_id"
+        else "ORDER BY score ASC, m.date DESC, m.peer_id, m.message_id"
     )
     sql += f" {order} LIMIT ? OFFSET ?"
     try:
@@ -351,10 +358,8 @@ _AROUND_ID = (
     " AND m.message_id >= ? ORDER BY m.message_id ASC LIMIT ?",
 )
 _AROUND_DATE = (
-    " AND julianday(m.date) <= julianday(?) "
-    "ORDER BY julianday(m.date) DESC, m.message_id DESC LIMIT ?",
-    " AND julianday(m.date) > julianday(?) "
-    "ORDER BY julianday(m.date) ASC, m.message_id ASC LIMIT ?",
+    " AND m.date <= ? ORDER BY m.date DESC, m.message_id DESC LIMIT ?",
+    " AND m.date > ? ORDER BY m.date ASC, m.message_id ASC LIMIT ?",
 )
 
 
@@ -373,13 +378,12 @@ def _read_rows(
     if around_id is not None:
         center, (before_sql, after_sql) = around_id, _AROUND_ID
     elif around_date is not None:
-        center, (before_sql, after_sql) = around_date.isoformat(), _AROUND_DATE
+        center, (before_sql, after_sql) = _utc_iso(around_date), _AROUND_DATE
     else:
         return list(
             reversed(
                 conn.execute(
-                    base
-                    + " ORDER BY julianday(m.date) DESC, m.message_id DESC LIMIT ?",
+                    base + " ORDER BY m.date DESC, m.message_id DESC LIMIT ?",
                     [peer_id, *date_params, limit],
                 ).fetchall()
             )

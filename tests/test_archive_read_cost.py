@@ -128,19 +128,66 @@ def test_archive_sync_and_transcribe_skip_full_integrity_scan(
 
 def test_archive_connect_creates_secondary_indexes(tmp_path):
     path = tmp_path / "archive.db"
-    conn = schema.connect(path)
-    try:
-        indexes = {
-            row[0]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'index'"
-            )
-        }
-    finally:
-        conn.close()
-    assert {
+    wanted = {
         "idx_messages_message_id",
         "idx_messages_date",
+        "idx_messages_peer_date",
         "idx_transcripts_media_queue",
         "idx_transcripts_status",
-    } <= indexes
+    }
+    for drop_first in (True, False):
+        conn = schema.connect(path)
+        try:
+            q = "SELECT name FROM sqlite_master WHERE type = 'index'"
+            assert wanted <= {row[0] for row in conn.execute(q)}
+            assert schema.schema_version(conn) == schema.SCHEMA_VERSION
+            if drop_first:
+                conn.execute("DROP INDEX idx_messages_peer_date")
+                conn.commit()
+        finally:
+            conn.close()
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"since": "2026-01-01T00:00:00+00:00", "until": "2026-01-05T00:00:00+00:00"},
+        {"around_date": "2026-01-03T00:00:00+00:00"},
+    ],
+    ids=["default", "ranged", "around-date"],
+)
+def test_archive_read_uses_peer_date_index_without_temp_btree(tmp_path, kwargs):
+    from datetime import datetime
+
+    from tgcli.archive import explore, store
+
+    conn = schema.connect(tmp_path / "archive.db")
+    try:
+        with conn:
+            store.ensure_meta(conn, account_user_id=42, account_alias="main")
+            store.upsert_sync_state(
+                conn, 7, oldest_id=1, newest_id=1, more=False, chat_ref="7"
+            )
+            store.upsert_message(
+                conn, 7, {"id": 1, "date": "2026-01-02T00:00:00+00:00", "text": "hi"}
+            )
+        traced: list[str] = []
+        conn.set_trace_callback(traced.append)
+        explore.read(
+            conn,
+            "7",
+            limit=10,
+            **{k: datetime.fromisoformat(v) for k, v in kwargs.items()},
+        )
+        conn.set_trace_callback(None)
+        queries = [q for q in traced if "FROM messages AS m" in q]
+        assert queries
+        for query in queries:
+            plan = "\n".join(
+                r["detail"] for r in conn.execute(f"EXPLAIN QUERY PLAN {query}")
+            )
+            assert "idx_messages_peer_date" in plan
+            assert "USE TEMP B-TREE FOR ORDER BY" not in plan
+    finally:
+        conn.close()
