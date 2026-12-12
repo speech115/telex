@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from telethon import errors as telethon_errors, utils
@@ -12,6 +13,7 @@ from telethon.tl.functions.channels import GetFullChannelRequest
 from telethon.tl.functions.updates import (
     GetChannelDifferenceRequest,
     GetDifferenceRequest,
+    GetStateRequest,
 )
 from telethon.tl.types import (
     Channel,
@@ -19,16 +21,27 @@ from telethon.tl.types import (
     Message,
     MessageEmpty,
     PeerChannel,
+    PeerUser,
     UpdateChannelTooLong,
+    UpdateDeleteChannelMessages,
     UpdateEditChannelMessage,
     UpdateNewChannelMessage,
+    UpdateReadHistoryInbox,
+    User,
 )
-from telethon.tl.types.updates import Difference, State
+from telethon.tl.types.updates import (
+    ChannelDifference,
+    ChannelDifferenceEmpty,
+    ChannelDifferenceTooLong,
+    Difference,
+    State,
+)
 
 from tests.conftest import FakeClient, make_session_fake
 from tests.fakes.archive import archive_me
 from tgcli.archive import (
     changes_cursor,
+    dialogs_cache,
     media as media_mod,
     store as store_mod,
     sync as sync_mod,
@@ -77,12 +90,22 @@ class ChannelClient(FakeClient):
 
     async def __call__(self, request):
         self.call_requests.append(request)
+        if isinstance(request, GetStateRequest):
+            return State(
+                pts=5,
+                qts=1,
+                date=datetime(2026, 1, 1, tzinfo=UTC),
+                seq=1,
+                unread_count=0,
+            )
         if isinstance(request, GetDifferenceRequest):
-            updates = self._other_updates or [
-                UpdateChannelTooLong(channel_id=1234, pts=None)
-            ]
+            updates = (
+                self._other_updates
+                if self._other_updates is not None
+                else [UpdateChannelTooLong(channel_id=1234, pts=None)]
+            )
             return Difference(
-                new_messages=[],
+                new_messages=list(getattr(self, "_new_messages", ())),
                 new_encrypted_messages=[],
                 other_updates=updates,
                 chats=[CHANNEL],
@@ -96,16 +119,31 @@ class ChannelClient(FakeClient):
                 ),
             )
         if isinstance(request, GetChannelDifferenceRequest):
-            raise self._channel_diff
+            if isinstance(self._channel_diff, BaseException):
+                raise self._channel_diff
+            return (
+                self._channel_diff(request)
+                if callable(self._channel_diff)
+                else self._channel_diff
+            )
         if isinstance(request, GetFullChannelRequest):
             if isinstance(self._full_channel, BaseException):
                 raise self._full_channel
-            return self._full_channel
+            return (
+                self._full_channel()
+                if callable(self._full_channel)
+                else self._full_channel
+            )
         raise AssertionError(request)
 
 
 def _run_channel_sync(
-    monkeypatch, capsys, client, *, channel_pts: int | None = 40
+    monkeypatch,
+    capsys,
+    client,
+    *,
+    channel_pts: int | None = 40,
+    argv: list[str] | None = None,
 ) -> tuple[int, dict, dict]:
     make_session_fake(monkeypatch, client)
     assert main(["archive", "init", "--json"]) == 0
@@ -138,7 +176,7 @@ def _run_channel_sync(
         conn.commit()
     finally:
         conn.close()
-    code = main(["archive", "sync", "--json"])
+    code = main(argv or ["archive", "sync", "--json"])
     captured = capsys.readouterr()
     data = json.loads(captured.out) if code == 0 else json.loads(captured.err or "{}")
     conn = store_mod.connect(path)
@@ -569,3 +607,193 @@ def test_upsert_guards_stale_edits_and_stubs(
         "WHERE m.peer_id=7"
     ).fetchone()
     assert tuple(row) == (text, text, revs)
+
+
+def test_channel_diff_too_long_multipage_preserves_pts_and_deletes(
+    archive_config_env, monkeypatch, capsys
+):
+    del_upd = UpdateDeleteChannelMessages(
+        channel_id=1234, messages=[6], pts=100, pts_count=1
+    )
+    client = ChannelClient(
+        channel_diff=lambda r: (
+            ChannelDifference(
+                pts=100,
+                new_messages=[],
+                other_updates=[del_upd],
+                chats=[CHANNEL],
+                users=[],
+                final=True,
+            )
+            if r.pts == 99
+            else ChannelDifferenceEmpty(pts=100)
+            if r.pts >= 100
+            else ChannelDifferenceTooLong(
+                dialog=SimpleNamespace(pts=99), messages=[], chats=[CHANNEL], users=[]
+            )
+        ),
+        full_channel=SimpleNamespace(full_chat=SimpleNamespace(pts=100)),
+        me=archive_me(),
+        entities={PEER: CHANNEL},
+        messages=[_history(i)[0] for i in (8, 7, 6)],
+        message_total=3,
+    )
+    argv = ["archive", "sync", "--max-events", "2", "--json"]
+    code, first, st1 = _run_channel_sync(monkeypatch, capsys, client, argv=argv)
+    assert code == 0 and first["remaining"] is True
+    assert st1["channel_pts"] == -99 and st1["newest_id"] == 7
+    client._other_updates = []
+    assert main(argv) == 0 and json.loads(capsys.readouterr().out)["remaining"] is False
+    with store_mod.connect(archive_cmd.db_path("main")) as conn:
+        st2 = store_mod.get_sync_state(conn, PEER)
+        assert st2 is not None and st2["channel_pts"] == 100 and st2["newest_id"] == 8
+        ids = [r[0] for r in conn.execute("SELECT message_id FROM messages ORDER BY 1")]
+        tombs = [r[0] for r in conn.execute("SELECT message_id FROM tombstones")]
+        assert ids == [6, 7, 8] and tombs == [6]
+    assert not any(isinstance(r, GetFullChannelRequest) for r in client.call_requests)
+
+
+def test_channel_first_head_catchup_keeps_pts_on_full_page(
+    archive_config_env, monkeypatch, capsys
+):
+    client = ChannelClient(
+        channel_diff=AssertionError("unused"),
+        full_channel=SimpleNamespace(full_chat=SimpleNamespace(pts=99)),
+        me=archive_me(),
+        entities={PEER: CHANNEL},
+        messages=[_history(i)[0] for i in (4, 3, 2, 1)],
+        message_total=4,
+    )
+    make_session_fake(monkeypatch, client)
+    assert main(["archive", "init", "--json"]) == 0
+    capsys.readouterr()
+    with store_mod.connect(archive_cmd.db_path("main")) as conn:
+        store_mod.add_scope(
+            conn, peer_id=PEER, kind="channel", title="N", username="n", chat_ref="@n"
+        )
+    assert main(["archive", "sync", "--max-events", "2", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["remaining"] is False
+    with store_mod.connect(archive_cmd.db_path("main")) as conn:
+        st = store_mod.get_sync_state(conn, PEER)
+        acct = store_mod.read_account_sync(conn)
+        assert st is not None and st["channel_pts"] == 99 and st["more"] is True
+        assert acct["pending_catchups"] == []
+
+
+@pytest.mark.parametrize(
+    ("initial_pts", "concurrent_pts", "expected_pts"),
+    [(None, None, 55), (40, None, 40), (None, 302, 302)],
+    ids=["unset", "lagging", "concurrent"],
+)
+def test_backfill_seeds_channel_pts_only_when_unset(
+    archive_config_env, monkeypatch, capsys, initial_pts, concurrent_pts, expected_pts
+):
+    pts_iter = iter([55, 99])
+    client = ChannelClient(
+        channel_diff=AssertionError("unused"),
+        full_channel=lambda: SimpleNamespace(
+            full_chat=SimpleNamespace(pts=next(pts_iter))
+        ),
+        me=archive_me(),
+        entities={"@news": CHANNEL, PEER: CHANNEL},
+        messages=[_history(i)[0] for i in (3, 2, 1)],
+        message_total=3,
+    )
+    if concurrent_pts is not None:
+        orig_iter = client.iter_messages
+
+        async def racing_iter(*args, **kwargs):
+            with store_mod.connect(archive_cmd.db_path("main")) as conn:
+                store_mod.upsert_sync_state(
+                    conn,
+                    PEER,
+                    oldest_id=None,
+                    newest_id=3,
+                    more=False,
+                    channel_pts=concurrent_pts,
+                )
+            async for item in orig_iter(*args, **kwargs):
+                yield item
+
+        client.iter_messages = racing_iter
+    make_session_fake(monkeypatch, client)
+    assert main(["archive", "init", "--json"]) == 0
+    assert main(["archive", "add", "@news", "--json"]) == 0
+    if initial_pts is not None:
+        with store_mod.connect(archive_cmd.db_path("main")) as conn:
+            store_mod.upsert_sync_state(
+                conn,
+                PEER,
+                oldest_id=None,
+                newest_id=1,
+                more=False,
+                channel_pts=initial_pts,
+            )
+    for expected_oldest in (2, 1):
+        assert main(["archive", "backfill", "@news", "--limit", "2", "--json"]) == 0
+        with store_mod.connect(archive_cmd.db_path("main")) as conn:
+            st = store_mod.get_sync_state(conn, PEER)
+            assert st is not None
+            assert (st["channel_pts"], st["oldest_id"]) == (
+                expected_pts,
+                expected_oldest,
+            )
+    capsys.readouterr()
+
+
+def test_sync_detects_behind_dialogs_before_applying_gap_events(
+    archive_config_env, monkeypatch, capsys
+):
+    alice = User(id=7, access_hash=1, first_name="Alice", username="alice")
+    msgs = [
+        Message(
+            id=i,
+            peer_id=PeerUser(7),
+            message=f"m{i}",
+            date=datetime(2026, 1, 5, tzinfo=UTC),
+        )
+        for i in (8, 7, 6)
+    ]
+    stale_read = UpdateReadHistoryInbox(
+        peer=PeerUser(7), max_id=5, still_unread_count=2, pts=2, pts_count=1
+    )
+    client = ChannelClient(
+        channel_diff=AssertionError("unused"),
+        other_updates=[stale_read],
+        me=archive_me(),
+        entities={7: alice},
+        dialogs=[
+            SimpleNamespace(
+                id=7,
+                entity=alice,
+                message=msgs[0],
+                unread_count=0,
+                dialog=SimpleNamespace(read_inbox_max_id=8, read_outbox_max_id=8),
+            )
+        ],
+        messages=msgs,
+        message_total=3,
+    )
+    client._new_messages = [msgs[0]]
+    make_session_fake(monkeypatch, client)
+    assert main(["archive", "init", "--json"]) == 0
+    with store_mod.connect(archive_cmd.db_path("main")) as conn:
+        store_mod.upsert_sync_state(
+            conn, 7, oldest_id=1, newest_id=5, more=False, kind="user", chat_ref="7"
+        )
+        store_mod.write_account_sync(conn, changes_cursor="corrupt")
+    dialogs_cache.save_dialogs(
+        "main",
+        [{"id": 7, "name": "Alice", "kind": "user", "unread": 2}],
+        fetched_limit=10,
+        has_more=False,
+    )
+    assert main(["archive", "sync", "--json"]) == 0
+    capsys.readouterr()
+    with store_mod.connect(archive_cmd.db_path("main")) as conn:
+        ids = [r[0] for r in conn.execute("SELECT message_id FROM messages ORDER BY 1")]
+        unread = conn.execute(
+            "SELECT unread FROM dialogs_cache WHERE peer_id = 7"
+        ).fetchone()
+        assert ids == [6, 7, 8] and unread is not None and unread[0] == 0
