@@ -300,9 +300,6 @@ def _apply_channel(
             conn.rollback()
             return "ignore"
         account = store_mod.read_account_sync(conn)
-        if peer_id in (account.get("pending_catchups") or ()):
-            conn.rollback()
-            return "fallback"
         state = store_mod.get_sync_state(conn, peer_id)
         if state is None:
             conn.rollback()
@@ -316,6 +313,9 @@ def _apply_channel(
             and not isinstance(stored_pts, bool)
             and stored_pts > 0
         )
+        if not needs_anchor and peer_id in (account.get("pending_catchups") or ()):
+            conn.rollback()
+            return "fallback"
         if (
             not needs_anchor
             and not isinstance(pts, bool)

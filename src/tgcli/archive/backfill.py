@@ -227,7 +227,14 @@ async def backfill_one(
     chat_ref = chat
     if username and not str(chat).lstrip("@").casefold() == str(username).casefold():
         chat_ref = f"@{username}" if not str(chat).startswith("@") else chat
-    with conn:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if (
+            channel_pts is not None
+            and (store_mod.get_sync_state(conn, peer) or {}).get("channel_pts")
+            is not None
+        ):
+            channel_pts = None
         store_mod.upsert_sync_state(
             conn,
             peer,
@@ -241,6 +248,11 @@ async def backfill_one(
             chat_ref=chat_ref,
             channel_pts=channel_pts,
         )
+        conn.commit()
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
     return {
         "chat": chat,
         "peer_id": peer,

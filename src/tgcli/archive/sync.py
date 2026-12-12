@@ -775,6 +775,7 @@ async def _dialogs_behind(
     *,
     stored_only: bool = False,
     deny_chats: frozenset[int] | None = None,
+    watermarks: list[tuple[int, int, int | None, int | None]] | None = None,
 ) -> list[int]:
     """Chats in scope whose newest message is past the stored ``newest_id``.
 
@@ -799,7 +800,10 @@ async def _dialogs_behind(
         newest = int((state or {}).get("newest_id") or 0)
         if top > newest and (state is not None or not stored_only):
             moved.append(peer_id)
-    dialogs_cache.refresh_watermarks(conn, refreshed)
+    if watermarks is not None:
+        watermarks.extend(refreshed)
+    else:
+        dialogs_cache.refresh_watermarks(conn, refreshed)
     return moved
 
 
@@ -908,15 +912,22 @@ async def sync_archive(
         ),
     ]
     recovered: list[int] = []
+    refreshed_watermarks: list[tuple[int, int, int | None, int | None]] = []
     if interrupted is None and (new_gaps or initialized):
-        dialogs_cache.invalidate_watermarks(conn)
         recovered = await _dialogs_behind(
-            tg, conn, stored_only=not new_gaps, deny_chats=deny_chats
+            tg,
+            conn,
+            stored_only=not new_gaps,
+            deny_chats=deny_chats,
+            watermarks=refreshed_watermarks,
         )
         behind.extend(recovered)
     applied = apply_events(
         conn, events, behind=frozenset(behind), deny_chats=deny_chats
     )
+    if interrupted is None and (new_gaps or initialized):
+        dialogs_cache.invalidate_watermarks(conn)
+        dialogs_cache.refresh_watermarks(conn, refreshed_watermarks)
     if interrupted is not None:
         _keep_partial_pass(conn, cursor, behind, deny_chats=deny_chats)
         raise interrupted

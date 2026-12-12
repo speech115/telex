@@ -532,7 +532,7 @@ def test_in_scope_channel_push_writes_archive_without_sync(env, monkeypatch):
 
 @pytest.mark.parametrize(
     ("stored_pts", "pts", "pts_count", "expected_newest", "expected_pending"),
-    [(None, 2, 1, 4, [CHANNEL]), (5, 0, 0, 5, [])],
+    [(None, 100, 1, 4, [CHANNEL]), (5, 0, 0, 5, [])],
     ids=["unset-enqueues-anchor", "zero-pts-gap-recovery"],
 )
 def test_channel_live_push_anchors_unset_and_accepts_zero_pts(
@@ -552,6 +552,12 @@ def test_channel_live_push_anchors_unset_and_accepts_zero_pts(
         store_mod.upsert_sync_state(
             conn, CHANNEL, oldest_id=1, newest_id=4, more=False, channel_pts=stored_pts
         )
+        for mid in (2, 3):
+            store_mod.upsert_message(
+                conn,
+                CHANNEL,
+                {"id": mid, "date": "2026-01-01T00:00:00+00:00", "text": f"m{mid}"},
+            )
     msg = types.Message(
         id=5,
         peer_id=types.PeerChannel(1234567890),
@@ -560,6 +566,29 @@ def test_channel_live_push_anchors_unset_and_accepts_zero_pts(
     )
     upd = types.UpdateNewChannelMessage(message=msg, pts=pts, pts_count=pts_count)
     assert serve.live_push.apply_push("main", upd, frozenset({CHANNEL})) == "applied"
+    if stored_pts is None:
+        del_upd = types.UpdateDeleteChannelMessages(
+            channel_id=1234567890, messages=[2], pts=101, pts_count=1
+        )
+        edit_upd = types.UpdateEditChannelMessage(
+            message=types.Message(
+                id=3,
+                peer_id=types.PeerChannel(1234567890),
+                date=dt.datetime(2026, 1, 1, tzinfo=dt.UTC),
+                edit_date=dt.datetime(2026, 1, 2, tzinfo=dt.UTC),
+                message="m3-EDITED",
+            ),
+            pts=102,
+            pts_count=1,
+        )
+        assert (
+            serve.live_push.apply_push("main", del_upd, frozenset({CHANNEL}))
+            == "applied"
+        )
+        assert (
+            serve.live_push.apply_push("main", edit_upd, frozenset({CHANNEL}))
+            == "applied"
+        )
     with store_mod.connect(archive_cmd.db_path("main")) as conn:
         state = store_mod.get_sync_state(conn, CHANNEL)
         acct = store_mod.read_account_sync(conn)
@@ -571,6 +600,13 @@ def test_channel_live_push_anchors_unset_and_accepts_zero_pts(
         assert state is not None and state["newest_id"] == expected_newest
         assert state["channel_pts"] == stored_pts
         assert acct["pending_catchups"] == expected_pending
+        if stored_pts is None:
+            tombs = [r[0] for r in conn.execute("SELECT message_id FROM tombstones")]
+            edited = conn.execute(
+                "SELECT text FROM messages WHERE peer_id = ? AND message_id = 3",
+                (CHANNEL,),
+            ).fetchone()
+            assert tombs == [2] and edited is not None and edited["text"] == "m3-EDITED"
 
 
 def test_update_peer_id_recognizes_short_private_and_chat_updates():

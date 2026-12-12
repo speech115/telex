@@ -26,6 +26,7 @@ from telethon.tl.types import (
     UpdateDeleteChannelMessages,
     UpdateEditChannelMessage,
     UpdateNewChannelMessage,
+    UpdateReadHistoryInbox,
     User,
 )
 from telethon.tl.types.updates import (
@@ -40,6 +41,7 @@ from tests.conftest import FakeClient, make_session_fake
 from tests.fakes.archive import archive_me
 from tgcli.archive import (
     changes_cursor,
+    dialogs_cache,
     media as media_mod,
     store as store_mod,
     sync as sync_mod,
@@ -680,10 +682,12 @@ def test_channel_first_head_catchup_keeps_pts_on_full_page(
 
 
 @pytest.mark.parametrize(
-    ("initial_pts", "expected_pts"), [(None, 55), (40, 40)], ids=["unset", "lagging"]
+    ("initial_pts", "concurrent_pts", "expected_pts"),
+    [(None, None, 55), (40, None, 40), (None, 302, 302)],
+    ids=["unset", "lagging", "concurrent"],
 )
 def test_backfill_seeds_channel_pts_only_when_unset(
-    archive_config_env, monkeypatch, capsys, initial_pts, expected_pts
+    archive_config_env, monkeypatch, capsys, initial_pts, concurrent_pts, expected_pts
 ):
     pts_iter = iter([55, 99])
     client = ChannelClient(
@@ -696,6 +700,23 @@ def test_backfill_seeds_channel_pts_only_when_unset(
         messages=[_history(i)[0] for i in (3, 2, 1)],
         message_total=3,
     )
+    if concurrent_pts is not None:
+        orig_iter = client.iter_messages
+
+        async def racing_iter(*args, **kwargs):
+            with store_mod.connect(archive_cmd.db_path("main")) as conn:
+                store_mod.upsert_sync_state(
+                    conn,
+                    PEER,
+                    oldest_id=None,
+                    newest_id=3,
+                    more=False,
+                    channel_pts=concurrent_pts,
+                )
+            async for item in orig_iter(*args, **kwargs):
+                yield item
+
+        client.iter_messages = racing_iter
     make_session_fake(monkeypatch, client)
     assert main(["archive", "init", "--json"]) == 0
     assert main(["archive", "add", "@news", "--json"]) == 0
@@ -734,12 +755,23 @@ def test_sync_detects_behind_dialogs_before_applying_gap_events(
         )
         for i in (8, 7, 6)
     ]
+    stale_read = UpdateReadHistoryInbox(
+        peer=PeerUser(7), max_id=5, still_unread_count=2, pts=2, pts_count=1
+    )
     client = ChannelClient(
         channel_diff=AssertionError("unused"),
-        other_updates=[],
+        other_updates=[stale_read],
         me=archive_me(),
         entities={7: alice},
-        dialogs=[SimpleNamespace(id=7, entity=alice, message=msgs[0])],
+        dialogs=[
+            SimpleNamespace(
+                id=7,
+                entity=alice,
+                message=msgs[0],
+                unread_count=0,
+                dialog=SimpleNamespace(read_inbox_max_id=8, read_outbox_max_id=8),
+            )
+        ],
         messages=msgs,
         message_total=3,
     )
@@ -751,8 +783,17 @@ def test_sync_detects_behind_dialogs_before_applying_gap_events(
             conn, 7, oldest_id=1, newest_id=5, more=False, kind="user", chat_ref="7"
         )
         store_mod.write_account_sync(conn, changes_cursor="corrupt")
+    dialogs_cache.save_dialogs(
+        "main",
+        [{"id": 7, "name": "Alice", "kind": "user", "unread": 2}],
+        fetched_limit=10,
+        has_more=False,
+    )
     assert main(["archive", "sync", "--json"]) == 0
     capsys.readouterr()
     with store_mod.connect(archive_cmd.db_path("main")) as conn:
         ids = [r[0] for r in conn.execute("SELECT message_id FROM messages ORDER BY 1")]
-        assert ids == [6, 7, 8]
+        unread = conn.execute(
+            "SELECT unread FROM dialogs_cache WHERE peer_id = 7"
+        ).fetchone()
+        assert ids == [6, 7, 8] and unread is not None and unread[0] == 0
