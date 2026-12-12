@@ -310,44 +310,58 @@ def _apply_channel(
         pts = getattr(update, "pts", None)
         pts_count = getattr(update, "pts_count", None)
         stored_pts = state.get("channel_pts")
+        next_channel_pts: int | None = None
+        needs_anchor = not (
+            isinstance(stored_pts, int)
+            and not isinstance(stored_pts, bool)
+            and stored_pts > 0
+        )
         if (
-            isinstance(stored_pts, bool)
-            or not isinstance(stored_pts, int)
-            or stored_pts <= 0
-            or isinstance(pts, bool)
-            or isinstance(pts_count, bool)
-            or not isinstance(pts, int)
-            or not isinstance(pts_count, int)
-            or pts <= 0
-            or pts_count <= 0
+            not needs_anchor
+            and not isinstance(pts, bool)
+            and not isinstance(pts_count, bool)
+            and isinstance(pts, int)
+            and isinstance(pts_count, int)
+            and pts_count > 0
         ):
-            conn.rollback()
-            return "fallback"
-        if pts <= stored_pts:
-            conn.rollback()
-            return "duplicate"
-        if pts != stored_pts + pts_count:
-            conn.rollback()
-            return "fallback"
+            if pts <= stored_pts:
+                conn.rollback()
+                return "duplicate"
+            if pts != stored_pts + pts_count:
+                conn.rollback()
+                return "fallback"
+            next_channel_pts = pts
         events = changes_engine._map_update(
             update, chats=(), skipped={}, private_deletes=False
         )
         if not events or any(event.get("truncated") for event in events):
             conn.rollback()
             return "fallback"
-        sync_mod.apply_events(conn, events, commit=False, deny_chats=deny_chats)
-        _touch_cached_dialogs(conn, events, deny_chats=deny_chats)
-        store_mod.upsert_sync_state(
+        sync_mod.apply_events(
             conn,
-            peer_id,
-            oldest_id=None,
-            newest_id=None,
-            more=bool(state["more"]),
-            last_error=state.get("last_error"),
-            channel_pts=pts,
-            touch_sync=True,
+            events,
+            behind=frozenset({peer_id}) if needs_anchor else frozenset(),
+            commit=False,
+            deny_chats=deny_chats,
         )
-        store_mod.write_account_sync(conn, touch_sync=True)
+        _touch_cached_dialogs(conn, events, deny_chats=deny_chats)
+        if next_channel_pts is not None:
+            store_mod.upsert_sync_state(
+                conn,
+                peer_id,
+                oldest_id=None,
+                newest_id=None,
+                more=bool(state["more"]),
+                last_error=state.get("last_error"),
+                channel_pts=next_channel_pts,
+                touch_sync=True,
+            )
+        pending = (
+            [*account["pending_catchups"], peer_id]
+            if needs_anchor and peer_id not in account["pending_catchups"]
+            else None
+        )
+        store_mod.write_account_sync(conn, touch_sync=True, pending_catchups=pending)
     except Exception:
         if conn.in_transaction:
             conn.rollback()

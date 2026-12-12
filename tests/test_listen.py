@@ -531,12 +531,12 @@ def test_in_scope_channel_push_writes_archive_without_sync(env, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("stored_pts", "pts", "pts_count"),
-    [(None, 2, 1), (0, 2, 1), (5, 0, 1), (5, 6, 0)],
-    ids=["unset", "zero-stored", "zero-pts", "zero-count"],
+    ("stored_pts", "pts", "pts_count", "expected_newest", "expected_pending"),
+    [(None, 2, 1, 4, [CHANNEL]), (5, 0, 0, 5, [])],
+    ids=["unset-enqueues-anchor", "zero-pts-gap-recovery"],
 )
-def test_channel_live_push_rejects_unanchored_or_invalid_pts(
-    env, monkeypatch, stored_pts, pts, pts_count
+def test_channel_live_push_anchors_unset_and_accepts_zero_pts(
+    env, monkeypatch, stored_pts, pts, pts_count, expected_newest, expected_pending
 ):
     monkeypatch.setenv("TGCLI_READONLY", "0")
     with store_mod.connect(archive_cmd.db_path("main")) as conn:
@@ -559,10 +559,18 @@ def test_channel_live_push_rejects_unanchored_or_invalid_pts(
         message="pushed",
     )
     upd = types.UpdateNewChannelMessage(message=msg, pts=pts, pts_count=pts_count)
-    assert serve.live_push.apply_push("main", upd, frozenset({CHANNEL})) == "fallback"
+    assert serve.live_push.apply_push("main", upd, frozenset({CHANNEL})) == "applied"
     with store_mod.connect(archive_cmd.db_path("main")) as conn:
         state = store_mod.get_sync_state(conn, CHANNEL)
-        assert state is not None and state["newest_id"] == 4
+        acct = store_mod.read_account_sync(conn)
+        row = conn.execute(
+            "SELECT text FROM messages WHERE peer_id = ? AND message_id = 5",
+            (CHANNEL,),
+        ).fetchone()
+        assert row is not None and row["text"] == "pushed"
+        assert state is not None and state["newest_id"] == expected_newest
+        assert state["channel_pts"] == stored_pts
+        assert acct["pending_catchups"] == expected_pending
 
 
 def test_update_peer_id_recognizes_short_private_and_chat_updates():

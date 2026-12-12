@@ -184,7 +184,11 @@ async def backfill_one(
         peer = peer_candidate
         state = store_mod.get_sync_state(conn, peer)
         offset_id = int(state["oldest_id"]) if state and state.get("oldest_id") else 0
-        if offset_id == 0 and peer <= -1_000_000_000_000:
+        if (
+            offset_id == 0
+            and peer <= -1_000_000_000_000
+            and (state or {}).get("channel_pts") is None
+        ):
             channel_pts = await sync_mod._fetch_channel_pts(tg, entity)
         reader = history_tg if history_tg is not None else tg
         async for message in reader.iter_messages(

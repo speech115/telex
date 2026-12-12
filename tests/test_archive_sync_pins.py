@@ -23,11 +23,13 @@ from telethon.tl.types import (
     PeerChannel,
     PeerUser,
     UpdateChannelTooLong,
+    UpdateDeleteChannelMessages,
     UpdateEditChannelMessage,
     UpdateNewChannelMessage,
     User,
 )
 from telethon.tl.types.updates import (
+    ChannelDifference,
     ChannelDifferenceEmpty,
     ChannelDifferenceTooLong,
     Difference,
@@ -605,18 +607,30 @@ def test_upsert_guards_stale_edits_and_stubs(
     assert tuple(row) == (text, text, revs)
 
 
-def test_channel_diff_too_long_multipage_defers_pts(
+def test_channel_diff_too_long_multipage_preserves_pts_and_deletes(
     archive_config_env, monkeypatch, capsys
 ):
+    del_upd = UpdateDeleteChannelMessages(
+        channel_id=1234, messages=[6], pts=100, pts_count=1
+    )
     client = ChannelClient(
         channel_diff=lambda r: (
-            ChannelDifferenceEmpty(pts=99)
-            if r.pts >= 99
+            ChannelDifference(
+                pts=100,
+                new_messages=[],
+                other_updates=[del_upd],
+                chats=[CHANNEL],
+                users=[],
+                final=True,
+            )
+            if r.pts == 99
+            else ChannelDifferenceEmpty(pts=100)
+            if r.pts >= 100
             else ChannelDifferenceTooLong(
                 dialog=SimpleNamespace(pts=99), messages=[], chats=[CHANNEL], users=[]
             )
         ),
-        full_channel=SimpleNamespace(full_chat=SimpleNamespace(pts=99)),
+        full_channel=SimpleNamespace(full_chat=SimpleNamespace(pts=100)),
         me=archive_me(),
         entities={PEER: CHANNEL},
         messages=[_history(i)[0] for i in (8, 7, 6)],
@@ -625,18 +639,51 @@ def test_channel_diff_too_long_multipage_defers_pts(
     argv = ["archive", "sync", "--max-events", "2", "--json"]
     code, first, st1 = _run_channel_sync(monkeypatch, capsys, client, argv=argv)
     assert code == 0 and first["remaining"] is True
-    assert st1["channel_pts"] is None and st1["newest_id"] == 7
+    assert st1["channel_pts"] == -99 and st1["newest_id"] == 7
     client._other_updates = []
     assert main(argv) == 0 and json.loads(capsys.readouterr().out)["remaining"] is False
     with store_mod.connect(archive_cmd.db_path("main")) as conn:
         st2 = store_mod.get_sync_state(conn, PEER)
-        assert st2 is not None and st2["channel_pts"] == 99 and st2["newest_id"] == 8
+        assert st2 is not None and st2["channel_pts"] == 100 and st2["newest_id"] == 8
         ids = [r[0] for r in conn.execute("SELECT message_id FROM messages ORDER BY 1")]
-        assert ids == [6, 7, 8]
+        tombs = [r[0] for r in conn.execute("SELECT message_id FROM tombstones")]
+        assert ids == [6, 7, 8] and tombs == [6]
+    assert not any(isinstance(r, GetFullChannelRequest) for r in client.call_requests)
 
 
-def test_backfill_head_seeds_channel_pts_and_older_page_preserves_it(
+def test_channel_first_head_catchup_keeps_pts_on_full_page(
     archive_config_env, monkeypatch, capsys
+):
+    client = ChannelClient(
+        channel_diff=AssertionError("unused"),
+        full_channel=SimpleNamespace(full_chat=SimpleNamespace(pts=99)),
+        me=archive_me(),
+        entities={PEER: CHANNEL},
+        messages=[_history(i)[0] for i in (4, 3, 2, 1)],
+        message_total=4,
+    )
+    make_session_fake(monkeypatch, client)
+    assert main(["archive", "init", "--json"]) == 0
+    capsys.readouterr()
+    with store_mod.connect(archive_cmd.db_path("main")) as conn:
+        store_mod.add_scope(
+            conn, peer_id=PEER, kind="channel", title="N", username="n", chat_ref="@n"
+        )
+    assert main(["archive", "sync", "--max-events", "2", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["remaining"] is False
+    with store_mod.connect(archive_cmd.db_path("main")) as conn:
+        st = store_mod.get_sync_state(conn, PEER)
+        acct = store_mod.read_account_sync(conn)
+        assert st is not None and st["channel_pts"] == 99 and st["more"] is True
+        assert acct["pending_catchups"] == []
+
+
+@pytest.mark.parametrize(
+    ("initial_pts", "expected_pts"), [(None, 55), (40, 40)], ids=["unset", "lagging"]
+)
+def test_backfill_seeds_channel_pts_only_when_unset(
+    archive_config_env, monkeypatch, capsys, initial_pts, expected_pts
 ):
     pts_iter = iter([55, 99])
     client = ChannelClient(
@@ -652,12 +699,25 @@ def test_backfill_head_seeds_channel_pts_and_older_page_preserves_it(
     make_session_fake(monkeypatch, client)
     assert main(["archive", "init", "--json"]) == 0
     assert main(["archive", "add", "@news", "--json"]) == 0
+    if initial_pts is not None:
+        with store_mod.connect(archive_cmd.db_path("main")) as conn:
+            store_mod.upsert_sync_state(
+                conn,
+                PEER,
+                oldest_id=None,
+                newest_id=1,
+                more=False,
+                channel_pts=initial_pts,
+            )
     for expected_oldest in (2, 1):
         assert main(["archive", "backfill", "@news", "--limit", "2", "--json"]) == 0
         with store_mod.connect(archive_cmd.db_path("main")) as conn:
             st = store_mod.get_sync_state(conn, PEER)
             assert st is not None
-            assert (st["channel_pts"], st["oldest_id"]) == (55, expected_oldest)
+            assert (st["channel_pts"], st["oldest_id"]) == (
+                expected_pts,
+                expected_oldest,
+            )
     capsys.readouterr()
 
 

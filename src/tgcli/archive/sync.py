@@ -281,7 +281,6 @@ def _keep_progress(
     newest_id: int | None,
     more: bool,
     channel_pts: int | None,
-    clear_channel_pts: bool = False,
 ) -> None:
     with conn:
         store_mod.upsert_sync_state(
@@ -297,7 +296,6 @@ def _keep_progress(
             username=getattr(entity, "username", None),
             chat_ref=chat,
             channel_pts=channel_pts,
-            clear_channel_pts=clear_channel_pts,
         )
 
 
@@ -385,6 +383,7 @@ async def _catch_up_peer(
     is_channel = peer_id <= -1_000_000_000_000
     seed_pts: int | None = None
     stored_pts = (state or {}).get("channel_pts")
+    resumed_reanchor = is_channel and isinstance(stored_pts, int) and stored_pts < 0
     if is_channel and isinstance(stored_pts, int) and stored_pts > 0:
         caught = await _catch_up_by_difference(
             tg,
@@ -400,6 +399,8 @@ async def _catch_up_peer(
         if not isinstance(caught, _Reanchor):
             return caught
         seed_pts = caught.pts
+    elif resumed_reanchor and isinstance(stored_pts, int):
+        seed_pts = -stored_pts
 
     if is_channel and seed_pts is None:
         seed_pts = await _fetch_channel_pts(tg, entity)
@@ -430,6 +431,7 @@ async def _catch_up_peer(
         return {"peer_id": peer_id, "stored": len(ids), "error": "channelUnavailable"}
     ids += _store_page(conn, peer_id, page)
     full_page = len(ids) >= limit
+    more_forward = forward and full_page
     _keep_progress(
         conn,
         peer_id,
@@ -438,10 +440,40 @@ async def _catch_up_peer(
         chat=chat,
         newest_id=max(ids) if ids else (state or {}).get("newest_id"),
         more=bool(state and state["more"]) or (not forward and full_page),
-        channel_pts=None if full_page else seed_pts,
-        clear_channel_pts=is_channel and full_page,
+        channel_pts=-seed_pts
+        if (is_channel and more_forward and seed_pts)
+        else seed_pts,
     )
-    return {"peer_id": peer_id, "stored": len(ids), "more": forward and full_page}
+    if resumed_reanchor and not more_forward and seed_pts:
+        tail_budget = min(CATCHUP_LIMIT, message_budget - len(ids))
+        if tail_budget > 0:
+            state = store_mod.get_sync_state(conn, peer_id)
+            tail = await _catch_up_by_difference(
+                tg,
+                conn,
+                peer_id,
+                state,
+                entity,
+                pts=seed_pts,
+                chat=chat,
+                limit=tail_budget,
+                deny_chats=deny_chats,
+            )
+            if not isinstance(tail, _Reanchor):
+                return {**tail, "stored": len(ids) + int(tail.get("stored") or 0)}
+            if tail.pts:
+                _keep_progress(
+                    conn,
+                    peer_id,
+                    state,
+                    entity,
+                    chat=chat,
+                    newest_id=(state or {}).get("newest_id"),
+                    more=bool(state and state["more"]),
+                    channel_pts=-tail.pts,
+                )
+        return {"peer_id": peer_id, "stored": len(ids), "more": True}
+    return {"peer_id": peer_id, "stored": len(ids), "more": more_forward}
 
 
 def _store_path(raw: object) -> Path | None:
