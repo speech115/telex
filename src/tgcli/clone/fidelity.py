@@ -94,11 +94,6 @@ def supports(message) -> bool:
     return media_policy(media) == MediaPolicy.SNAPSHOT
 
 
-def is_inline_media(media: object) -> bool:
-    """True for lightweight media reconstructed directly into `InputMedia*`."""
-    return media_policy(media) == MediaPolicy.NATIVE_INLINE
-
-
 def inline_input_media(media: object):
     """Build a direct `InputMedia*` for geo, venue, contact, dice, or web preview."""
     if isinstance(media, (types.MessageMediaGeo, types.MessageMediaGeoLive)):

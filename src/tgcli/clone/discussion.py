@@ -66,13 +66,6 @@ async def scan_tail(
     return unexpected, ordered
 
 
-async def unexpected_tail(tg, destination, recorded_last_id, label, expected) -> list:
-    """Messages past the recorded tail that `expected` does not vouch for,
-    oldest first. A recorded tail Telegram no longer has refuses outright."""
-    unexpected, _ = await scan_tail(tg, destination, recorded_last_id, label, expected)
-    return unexpected
-
-
 def index_anchors(
     messages,
     destination_channel_id: int,

@@ -884,6 +884,7 @@ async def _apply_cdc_mutations(run: _Run) -> None:
     clone_state = run.clone_state
     edits: list[Any] = list(run.pending_edits)
     deleted_ids: list[int] = []
+    pending_pts: int | None = None
     if (
         clone_state.source_pts is not None
         and clone_state.source_kind in ("broadcast", "megagroup", "forum")
@@ -892,13 +893,14 @@ async def _apply_cdc_mutations(run: _Run) -> None:
         delta = await cdc.collect_channel_difference(
             run.tg, run.source_entity, clone_state.source_pts
         )
-        if delta.pts is not None:
-            clone_state.source_pts = delta.pts
+        pending_pts = delta.pts
         edits.extend(delta.edited)
         deleted_ids.extend(delta.deleted_ids)
 
+    completed_all = True
     for edited_msg in edits:
         if pace.exhausted():
+            completed_all = False
             break
         topic_dest = None
         if run.forum:
@@ -914,16 +916,23 @@ async def _apply_cdc_mutations(run: _Run) -> None:
         if outcome is not None:
             run.counters[_CDC_COUNTERS[outcome]] += 1
 
-    if deleted_ids and not pace.exhausted():
-        run.counters["deleted_mirrored"] += await cdc.apply_deletes(
-            run.tg,
-            run.destination,
-            clone_state,
-            run.posts_leg,
-            deleted_ids,
-            run.account_alias,
-            mirror_deletes=run.mirror_deletes,
-        )
+    if deleted_ids:
+        if pace.exhausted():
+            completed_all = False
+        else:
+            run.counters["deleted_mirrored"] += await cdc.apply_deletes(
+                run.tg,
+                run.destination,
+                clone_state,
+                run.posts_leg,
+                deleted_ids,
+                run.account_alias,
+                mirror_deletes=run.mirror_deletes,
+            )
+
+    if completed_all and pending_pts is not None:
+        clone_state.source_pts = pending_pts
+        state.save(clone_state)
 
 
 async def _finish(run: _Run, warned_unstarted) -> dict:
