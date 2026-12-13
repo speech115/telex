@@ -35,6 +35,8 @@ UNTRUSTED_KEYS = frozenset(
         "display_name",
         "first_name",
         "last_name",
+        "from_name",
+        "from_username",
         "file_name",
         "mime",
         "snippet",
