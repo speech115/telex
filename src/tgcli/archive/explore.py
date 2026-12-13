@@ -279,40 +279,66 @@ def search(
         deny_chats=deny_chats,
     )
     fts_match = f"transcript : ({match})" if transcripts_only else match
+    inner_transcript_join = (
+        "LEFT JOIN transcripts AS t ON t.peer_id = m.peer_id "
+        "AND t.message_id = m.message_id "
+        if transcripts_only
+        else ""
+    )
+    inner_order = (
+        "ORDER BY m.date DESC, m.message_id DESC, m.peer_id DESC"
+        if sort == "date"
+        else "ORDER BY score ASC, m.date DESC, m.peer_id, m.message_id"
+    )
+    outer_order = (
+        "ORDER BY r.date DESC, r.message_id DESC, r.peer_id DESC"
+        if sort == "date"
+        else "ORDER BY r.score ASC, r.date DESC, r.peer_id, r.message_id"
+    )
     sql = (
         """
+        WITH ranked AS (
+            SELECT messages_fts.rowid AS fts_rowid,
+                   m.peer_id, m.message_id, m.date,
+                   bm25(messages_fts) AS score
+            FROM messages_fts
+            JOIN messages AS m ON m.peer_id = messages_fts.peer_id
+                              AND m.message_id = messages_fts.message_id
+            """
+        + inner_transcript_join
+        + """
+            WHERE messages_fts MATCH ? AND """
+        + where
+        + f" {inner_order} LIMIT ? OFFSET ?"
+        + """
+        )
         SELECT m.peer_id, m.message_id, m.date, m.from_id, m.text, m.payload,
 """
         + peers_mod.IDENTITY_SELECT
         + """,
                t.text AS transcript, t.status AS transcript_status,
-               bm25(messages_fts) AS score,
+               r.score AS score,
                snippet(messages_fts, 0, '[[', ']]', '…', 12) AS text_snippet,
                snippet(messages_fts, 1, '[[', ']]', '…', 12) AS transcript_snippet
-        FROM messages_fts
-        JOIN messages AS m ON m.peer_id = messages_fts.peer_id
-                          AND m.message_id = messages_fts.message_id
+        FROM ranked AS r
+        JOIN messages_fts ON messages_fts.rowid = r.fts_rowid
+        JOIN messages AS m ON m.peer_id = r.peer_id AND m.message_id = r.message_id
 """
         + peers_mod.IDENTITY_JOINS
         + """
         LEFT JOIN transcripts AS t ON t.peer_id = m.peer_id
                                   AND t.message_id = m.message_id
-        WHERE messages_fts MATCH ? AND """
-        + where
+        WHERE messages_fts MATCH ?
+        """
+        + outer_order
     )
-    order = (
-        "ORDER BY m.date DESC, m.message_id DESC, m.peer_id DESC"
-        if sort == "date"
-        else "ORDER BY score ASC, m.date DESC, m.peer_id, m.message_id"
-    )
-    sql += f" {order} LIMIT ? OFFSET ?"
     try:
         page_rows = conn.execute(
-            sql, [fts_match, *params, limit + 1, (page - 1) * limit]
+            sql, [fts_match, *params, limit + 1, (page - 1) * limit, fts_match]
         ).fetchall()
     except sqlite3.OperationalError as exc:
         msg = str(exc).lower()
-        if "fts5" in msg or "no such column" in msg:
+        if "fts5" in msg or "no such column" in msg or "unterminated string" in msg:
             raise PolicyError(
                 "archive search QUERY is not a valid FTS5 MATCH expression"
             ) from exc

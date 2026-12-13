@@ -249,7 +249,7 @@ def _keep_error(
             peer_id,
             oldest_id=(state or {}).get("oldest_id"),
             newest_id=max(ids) if ids else (state or {}).get("newest_id"),
-            more=bool(state and state["more"]),
+            more=True if state is None else bool(state["more"]),
             last_error=error,
             touch_sync=True,
         )
@@ -481,7 +481,7 @@ async def _catch_up_peer(
                     entity,
                     chat=chat,
                     newest_id=(state or {}).get("newest_id"),
-                    more=bool(state and state["more"]),
+                    more=True if state is None else bool(state["more"]),
                     channel_pts=-tail.pts,
                 )
         return {"peer_id": peer_id, "stored": len(ids), "more": True}
@@ -950,16 +950,18 @@ async def sync_archive(
         known_users=doc.get("users") or {},
         deny_chats=deny_chats,
     )
+    queued = _scoped_queue(conn, behind, deny_chats=deny_chats)
     catchups, unfinished, stopped = await _run_catchups(
         tg,
         conn,
-        _scoped_queue(conn, behind, deny_chats=deny_chats),
+        queued,
         budget=max_events,
         max_dialogs=max_dialogs,
         should_stop=stop,
         deny_chats=deny_chats,
     )
     stopped = stop() or stopped
+    completed = [peer for peer in behind if peer not in set(unfinished)]
     persisted = store_mod.write_account_sync(
         conn,
         changes_cursor=changes_cursor.encode(cursor),
@@ -967,6 +969,7 @@ async def sync_archive(
         clear_gap=not unfinished,
         touch_sync=True,
         pending_catchups=unfinished,
+        completed_catchups=completed,
     )
     assert persisted is not None
     gaps = store_mod.read_account_sync(conn)["gaps"]
