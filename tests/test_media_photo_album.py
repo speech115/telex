@@ -8,17 +8,9 @@ from types import SimpleNamespace
 from telethon import utils as telethon_utils
 from telethon.tl import types
 
-from tests.conftest import FakeClient, make_session_fake, ns
+from tests.conftest import SAMPLE_CONFIG as SAMPLE, FakeClient, make_session_fake, ns
 from tgcli.cli import main
 from tgcli.state_paths import state_dir
-
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
 
 
 def _config_env(tmp_path, monkeypatch):

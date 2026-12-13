@@ -194,7 +194,7 @@ def test_sync_points_channel_post_at_comment_copied_by_an_earlier_run(
     )
 
 
-def test_sync_limit_spends_phase_one_first(config_env, monkeypatch, capsys):
+def test_sync_limit_spends_phase_one_first(config_env, monkeypatch, run_json):
     """--limit 1 with pending posts and comments: only a post batch is
     copied, more is True, discussion_cursor unchanged.
 
@@ -216,9 +216,7 @@ def test_sync_limit_spends_phase_one_first(config_env, monkeypatch, capsys):
     client.anchor_ids = {2: 500}
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--limit", "1", "--json"]) == 0
-
-    result = json.loads(capsys.readouterr().out)
+    result = run_json(["clone", "sync", "@source", "--limit", "1", "--json"])
     assert result["remaining"] is True
     sync = result["sync"]
     assert sync["copied"] == 1

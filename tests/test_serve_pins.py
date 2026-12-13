@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from telethon.tl import types
 
+from tests.conftest import short_env
 from tgcli import cli, events as events_mod, keep, serve
 from tgcli.errors import ConfigError
 
@@ -28,19 +29,13 @@ api_hash = "abcdef0123456789"
 
 @pytest.fixture
 def env(monkeypatch):
-    root = Path(tempfile.mkdtemp(prefix="tgp"))
-    (root / "config.toml").write_text(CONFIG)
-    (root / "state" / "keep").mkdir(parents=True)
-    (root / "state" / "sessions").mkdir(parents=True)
-    monkeypatch.setenv("TGCLI_CONFIG", str(root / "config.toml"))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(root / "state"))
-    monkeypatch.delenv("TGCLI_KEEP", raising=False)
-    monkeypatch.delenv("TGCLI_ACCOUNT", raising=False)
-    monkeypatch.setattr(serve, "RELEASE_POLL_SECONDS", 0.02)
-    monkeypatch.setattr(serve, "LISTEN_RETRY_SECONDS", 0.01)
-    monkeypatch.setattr(serve, "DAEMON_SCAN_SECONDS", 0.02)
-    yield root
-    shutil.rmtree(root, ignore_errors=True)
+    with short_env(monkeypatch, config=CONFIG, prefix="tgp") as (root, state):
+        (state / "keep").mkdir(parents=True)
+        (state / "sessions").mkdir(parents=True)
+        monkeypatch.setattr(serve, "RELEASE_POLL_SECONDS", 0.02)
+        monkeypatch.setattr(serve, "LISTEN_RETRY_SECONDS", 0.01)
+        monkeypatch.setattr(serve, "DAEMON_SCAN_SECONDS", 0.02)
+        yield root
 
 
 def wait_for(cond, message: str, timeout: float = 5.0) -> None:

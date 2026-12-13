@@ -10,11 +10,15 @@ from telethon.tl import functions, types
 from telethon.tl.types.updates import DifferenceEmpty, DifferenceSlice, State
 
 from tests.conftest import FakeClient, make_session_fake
-from tests.fakes.archive import archive_dialog, archive_me, archive_msg, archive_user
+from tests.fakes.archive import (
+    archive_dialog,
+    archive_me,
+    archive_msg,
+    archive_user,
+    open_archive,
+)
 from tests.fakes.clone import SAMPLE
-from tgcli.archive import store as store_mod
 from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd
 
 DAY = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -24,14 +28,11 @@ def _state(pts: int) -> State:
 
 
 def _text(peer_id: int, message_id: int) -> str:
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         row = conn.execute(
             "SELECT text FROM messages WHERE peer_id = ? AND message_id = ?",
             (peer_id, message_id),
         ).fetchone()
-    finally:
-        conn.close()
     return str(row[0])
 
 

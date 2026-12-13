@@ -10,6 +10,7 @@ from telethon import utils as telethon_utils
 from telethon.tl import functions, types
 
 from tests.conftest import FakeClient, make_session_fake, ns
+from tests.fakes.archive import open_archive
 from tgcli import keep as keep_mod
 from tgcli.archive import dialogs_cache, fast_read, store as archive_store
 from tgcli.cli import main
@@ -129,14 +130,11 @@ def test_fast_read_role_session_recognizes_primary_listener(
         fetched_limit=50,
         has_more=False,
     )
-    conn = archive_store.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         conn.execute(
             "UPDATE dialogs_cache_meta SET updated_at = ? WHERE id = 1", (stale_ts,)
         )
         conn.commit()
-    finally:
-        conn.close()
 
     monkeypatch.setattr(keep_mod, "listener_alive", lambda name: name == "main")
     account = Account(alias="main", api_id=1, api_hash="h", session="main")

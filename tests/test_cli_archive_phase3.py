@@ -38,6 +38,7 @@ from tests.fakes.archive import (
     archive_me,
     archive_msg,
     archive_user,
+    open_archive,
 )
 from tgcli import pace
 from tgcli.archive import (
@@ -74,20 +75,17 @@ def test_backfill_persists_identity_for_private_peer(
     capsys.readouterr()
     assert main(["archive", "backfill", "@alice", "--limit", "2", "--json"]) == 0
     capsys.readouterr()
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         state = store_mod.get_sync_state(conn, 7)
         assert state is not None
         assert state["kind"] == "user"
         assert state["username"] == "alice"
         assert state["chat_ref"] == "@alice"
         assert state["title"] == "Alice"
-    finally:
-        conn.close()
 
 
 def test_backfill_max_runtime_does_not_start_media_tail(
-    archive_config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys, run_json
 ):
     user = archive_user()
     client = archive_client(
@@ -98,8 +96,7 @@ def test_backfill_max_runtime_does_not_start_media_tail(
     assert main(["archive", "init", "--json"]) == 0
     capsys.readouterr()
 
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         store_mod.upsert_message(
             conn,
             7,
@@ -114,8 +111,6 @@ def test_backfill_max_runtime_does_not_start_media_tail(
             },
         )
         conn.commit()
-    finally:
-        conn.close()
 
     downloads = []
 
@@ -126,31 +121,24 @@ def test_backfill_max_runtime_does_not_start_media_tail(
     monkeypatch.setattr(sync_mod.media_cmd, "download_media", unexpected_download)
     monkeypatch.setattr(pace, "remaining", lambda: 0.0)
 
-    assert (
-        main(
-            [
-                "archive",
-                "backfill",
-                "@alice",
-                "--max-runtime",
-                "0.001",
-                "--json",
-            ]
-        )
-        == 0
+    data = run_json(
+        [
+            "archive",
+            "backfill",
+            "@alice",
+            "--max-runtime",
+            "0.001",
+            "--json",
+        ]
     )
-    data = json.loads(capsys.readouterr().out)
     assert data["stop_reason"] == "wall_clock_cap"
     assert data["media"]["downloaded"] == 0
     assert data["media"]["failed"] == []
     assert data["media"]["remaining"] is True
     assert downloads == []
 
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         assert store_mod.transcript_row(conn, 7, 99)["media_attempts"] == 0
-    finally:
-        conn.close()
 
 
 def test_backfill_private_requires_flag_and_caps(
@@ -177,7 +165,7 @@ def test_backfill_private_requires_flag_and_caps(
 
 
 def test_backfill_private_resumes_unfinished_dialog_before_a_finished_one(
-    archive_config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys, run_json
 ):
     class PerPeerClient(FakeClient):
         async def iter_messages(self, entity, limit=None, offset_id=0, **_kwargs):
@@ -208,20 +196,18 @@ def test_backfill_private_resumes_unfinished_dialog_before_a_finished_one(
     capsys.readouterr()
     backfill = ["archive", "backfill", "--private", "--limit", "2", "--json"]
 
-    assert main(backfill) == 0
-    first = json.loads(capsys.readouterr().out)
+    first = run_json(backfill)
     assert [(d["peer_id"], d["more"]) for d in first["dialogs"]] == [
         (7, True),
         (8, False),
     ]
 
-    assert main(backfill) == 0
-    second = json.loads(capsys.readouterr().out)
+    second = run_json(backfill)
     assert [d["peer_id"] for d in second["dialogs"]] == [7]
 
 
 def test_backfill_private_reuses_walked_dialog_entities(
-    archive_config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys, run_json
 ):
     """The walk already holds each dialog's entity. Resolving its @username
     again costs a contacts.ResolveUsername, which Telegram caps at about 200 a
@@ -241,15 +227,14 @@ def test_backfill_private_reuses_walked_dialog_entities(
     assert main(["archive", "init", "--json"]) == 0
     capsys.readouterr()
 
-    assert main(["archive", "backfill", "--private", "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["archive", "backfill", "--private", "--json"])
     assert [(d["chat"], d["peer_id"], d["stored"]) for d in data["dialogs"]] == [
         ("@alice", 7, 1)
     ]
 
 
 def test_sync_applies_edit_revision_and_private_delete_tombstone(
-    archive_config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys, run_json
 ):
     user = archive_user()
     path_holder = {}
@@ -321,8 +306,7 @@ def test_sync_applies_edit_revision_and_private_delete_tombstone(
     finally:
         conn.close()
 
-    assert main(["archive", "sync", "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["archive", "sync", "--json"])
     assert data["applied"]["edits"] >= 1
     assert data["applied"]["tombstones"] >= 1
     assert data["remaining"] is False
@@ -366,8 +350,7 @@ class TooLongClient(FakeClient):
 
 
 def _seed_private_chat(newest_id: int) -> None:
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         store_mod.upsert_sync_state(
             conn,
             7,
@@ -381,13 +364,10 @@ def _seed_private_chat(newest_id: int) -> None:
         cursor = ChangesCursor(pts=5, qts=1, date=1_735_689_600, seq=1)
         store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
         conn.commit()
-    finally:
-        conn.close()
 
 
 def _stored_ids(peer: int) -> list[int]:
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         return [
             int(row[0])
             for row in conn.execute(
@@ -395,12 +375,10 @@ def _stored_ids(peer: int) -> list[int]:
                 (peer,),
             )
         ]
-    finally:
-        conn.close()
 
 
 def test_a_gap_stays_until_its_recovery_reads_the_chat_that_moved(
-    archive_config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys, run_json
 ):
     """A recovery cut short by the budget keeps the gap and the chat's
     `newest_id`: a message the next pass delivers is stored but does not
@@ -421,21 +399,18 @@ def test_a_gap_stays_until_its_recovery_reads_the_chat_that_moved(
     _seed_private_chat(newest_id=1)
     monkeypatch.setattr(sync_mod, "CATCHUP_LIMIT", 2)
 
-    assert main(["archive", "sync", "--json"]) == 0
-    first = json.loads(capsys.readouterr().out)
+    first = run_json(["archive", "sync", "--json"])
     assert [g["reason"] for g in first["gaps"]] == ["differenceTooLong"]
     assert first["remaining"] is True
     assert _stored_ids(7) == [2, 3]
 
-    assert main(["archive", "sync", "--json"]) == 0
-    second = json.loads(capsys.readouterr().out)
+    second = run_json(["archive", "sync", "--json"])
     assert second["applied"]["inserted"] == 1
     assert client.iter_messages_kwargs["min_id"] == 3
     assert _stored_ids(7) == [2, 3, 4, 5, 9]
     assert second["remaining"] is True
 
-    assert main(["archive", "sync", "--json"]) == 0
-    third = json.loads(capsys.readouterr().out)
+    third = run_json(["archive", "sync", "--json"])
     assert third["gaps"] == [] and third["remaining"] is False
     assert main(["archive", "status", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["gaps"] == []
@@ -445,7 +420,7 @@ def test_a_gap_stays_until_its_recovery_reads_the_chat_that_moved(
     "stored", ["{not json", '"a string"', "[1, 2]", '[{"reason":"x"}, 3]']
 )
 def test_an_unreadable_gap_reads_as_a_loss_until_sync_clears_it(
-    archive_config_env, monkeypatch, capsys, stored
+    archive_config_env, monkeypatch, capsys, run_json, stored
 ):
     """A malformed stored gap must not crash the store, and must still read
     as a loss until a sync recovers it."""
@@ -462,16 +437,12 @@ def test_an_unreadable_gap_reads_as_a_loss_until_sync_clears_it(
     make_session_fake(monkeypatch, StateClient(me=archive_me()))
     assert main(["archive", "init", "--json"]) == 0
     capsys.readouterr()
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         store_mod.write_account_sync(conn, changes_cursor="v1:stale")
         conn.execute("UPDATE account_sync SET gap_json = ? WHERE id = 1", (stored,))
         conn.commit()
-    finally:
-        conn.close()
 
-    assert main(["archive", "status", "--json"]) == 0
-    status = json.loads(capsys.readouterr().out)
+    status = run_json(["archive", "status", "--json"])
     assert status["schema_version"] == store_mod.SCHEMA_VERSION
     assert [g["reason"] for g in status["gaps"]] == ["unreadableGap"]
     assert status["gap"]["scope"] == "common"
@@ -542,7 +513,7 @@ def test_private_delete_tombstones_every_peer_sharing_message_id(tmp_path):
 
 
 def test_sync_channel_delete_outside_archive_scope_does_not_tombstone(
-    archive_config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys, run_json
 ):
     channel = Channel(
         id=1234,
@@ -611,8 +582,7 @@ def test_sync_channel_delete_outside_archive_scope_does_not_tombstone(
     finally:
         conn.close()
 
-    assert main(["archive", "sync", "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["archive", "sync", "--json"])
     assert data["applied"]["events"] == 1
     assert data["applied"]["tombstones"] == 0
     assert data["applied"]["skipped_out_of_scope"] == 1
@@ -625,7 +595,7 @@ def test_sync_channel_delete_outside_archive_scope_does_not_tombstone(
 
 
 def test_sync_channel_activity_catchup_for_scoped_channel(
-    archive_config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys, run_json
 ):
     channel = Channel(
         id=1234,
@@ -705,8 +675,7 @@ def test_sync_channel_activity_catchup_for_scoped_channel(
     finally:
         conn.close()
 
-    assert main(["archive", "sync", "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["archive", "sync", "--json"])
     assert data["applied"]["channel_activity"] >= 1
     assert data["catchups"]
     assert data["catchups"][0]["peer_id"] == peer
@@ -727,7 +696,7 @@ def test_sync_channel_activity_catchup_for_scoped_channel(
 
 
 def test_sync_max_runtime_stops_before_catchup_and_media(
-    archive_config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys, run_json
 ):
     channel = Channel(
         id=1234,
@@ -756,8 +725,7 @@ def test_sync_max_runtime_stops_before_catchup_and_media(
     capsys.readouterr()
 
     cursor = ChangesCursor(pts=5, qts=1, date=1_735_689_600, seq=1)
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         store_mod.add_scope(
             conn,
             peer_id=peer,
@@ -792,8 +760,6 @@ def test_sync_max_runtime_stops_before_catchup_and_media(
         )
         store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
         conn.commit()
-    finally:
-        conn.close()
 
     async def one_activity(_tg, current, **_kwargs):
         return (
@@ -816,8 +782,7 @@ def test_sync_max_runtime_stops_before_catchup_and_media(
     monkeypatch.setattr(sync_mod.media_cmd, "download_media", unexpected_download)
     monkeypatch.setattr(pace, "remaining", lambda: 0.0)
 
-    assert main(["archive", "sync", "--max-runtime", "0.001", "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["archive", "sync", "--max-runtime", "0.001", "--json"])
     assert data["stop_reason"] == "wall_clock_cap"
     assert data["catchups"] == []
     assert data["media"]["downloaded"] == 0
@@ -829,7 +794,7 @@ def test_sync_max_runtime_stops_before_catchup_and_media(
 
 
 def test_sync_new_private_dialog_enters_sync_state(
-    archive_config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys, run_json
 ):
     user = archive_user(user_id=9, username="carol", first="Carol")
 
@@ -868,25 +833,18 @@ def test_sync_new_private_dialog_enters_sync_state(
     assert main(["archive", "init", "--json"]) == 0
     capsys.readouterr()
     cursor = ChangesCursor(pts=5, qts=1, date=1_735_689_600, seq=1)
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
         conn.commit()
-    finally:
-        conn.close()
-    assert main(["archive", "sync", "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["archive", "sync", "--json"])
     assert data["applied"]["inserted"] >= 1
     assert client.get_entity_calls == []
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         state = store_mod.get_sync_state(conn, 9)
         assert state is not None
         assert state["kind"] == "user"
         assert state["username"] == "carol"
         assert state["title"] == "Carol"
-    finally:
-        conn.close()
 
 
 def _flood_wait_error():
@@ -1142,7 +1100,7 @@ def test_sync_catch_up_of_a_channel_without_history_keeps_its_newest_page(
 
 
 def test_sync_channel_difference_captures_edits_and_deletes_and_advances_channel_pts(
-    archive_config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys, run_json
 ):
     from telethon.tl.functions.updates import GetChannelDifferenceRequest
     from telethon.tl.types import UpdateEditChannelMessage
@@ -1255,8 +1213,7 @@ def test_sync_channel_difference_captures_edits_and_deletes_and_advances_channel
     finally:
         conn.close()
 
-    assert main(["archive", "sync", "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["archive", "sync", "--json"])
     assert client.iter_messages_calls == []
     assert data["catchups"][0]["via"] == "channel_difference"
     assert data["catchups"][0]["edits"] >= 1
@@ -1291,7 +1248,7 @@ def test_sync_channel_difference_captures_edits_and_deletes_and_advances_channel
 
 
 def test_sync_channel_difference_too_long_falls_back_to_history_and_reanchors_pts(
-    archive_config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys, run_json
 ):
     from types import SimpleNamespace
 
@@ -1378,8 +1335,7 @@ def test_sync_channel_difference_too_long_falls_back_to_history_and_reanchors_pt
     finally:
         conn.close()
 
-    assert main(["archive", "sync", "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["archive", "sync", "--json"])
     assert data["catchups"][0]["stored"] == 1
     assert client.iter_messages_calls
 

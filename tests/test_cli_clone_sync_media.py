@@ -458,7 +458,7 @@ def test_clone_sync_downloads_large_media_in_four_parallel_streams(
 
 
 def test_clone_sync_max_runtime_stops_a_large_download_between_chunks(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     """--max-runtime is checked between download chunks, not only between
     batches: a big video stops mid-file and the next run resumes it."""
@@ -486,8 +486,7 @@ def test_clone_sync_max_runtime_stops_a_large_download_between_chunks(
     client = SlowClient([msg], protected=True)
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--max-runtime", "100", "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["clone", "sync", "@source", "--max-runtime", "100", "--json"])
     assert data["stop_reason"] == "wall_clock_cap"
     assert len(served) < 8
     assert client.part_requests == []

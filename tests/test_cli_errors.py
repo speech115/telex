@@ -15,17 +15,10 @@ import sys
 
 import pytest
 
+from tests.conftest import SAMPLE_CONFIG as SAMPLE
 from tgcli import cli, dispatch
 from tgcli.cli import main
 from tgcli.state_paths import state_dir
-
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
 
 
 @pytest.fixture

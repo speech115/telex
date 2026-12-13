@@ -37,28 +37,22 @@ def make_read_client():
     return FakeClient(messages=messages, entities={"@chan": entity})
 
 
-def test_read_before_and_after_id_map_to_offsets(config_env, monkeypatch, capsys):
+def test_read_before_and_after_id_map_to_offsets(config_env, monkeypatch, run_json):
     client = make_read_client()
     make_session_fake(monkeypatch, client)
 
-    assert main(["read", "@chan", "--before-id", "3", "--after-id", "1", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["read", "@chan", "--before-id", "3", "--after-id", "1", "--json"])
     assert [message["id"] for message in data["messages"]] == [2]
     assert client.iter_messages_kwargs["offset_id"] == 3
     assert client.iter_messages_kwargs["min_id"] == 1
     assert data["page"] == {"oldest_id": 2, "newest_id": 2}
 
 
-def test_read_since_stops_at_boundary(config_env, monkeypatch, capsys):
+def test_read_since_stops_at_boundary(config_env, monkeypatch, run_json):
     client = make_read_client()
     make_session_fake(monkeypatch, client)
 
-    assert (
-        main(["read", "@chan", "--since", "2026-07-18T00:00:00+00:00", "--json"]) == 0
-    )
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["read", "@chan", "--since", "2026-07-18T00:00:00+00:00", "--json"])
     assert all(message["date"] >= "2026-07-18" for message in data["messages"])
 
 

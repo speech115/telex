@@ -26,6 +26,7 @@ FAKE_TG = str(Path(__file__).resolve().parent / "fake-tg")
 TMP = Path(tempfile.mkdtemp())
 os.environ["TG_MCP_WORKER"] = "0"
 os.environ["TG_FAKE_LOG"] = str(TMP / "tg.log")
+os.environ.setdefault("TG_MCP_EVENTS_POLL_S", "3600")
 for noisy in ("httpx2", "mcp"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
 RAW = TypeAdapter(dict[str, Any])

@@ -154,8 +154,7 @@ def test_show_lists_roles(config_env):
     assert main(["accounts", "show", "work", "--json"]) == 0
 
 
-def test_remove_role_deletes_only_role_files(config_env, capsys):
-    import json
+def test_remove_role_deletes_only_role_files(config_env, capsys, run_json):
 
     from tgcli.cli import main
     from tgcli.config import load_config
@@ -172,11 +171,9 @@ def test_remove_role_deletes_only_role_files(config_env, capsys):
     assert role.exists()
     capsys.readouterr()
 
-    assert (
-        main(["accounts", "remove", "work", "--role", "job", "--confirm", "--json"])
-        == 0
+    data = run_json(
+        ["accounts", "remove", "work", "--role", "job", "--confirm", "--json"]
     )
-    data = json.loads(capsys.readouterr().out)
     assert data == {
         "alias": "work",
         "role": "job",
@@ -273,16 +270,12 @@ def test_remove_role_rejects_keep_session(config_env, capsys):
     assert json.loads(capsys.readouterr().err)["error"]["code"] == "BLOCKED"
 
 
-def test_doctor_reports_roles_offline(config_env, capsys):
-    import json
-
-    from tgcli.cli import main
+def test_doctor_reports_roles_offline(config_env, run_json):
 
     sessions = config_env["state"] / "sessions"
     (sessions / "Work.session").write_bytes(b"p")
     (sessions / "Work@job.session").write_bytes(b"j")
-    assert main(["doctor", "--account", "work", "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["doctor", "--account", "work", "--json"])
     assert data["accounts"][0]["roles"][0]["name"] == "job"
     assert data["accounts"][0]["roles"][0]["checks"]["session_file"] is True
     assert data["accounts"][0]["roles"][0]["checks"]["authorized"] is None

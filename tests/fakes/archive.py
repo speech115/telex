@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -68,15 +69,24 @@ def archive_dialog(entity, *, name=None):
     )
 
 
+@contextmanager
+def open_archive(account: str = "main"):
+    from tgcli.archive import store as store_mod
+
+    conn = store_mod.connect(archive_cmd.db_path(account))
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
 def seed_search_corpus(monkeypatch):
     """Init store + insert searchable rows without a live Telegram read path."""
     from tgcli.archive import store as store_mod
 
     make_session_fake(monkeypatch, archive_client())
     assert main(["archive", "init", "--json"]) == 0
-    path = archive_cmd.db_path("main")
-    conn = store_mod.connect(path)
-    try:
+    with open_archive() as conn:
         store_mod.ensure_meta(conn, account_user_id=42, account_alias="main")
         store_mod.add_scope(
             conn,
@@ -123,8 +133,6 @@ def seed_search_corpus(monkeypatch):
             conn, -1001234, oldest_id=10, newest_id=10, more=False, last_error=None
         )
         conn.commit()
-    finally:
-        conn.close()
 
 
 def block_telegram_session(monkeypatch):

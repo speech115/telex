@@ -68,15 +68,13 @@ def newest_reads(client):
 
 
 def test_a_sync_with_nothing_past_the_cursor_ends_after_one_history_read(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     clone_state = caught_up()
     client = QuietClient([message(2)])
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--json"]) == 0
-
-    result = json.loads(capsys.readouterr().out)
+    result = run_json(["clone", "sync", "@source", "--json"])
     assert result["remaining"] is False
     assert result["sync"]["up_to_date"] is True
     assert result["sync"]["copied"] == 0

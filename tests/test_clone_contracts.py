@@ -2,23 +2,11 @@
 
 from __future__ import annotations
 
-import json
-
-import pytest
 from telethon.tl import types
 
 from tests.conftest import make_session_fake
-from tests.fakes.clone import SAMPLE, CloneSyncClient, message, seed_clone
-from tgcli.cli import main
+from tests.fakes.clone import CloneSyncClient, message, seed_clone
 from tgcli.clone import capabilities, fidelity, legs, state, transport
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
 
 
 class VerifyClient(CloneSyncClient):
@@ -41,7 +29,7 @@ class VerifyClient(CloneSyncClient):
 
 
 def test_clone_verify_passes_on_matching_clone_with_split_caption(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     clone_state = seed_clone()
     clone_state.record_mapping(2, 20)
@@ -62,8 +50,7 @@ def test_clone_verify_passes_on_matching_clone_with_split_caption(
     ]
     make_session_fake(monkeypatch, VerifyClient(src, dst))
 
-    assert main(["clone", "verify", "@source", "--json"]) == 0
-    report = json.loads(capsys.readouterr().out)
+    report = run_json(["clone", "verify", "@source", "--json"])
     assert report["ok"] is True
     assert report["checked_posts"] == 2
     assert report["missing"] == []
@@ -73,7 +60,7 @@ def test_clone_verify_passes_on_matching_clone_with_split_caption(
 
 
 def test_clone_verify_fails_closed_on_missing_and_mismatched_messages(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     clone_state = seed_clone()
     clone_state.record_mapping(2, 20)
@@ -90,8 +77,7 @@ def test_clone_verify_fails_closed_on_missing_and_mismatched_messages(
     ]
     make_session_fake(monkeypatch, VerifyClient(src, dst))
 
-    assert main(["clone", "verify", "@source", "--json"]) == 2
-    report = json.loads(capsys.readouterr().out)
+    report = run_json(["clone", "verify", "@source", "--json"], code=2)
     assert report["ok"] is False
     assert [m["source_id"] for m in report["missing"]] == [3]
     assert [u["dest_id"] for u in report["unexpected"]] == [25]

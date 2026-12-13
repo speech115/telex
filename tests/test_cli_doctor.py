@@ -34,7 +34,7 @@ def _touch_session(name):
     path.chmod(0o600)
 
 
-def test_doctor_reports_config_error_in_payload(config_env, monkeypatch, capsys):
+def test_doctor_reports_config_error_in_payload(config_env, monkeypatch, run_json):
     from tgcli import session
 
     _touch_session("main")
@@ -46,8 +46,7 @@ def test_doctor_reports_config_error_in_payload(config_env, monkeypatch, capsys)
 
     monkeypatch.setattr(session, "client", unavailable_session)
 
-    assert main(["doctor", "--connect", "--account", "main", "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["doctor", "--connect", "--account", "main", "--json"])
     report = data["accounts"][0]
     assert report["checks"]["authorized"] is False
     assert report["checks"]["error"] == "session 'main' is not authorized"
@@ -56,7 +55,7 @@ def test_doctor_reports_config_error_in_payload(config_env, monkeypatch, capsys)
 
 
 def test_doctor_flags_a_config_it_cannot_tighten(
-    config_env, tmp_path, monkeypatch, capsys
+    config_env, tmp_path, monkeypatch, run_json
 ):
     import os
 
@@ -71,9 +70,7 @@ def test_doctor_flags_a_config_it_cannot_tighten(
 
     monkeypatch.setattr(os, "chmod", refuse)
 
-    assert main(["doctor", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["doctor", "--json"])
     report = data["accounts"][0]
     assert report["checks"]["config_perms_ok"] is False
     assert report["ok"] is False
@@ -90,7 +87,7 @@ def test_doctor_names_the_failed_checks(config_env, capsys):
     assert failed == ["session_file", "lock_free"]
 
 
-def test_doctor_offline_does_not_open_client(config_env, monkeypatch, capsys):
+def test_doctor_offline_does_not_open_client(config_env, monkeypatch, run_json):
     from tgcli import session
 
     _touch_session("main")
@@ -102,8 +99,7 @@ def test_doctor_offline_does_not_open_client(config_env, monkeypatch, capsys):
 
     monkeypatch.setattr(session, "client", boom)
 
-    assert main(["doctor", "--account", "main", "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["doctor", "--account", "main", "--json"])
     report = data["accounts"][0]
     assert report["checks"]["authorized"] is None
     assert report["checks"]["session_file"] is True

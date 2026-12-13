@@ -41,7 +41,7 @@ def test_clone_sync_keeps_native_forward_header_for_reforwarded_broadcast_post(
 
 
 def test_clone_sync_coalesces_consecutive_forwards_up_to_batch_cap(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     """Consecutive compatible broadcast posts travel in vectorized chunks."""
     from tgcli.clone import send as clone_send
@@ -51,8 +51,7 @@ def test_clone_sync_coalesces_consecutive_forwards_up_to_batch_cap(
     client = CloneSyncClient([message(i) for i in range(1, total + 1)])
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = run_json(["clone", "sync", "@source", "--json"])
 
     forwards = [
         list(request.id)
@@ -69,7 +68,7 @@ def test_clone_sync_coalesces_consecutive_forwards_up_to_batch_cap(
 
 
 def test_clone_sync_flushes_forward_buffer_before_reply_to_buffered_post(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     """A reply to an earlier buffered post must flush first so its parent is mapped."""
     seed_clone()
@@ -88,8 +87,7 @@ def test_clone_sync_flushes_forward_buffer_before_reply_to_buffered_post(
     )
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = run_json(["clone", "sync", "@source", "--json"])
 
     assert payload["sync"]["reply_flattened"] == 0
     assert payload["sync"]["forwarded"] == 3
@@ -103,7 +101,7 @@ def test_clone_sync_flushes_forward_buffer_before_reply_to_buffered_post(
 
 
 def test_clone_sync_coalesced_forward_falls_back_per_batch_on_rpc_refusal(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     """A non-transient RPCError on a coalesced multi-batch retries each batch alone."""
     from telethon import errors as telethon_errors
@@ -124,8 +122,7 @@ def test_clone_sync_coalesced_forward_falls_back_per_batch_on_rpc_refusal(
     client = RejectMultiForward([message(2), message(3), message(4)])
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = run_json(["clone", "sync", "@source", "--json"])
 
     assert payload["sync"]["copied"] == 3
     assert payload["sync"]["forwarded"] == 3
@@ -138,14 +135,13 @@ def test_clone_sync_coalesced_forward_falls_back_per_batch_on_rpc_refusal(
 
 
 def test_clone_sync_limit_counts_logical_batches_even_with_forward_coalescing(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     seed_clone()
     client = CloneSyncClient([message(i) for i in range(1, 10)])
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--limit", "3", "--json"]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = run_json(["clone", "sync", "@source", "--limit", "3", "--json"])
 
     assert payload["sync"]["copied"] == 3
     assert payload["sync"]["more"] is True

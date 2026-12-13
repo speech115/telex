@@ -1,27 +1,10 @@
 import datetime as dt
 import json
 
-import pytest
 from telethon.tl import types
 
 from tests.conftest import FakeClient, make_session_fake, ns
 from tgcli.cli import main
-
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
 
 
 def _doc(doc_id: int, filename: str, mime: str, size: int) -> types.Document:
@@ -131,7 +114,7 @@ class _DocStreamClient(FakeClient):
 
 
 def test_read_and_message_render_rich_message_text_and_attachments(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     entity = ns(id=63807516, first_name="Steve", username="steveyun")
     client = FakeClient(
@@ -140,8 +123,7 @@ def test_read_and_message_render_rich_message_text_and_attachments(
     )
     make_session_fake(monkeypatch, client)
 
-    assert main(["--json", "read", "63807516", "--limit", "5"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["--json", "read", "63807516", "--limit", "5"])
     multi, single = data["messages"]
 
     assert multi["text"] == (
@@ -165,7 +147,7 @@ def test_read_and_message_render_rich_message_text_and_attachments(
 
 
 def test_media_manifest_lists_every_rich_message_attachment(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     entity = ns(id=63807516, first_name="Steve", username="steveyun")
     client = FakeClient(
@@ -174,8 +156,7 @@ def test_media_manifest_lists_every_rich_message_attachment(
     )
     make_session_fake(monkeypatch, client)
 
-    assert main(["--json", "media", "manifest", "63807516"]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = run_json(["--json", "media", "manifest", "63807516"])
     assert payload["count"] == 2
     assert payload["items"] == [
         {
@@ -196,7 +177,7 @@ def test_media_manifest_lists_every_rich_message_attachment(
 
 
 def test_media_download_single_rich_message_attachment(
-    config_env, monkeypatch, capsys, tmp_path
+    config_env, monkeypatch, run_json, tmp_path
 ):
     entity = ns(id=63807516, first_name="Steve", username="steveyun")
     client = _DocStreamClient(
@@ -208,21 +189,17 @@ def test_media_download_single_rich_message_attachment(
 
     out_dir = tmp_path / "out"
     out_dir.mkdir()
-    assert (
-        main(
-            [
-                "--json",
-                "media",
-                "download",
-                "63807516",
-                "344633",
-                "--output",
-                str(out_dir),
-            ]
-        )
-        == 0
+    result = run_json(
+        [
+            "--json",
+            "media",
+            "download",
+            "63807516",
+            "344633",
+            "--output",
+            str(out_dir),
+        ]
     )
-    result = json.loads(capsys.readouterr().out)
     target = out_dir / "audit.md"
     assert result["path"] == str(target)
     assert result["bytes"] == 6
@@ -230,7 +207,7 @@ def test_media_download_single_rich_message_attachment(
 
 
 def test_media_download_multi_rich_message_attachments_into_directory(
-    config_env, monkeypatch, capsys, tmp_path
+    config_env, monkeypatch, run_json, tmp_path
 ):
     entity = ns(id=63807516, first_name="Steve", username="steveyun")
     client = _DocStreamClient(
@@ -242,21 +219,17 @@ def test_media_download_multi_rich_message_attachments_into_directory(
 
     out_dir = tmp_path / "out"
     out_dir.mkdir()
-    assert (
-        main(
-            [
-                "--json",
-                "media",
-                "download",
-                "63807516",
-                "344766",
-                "--output",
-                str(out_dir),
-            ]
-        )
-        == 0
+    result = run_json(
+        [
+            "--json",
+            "media",
+            "download",
+            "63807516",
+            "344766",
+            "--output",
+            str(out_dir),
+        ]
     )
-    result = json.loads(capsys.readouterr().out)
     assert result["count"] == 2
     assert (out_dir / "Spark-to-HDD-stop-gate-2026-12-09.pdf").read_bytes() == b"%PDF1"
     assert (out_dir / "MANIFEST-2026-12-07.md").read_bytes() == b"# MD"
@@ -291,7 +264,7 @@ def test_media_download_multi_rich_message_rejects_file_output_path(
 
 
 def test_media_download_bulk_downloads_all_rich_message_attachments(
-    config_env, monkeypatch, capsys, tmp_path
+    config_env, monkeypatch, run_json, tmp_path
 ):
     entity = ns(id=63807516, first_name="Steve", username="steveyun")
     client = _DocStreamClient(
@@ -302,22 +275,18 @@ def test_media_download_bulk_downloads_all_rich_message_attachments(
     make_session_fake(monkeypatch, client)
 
     out_dir = tmp_path / "bulk"
-    assert (
-        main(
-            [
-                "--json",
-                "media",
-                "download",
-                "63807516",
-                "--message-ids",
-                "344766",
-                "--output",
-                str(out_dir),
-            ]
-        )
-        == 0
+    result = run_json(
+        [
+            "--json",
+            "media",
+            "download",
+            "63807516",
+            "--message-ids",
+            "344766",
+            "--output",
+            str(out_dir),
+        ]
     )
-    result = json.loads(capsys.readouterr().out)
     assert result["count"] == 2
     assert (
         out_dir / "344766-Spark-to-HDD-stop-gate-2026-12-09.pdf"

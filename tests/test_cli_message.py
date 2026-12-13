@@ -60,11 +60,9 @@ def test_message_json_matches_contract(config_env, monkeypatch, capsys):
     }
 
 
-def test_message_context_returns_neighbors(config_env, monkeypatch, capsys):
+def test_message_context_returns_neighbors(config_env, monkeypatch, run_json):
     make_session_fake(monkeypatch, make_fake(message_ids=(1, 2, 3)))
 
-    assert main(["message", "@chan", "2", "--context", "1", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["message", "@chan", "2", "--context", "1", "--json"])
     assert data["message"]["id"] == 2
     assert [message["id"] for message in data["context"]] == [1, 3]

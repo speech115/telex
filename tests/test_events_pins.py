@@ -6,17 +6,15 @@ import asyncio
 import datetime as dt
 import http.server
 import json
-import shutil
-import tempfile
 import threading
 import urllib.error
 from contextlib import asynccontextmanager
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from telethon.tl import types
 
+from tests.conftest import short_env
 from tgcli import events as events_mod
 from tgcli.errors import ConfigError, PolicyError
 from tgcli.messages import message_to_dict
@@ -38,15 +36,8 @@ NOW = dt.datetime(2026, 12, 6, 10, 0, tzinfo=dt.UTC)
 
 @pytest.fixture
 def env(monkeypatch):
-    root = Path(tempfile.mkdtemp(prefix="tgp"))
-    cfg = root / "config.toml"
-    cfg.write_text(CONFIG)
-    state = root / "state"
-    state.mkdir()
-    monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
-    yield root
-    shutil.rmtree(root, ignore_errors=True)
+    with short_env(monkeypatch, config=CONFIG, prefix="tgp") as (root, _state):
+        yield root
 
 
 def _normalized(update):

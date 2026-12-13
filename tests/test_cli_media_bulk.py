@@ -19,7 +19,7 @@ from tgcli.errors import ConfigError
 
 
 def test_media_download_missing_explicit_id_continues_with_filters(
-    config_env, monkeypatch, tmp_path, capsys
+    config_env, monkeypatch, tmp_path, run_json
 ):
     make_session_fake(
         monkeypatch,
@@ -44,24 +44,21 @@ def test_media_download_missing_explicit_id_continues_with_filters(
 
     monkeypatch.setattr(media_cmd, "download_media", fake_download)
 
-    assert (
-        main(
-            [
-                "--json",
-                "media",
-                "download",
-                "@chan",
-                "--message-ids",
-                "10,11",
-                "--type",
-                "video",
-                "--output",
-                str(tmp_path),
-            ]
-        )
-        == 4
+    data = run_json(
+        [
+            "--json",
+            "media",
+            "download",
+            "@chan",
+            "--message-ids",
+            "10,11",
+            "--type",
+            "video",
+            "--output",
+            str(tmp_path),
+        ],
+        code=4,
     )
-    data = json.loads(capsys.readouterr().out)
     assert downloaded == [11]
     assert [item["message_id"] for item in data["items"]] == [11]
     assert data["failed"] == [{"message_id": 10, "error": "message not found: 10"}]
@@ -101,7 +98,7 @@ def test_media_download_rejects_message_id_with_bulk_flags(config_env, monkeypat
 
 
 def test_media_download_message_ids_combine_with_filters_and_limit(
-    config_env, monkeypatch, tmp_path, capsys
+    config_env, monkeypatch, tmp_path, run_json
 ):
     messages = {
         10: media_message(10, "photo", date=datetime(2026, 7, 22, tzinfo=UTC)),
@@ -132,34 +129,30 @@ def test_media_download_message_ids_combine_with_filters_and_limit(
 
     monkeypatch.setattr(media_cmd, "download_media", fake_download)
 
-    assert (
-        main(
-            [
-                "--json",
-                "media",
-                "download",
-                "@chan",
-                "--message-ids",
-                "10,11,12,13",
-                "--type",
-                "video",
-                "--since",
-                "2026-07-20T00:00:00+00:00",
-                "--limit",
-                "1",
-                "--output",
-                str(tmp_path),
-            ]
-        )
-        == 0
+    data = run_json(
+        [
+            "--json",
+            "media",
+            "download",
+            "@chan",
+            "--message-ids",
+            "10,11,12,13",
+            "--type",
+            "video",
+            "--since",
+            "2026-07-20T00:00:00+00:00",
+            "--limit",
+            "1",
+            "--output",
+            str(tmp_path),
+        ]
     )
-    data = json.loads(capsys.readouterr().out)
     assert downloaded == [12]
     assert [item["message_id"] for item in data["items"]] == [12]
 
 
 def test_media_download_filter_limit_continues_past_skipped_existing_files(
-    config_env, monkeypatch, tmp_path, capsys
+    config_env, monkeypatch, tmp_path, run_json
 ):
     messages = [
         media_message(10, "video_note", date=datetime(2026, 7, 24, tzinfo=UTC)),
@@ -189,24 +182,20 @@ def test_media_download_filter_limit_continues_past_skipped_existing_files(
 
     monkeypatch.setattr(media_cmd, "download_media", fake_download)
 
-    assert (
-        main(
-            [
-                "--json",
-                "media",
-                "download",
-                "@chan",
-                "--type",
-                "video_note",
-                "--limit",
-                "2",
-                "--output",
-                str(tmp_path),
-            ]
-        )
-        == 0
+    data = run_json(
+        [
+            "--json",
+            "media",
+            "download",
+            "@chan",
+            "--type",
+            "video_note",
+            "--limit",
+            "2",
+            "--output",
+            str(tmp_path),
+        ]
     )
-    data = json.loads(capsys.readouterr().out)
     assert downloaded == [12, 13]
     assert [item["message_id"] for item in data["items"]] == [12, 13]
     assert [item["message_id"] for item in data["skipped"]] == [10, 11]
@@ -214,7 +203,7 @@ def test_media_download_filter_limit_continues_past_skipped_existing_files(
 
 
 def test_media_download_without_type_takes_every_message_with_media(
-    config_env, monkeypatch, tmp_path, capsys
+    config_env, monkeypatch, tmp_path, run_json
 ):
     """No --type: every message carrying media is downloaded, text is skipped."""
     client = StreamingClient(
@@ -225,8 +214,7 @@ def test_media_download_without_type_takes_every_message_with_media(
     out = tmp_path / "out"
 
     argv = ["--json", "media", "download", "@chan", "--limit", "5"]
-    assert main([*argv, "--output", str(out)]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json([*argv, "--output", str(out)])
 
     assert [item["message_id"] for item in data["items"]] == [42]
     assert (out / "42-media-42.jpg").read_bytes() == b"abc"
@@ -371,7 +359,7 @@ def test_media_download_bulk_reports_each_failure_and_keeps_successes(
 
 
 def test_media_download_bulk_batches_get_messages_and_overlaps_downloads(
-    config_env, monkeypatch, tmp_path, capsys
+    config_env, monkeypatch, tmp_path, run_json
 ):
     """Explicit --message-ids batch into one get_messages RPC and run concurrently."""
     import asyncio
@@ -415,8 +403,7 @@ def test_media_download_bulk_batches_get_messages_and_overlaps_downloads(
         "--output",
         str(tmp_path),
     ]
-    assert main(argv) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(argv)
 
     assert len(client.get_messages_calls) == 1
     assert client.get_messages_calls[0][1] == [10, 11, 12, 13, 14, 15]
@@ -425,7 +412,7 @@ def test_media_download_bulk_batches_get_messages_and_overlaps_downloads(
 
 
 def test_media_download_bulk_keeps_two_files_with_the_same_name(
-    config_env, monkeypatch, tmp_path, capsys
+    config_env, monkeypatch, tmp_path, run_json
 ):
     first = media_message(10, "document", filename="report.pdf", size=3)
     second = media_message(11, "document", filename="report.pdf", size=3)
@@ -438,8 +425,7 @@ def test_media_download_bulk_keeps_two_files_with_the_same_name(
     out = tmp_path / "out"
 
     argv = ["--json", "media", "download", "@chan", "--message-ids", "10,11"]
-    assert main([*argv, "--output", str(out)]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json([*argv, "--output", str(out)])
 
     assert data["skipped"] == []
     assert [(item["message_id"], item["path"]) for item in data["items"]] == [
@@ -449,7 +435,6 @@ def test_media_download_bulk_keeps_two_files_with_the_same_name(
     assert (out / "10-report.pdf").read_bytes() == b"one"
     assert (out / "11-report.pdf").read_bytes() == b"two"
 
-    assert main([*argv, "--output", str(out)]) == 0
-    rerun = json.loads(capsys.readouterr().out)
+    rerun = run_json([*argv, "--output", str(out)])
     assert rerun["items"] == []
     assert [item["message_id"] for item in rerun["skipped"]] == [10, 11]
