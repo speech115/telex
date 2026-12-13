@@ -5,10 +5,9 @@ from __future__ import annotations
 import datetime as dt
 import json
 
-from tests.fakes.archive import seed_search_corpus
+from tests.fakes.archive import open_archive, seed_search_corpus
 from tgcli import cli
 from tgcli.archive import dialogs_cache, fast_read, store as store_mod
-from tgcli.commands import archive as archive_cmd
 
 
 def _fresh_sync(conn, *, pending_catchups: list[int] | None = None) -> None:
@@ -26,8 +25,7 @@ def test_archive_search_punctuation_queries_do_not_crash_fts5(
     config_env, monkeypatch, capsys
 ):
     seed_search_corpus(monkeypatch)
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         with conn:
             store_mod.upsert_message(
                 conn,
@@ -41,8 +39,6 @@ def test_archive_search_punctuation_queries_do_not_crash_fts5(
                     "reply_to": None,
                 },
             )
-    finally:
-        conn.close()
     capsys.readouterr()
 
     for query in ("foo-bar", "foo:bar", "C++", "user@example.com"):
@@ -55,8 +51,7 @@ def test_archive_search_punctuation_queries_do_not_crash_fts5(
 
 def test_archive_read_and_fast_read_resolve_me(config_env, monkeypatch, capsys):
     seed_search_corpus(monkeypatch)
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         with conn:
             store_mod.upsert_sync_state(
                 conn,
@@ -82,8 +77,6 @@ def test_archive_read_and_fast_read_resolve_me(config_env, monkeypatch, capsys):
                 },
             )
         _fresh_sync(conn)
-    finally:
-        conn.close()
     capsys.readouterr()
 
     rc = cli.main(["--json", "archive", "read", "me", "--limit", "5"])
@@ -97,8 +90,7 @@ def test_archive_read_and_fast_read_resolve_me(config_env, monkeypatch, capsys):
 
 def test_fast_read_rejects_when_pending_catchups_present(config_env, monkeypatch):
     seed_search_corpus(monkeypatch)
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         with conn:
             store_mod.upsert_sync_state(
                 conn,
@@ -112,8 +104,6 @@ def test_fast_read_rejects_when_pending_catchups_present(config_env, monkeypatch
                 chat_ref="7",
             )
         _fresh_sync(conn, pending_catchups=[7])
-    finally:
-        conn.close()
 
     assert fast_read.try_read("main", "7", limit=5) is None
 
@@ -127,8 +117,7 @@ def test_fast_read_falls_back_when_after_id_predates_oldest_with_more(
     config_env, monkeypatch
 ):
     seed_search_corpus(monkeypatch)
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         with conn:
             store_mod.upsert_sync_state(
                 conn,
@@ -154,8 +143,6 @@ def test_fast_read_falls_back_when_after_id_predates_oldest_with_more(
                 },
             )
         _fresh_sync(conn)
-    finally:
-        conn.close()
 
     assert fast_read.try_read("main", "99", limit=5, after_id=50) is None
 
@@ -165,11 +152,8 @@ def test_fast_read_try_dialogs_does_not_short_page_when_denied_peer_in_top(
 ):
     monkeypatch.delenv("TGCLI_READONLY", raising=False)
     seed_search_corpus(monkeypatch)
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         _fresh_sync(conn)
-    finally:
-        conn.close()
     dialogs_cache.save_dialogs(
         "main",
         [

@@ -13,11 +13,11 @@ from tests.fakes.archive import (
     archive_msg,
     archive_user,
     block_telegram_session,
+    open_archive,
     seed_search_corpus,
 )
 from tgcli.archive import store as store_mod
 from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd
 
 pytestmark = pytest.mark.real_sqlite
 
@@ -40,8 +40,7 @@ def _seed_fresh_archive(tmp_path, monkeypatch, *, age_seconds: int = 5):
     monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
     monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
     seed_search_corpus(monkeypatch)
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         synced_at = (datetime.now(UTC) - timedelta(seconds=age_seconds)).isoformat()
         with conn:
             store_mod.upsert_sync_state(
@@ -60,8 +59,6 @@ def _seed_fresh_archive(tmp_path, monkeypatch, *, age_seconds: int = 5):
                 "VALUES (1, ?, NULL)",
                 (synced_at,),
             )
-    finally:
-        conn.close()
 
 
 def test_read_uses_fresh_archive_without_opening_telegram(
@@ -178,13 +175,10 @@ def test_live_push_updates_cached_dialog_timestamp_and_unread(
     assert main(["--json", "dialogs", "--limit", "10"]) == 0
     capsys.readouterr()
 
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         cursor = ChangesCursor(pts=9, qts=1, date=1_735_689_600, seq=1)
         store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
         conn.commit()
-    finally:
-        conn.close()
 
     newer = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     msg = types.Message(
@@ -221,8 +215,7 @@ def test_live_listener_keeps_archive_and_dialogs_fresh_beyond_120s(
     capsys.readouterr()
 
     stale_iso = (datetime.now(UTC) - timedelta(seconds=600)).isoformat()
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         with conn:
             conn.execute(
                 "UPDATE account_sync SET last_sync_at = ? WHERE id = 1", (stale_iso,)
@@ -231,8 +224,6 @@ def test_live_listener_keeps_archive_and_dialogs_fresh_beyond_120s(
                 "UPDATE dialogs_cache_meta SET updated_at = ? WHERE id = 1",
                 (stale_iso,),
             )
-    finally:
-        conn.close()
 
     monkeypatch.setattr(keep, "listener_alive", lambda name: True, raising=False)
     block_telegram_session(monkeypatch)
@@ -264,13 +255,10 @@ def test_short_message_push_writes_archive_and_read_inbox_clears_unread(
     assert main(["--json", "dialogs", "--limit", "10"]) == 0
     capsys.readouterr()
 
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         cursor = ChangesCursor(pts=19, qts=1, date=1_735_689_600, seq=1)
         store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
         conn.commit()
-    finally:
-        conn.close()
 
     newer = datetime(2026, 6, 2, 12, 0, tzinfo=UTC)
     short = types.UpdateShortMessage(

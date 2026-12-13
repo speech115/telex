@@ -10,19 +10,13 @@ from pathlib import Path
 
 import pytest
 
+from tests.conftest import SAMPLE_CONFIG as CONFIG
 from tgcli import keep, session
 from tgcli.config import Account
 
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "tests" / "fakes" / "keep_site"
 MAIN = Account("main", 12345, "abcdef0123456789", "main")
-CONFIG = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
 
 
 @pytest.fixture

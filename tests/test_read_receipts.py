@@ -16,6 +16,7 @@ from tests.fakes.archive import (
     archive_dialog,
     archive_user,
     block_telegram_session,
+    open_archive,
     seed_search_corpus,
 )
 from tgcli import events as events_mod, serve
@@ -68,8 +69,7 @@ def _seed_archive_env(tmp_path, monkeypatch, *, age_seconds: int = 5):
     monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
     monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
     seed_search_corpus(monkeypatch)
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         synced_at = (datetime.now(UTC) - timedelta(seconds=age_seconds)).isoformat()
         with conn:
             store_mod.upsert_message(
@@ -154,8 +154,6 @@ def _seed_archive_env(tmp_path, monkeypatch, *, age_seconds: int = 5):
                 "VALUES (1, ?, NULL)",
                 (synced_at,),
             )
-    finally:
-        conn.close()
 
 
 @pytest.mark.real_sqlite
@@ -165,8 +163,7 @@ def test_dialogs_exposes_persists_and_migrates_watermarks(
     _seed_archive_env(tmp_path, monkeypatch)
     capsys.readouterr()
 
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         with conn:
             conn.execute(
                 "CREATE TABLE dialogs_cache ("
@@ -192,8 +189,6 @@ def test_dialogs_exposes_persists_and_migrates_watermarks(
                 "INSERT INTO dialogs_cache_meta VALUES (1, ?, 10, 0)",
                 (now,),
             )
-    finally:
-        conn.close()
 
     alice = archive_user(user_id=7, username="alice", first="Alice")
     dlg = archive_dialog(alice)
@@ -361,8 +356,7 @@ def test_archive_fast_read_derives_read_without_polluting_stored_payload_or_revi
     assert chan["source"] == "archive"
     assert chan["messages"][0]["read"] is None
 
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         revs_before = conn.execute("SELECT COUNT(*) FROM revisions").fetchone()[0]
         with conn:
             dialogs_cache.mark_read(conn, 7, still_unread_count=0, max_id=2)
@@ -374,8 +368,6 @@ def test_archive_fast_read_derives_read_without_polluting_stored_payload_or_revi
             for row in conn.execute("SELECT payload FROM messages").fetchall()
         ]
         assert all("read" not in payload for payload in payloads)
-    finally:
-        conn.close()
 
     assert main(["--json", "read", "@alice", "--limit", "10"]) == 0
     dm_after = json.loads(capsys.readouterr().out)
@@ -424,13 +416,10 @@ def test_live_push_and_listener_apply_inbox_and_outbox_monotonically(
         has_more=False,
     )
 
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         cursor = ChangesCursor(pts=100, qts=1, date=1_735_689_600, seq=1)
         store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
         conn.commit()
-    finally:
-        conn.close()
 
     assert (
         live_push.apply_push(
@@ -502,8 +491,7 @@ def test_live_push_and_listener_apply_inbox_and_outbox_monotonically(
         == "applied"
     )
 
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         dm_wm = dialogs_cache.get_watermarks(conn, 7)
         assert dm_wm is not None
         assert dm_wm.read_inbox_max_id == 2
@@ -514,8 +502,6 @@ def test_live_push_and_listener_apply_inbox_and_outbox_monotonically(
         assert ch_wm.read_outbox_max_id == 25
         acct = store_mod.read_account_sync(conn)
         assert changes_cursor.decode(acct["changes_cursor"]).pts == 103
-    finally:
-        conn.close()
 
     listener = serve.Listener("main", ["--account", "main"])
     asyncio.run(
@@ -526,12 +512,9 @@ def test_live_push_and_listener_apply_inbox_and_outbox_monotonically(
     )
     assert listener.first is None
     assert listener.last is None
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         ch_wm = dialogs_cache.get_watermarks(conn, -1000000000055)
         assert ch_wm is not None and ch_wm.read_outbox_max_id == 30
-    finally:
-        conn.close()
 
 
 @pytest.mark.real_sqlite
@@ -617,8 +600,7 @@ def test_archive_sync_maps_and_applies_read_inbox_and_outbox(
         ("read_outbox", -1000000000077, 22),
     ]
 
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         sync_mod.apply_events(conn, doc["events"])
         dm_wm = dialogs_cache.get_watermarks(conn, 7)
         ch_wm = dialogs_cache.get_watermarks(conn, -1000000000077)
@@ -626,8 +608,6 @@ def test_archive_sync_maps_and_applies_read_inbox_and_outbox(
         assert (dm_wm.read_inbox_max_id, dm_wm.read_outbox_max_id) == (10, 12)
         assert ch_wm is not None
         assert (ch_wm.read_inbox_max_id, ch_wm.read_outbox_max_id) == (20, 22)
-    finally:
-        conn.close()
 
 
 def test_events_normalize_read_outbox_and_respects_deny_chats():
@@ -869,8 +849,7 @@ def test_difference_too_long_refreshes_and_invalidates_cached_watermarks(
 ):
     _seed_archive_env(tmp_path, monkeypatch, age_seconds=5)
     capsys.readouterr()
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         with conn:
             store_mod.upsert_message(
                 conn,
@@ -922,8 +901,6 @@ def test_difference_too_long_refreshes_and_invalidates_cached_watermarks(
             store_mod.write_account_sync(
                 conn, changes_cursor=changes_cursor.encode(cursor), touch_sync=True
             )
-    finally:
-        conn.close()
 
     dialogs_cache.save_dialogs(
         "main",
@@ -982,8 +959,7 @@ def test_difference_too_long_refreshes_and_invalidates_cached_watermarks(
             return await super().__call__(request)
 
     tg = _TooLongClient(dialogs=[refreshed_alice], entities={7: alice})
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         asyncio.run(
             sync_mod.sync_archive(
                 tg,
@@ -996,8 +972,6 @@ def test_difference_too_long_refreshes_and_invalidates_cached_watermarks(
                 account_dir=archive_cmd.db_path("main").parent,
             )
         )
-    finally:
-        conn.close()
 
     block_telegram_session(monkeypatch)
     assert main(["--json", "read", "@alice", "--limit", "5"]) == 0
@@ -1021,8 +995,7 @@ def test_fast_read_group_with_stale_dialogs_cache_and_no_listener_returns_read_n
     _seed_archive_env(tmp_path, monkeypatch, age_seconds=5)
     capsys.readouterr()
     group_id = -1005555
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         with conn:
             store_mod.add_scope(
                 conn,
@@ -1055,8 +1028,6 @@ def test_fast_read_group_with_stale_dialogs_cache_and_no_listener_returns_read_n
                 chat_ref="@team",
                 touch_sync=True,
             )
-    finally:
-        conn.close()
 
     dialogs_cache.save_dialogs(
         "main",
@@ -1080,8 +1051,7 @@ def test_fast_read_group_with_stale_dialogs_cache_and_no_listener_returns_read_n
         datetime.now(UTC)
         - timedelta(seconds=dialogs_cache.DIALOGS_CACHE_FRESH_SECONDS + 60)
     ).isoformat()
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         with conn:
             conn.execute(
                 "UPDATE dialogs_cache_meta SET updated_at = ? WHERE id = 1", (stale_ts,)
@@ -1090,8 +1060,6 @@ def test_fast_read_group_with_stale_dialogs_cache_and_no_listener_returns_read_n
                 "UPDATE dialogs_cache SET updated_at = ? WHERE peer_id = ?",
                 (stale_ts, group_id),
             )
-    finally:
-        conn.close()
 
     result = fast_read.try_read("main", "@team", limit=5, listener_live=False)
     assert result is not None

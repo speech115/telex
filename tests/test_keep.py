@@ -2,15 +2,12 @@
 
 import datetime as dt
 import json
-import shutil
-import tempfile
 import threading
 import time
-from pathlib import Path
 
 import pytest
 
-from tests.conftest import ns
+from tests.conftest import ns, short_env
 from tests.fakes.connecting import ConnectingClient, install
 from tgcli import keep, serve, session
 from tgcli.config import Account
@@ -33,14 +30,8 @@ MAIN = Account("main", 12345, "abcdef0123456789", "main")
 
 @pytest.fixture
 def env(monkeypatch):
-    root = Path(tempfile.mkdtemp(prefix="tgk"))
-    (root / "config.toml").write_text(CONFIG)
-    monkeypatch.setenv("TGCLI_CONFIG", str(root / "config.toml"))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(root / "state"))
-    monkeypatch.delenv("TGCLI_KEEP", raising=False)
-    monkeypatch.delenv("TGCLI_ACCOUNT", raising=False)
-    yield root
-    shutil.rmtree(root, ignore_errors=True)
+    with short_env(monkeypatch, config=CONFIG, prefix="tgk") as (root, _state):
+        yield root
 
 
 def dialog(name: str, id_: int):

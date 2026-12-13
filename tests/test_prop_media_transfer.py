@@ -35,18 +35,11 @@ from hypothesis.stateful import (
 from telethon import errors as telethon_errors
 from telethon.tl import functions
 
-from tests.conftest import FakeClient, make_session_fake, ns
+from tests.conftest import SAMPLE_CONFIG as SAMPLE, FakeClient, make_session_fake, ns
 from tgcli import tg_errors, transfer
 from tgcli.cli import main
 from tgcli.commands import media as media_cmd
 
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
 CHUNK = 8
 UPLOAD_PART = 128 * 1024
 REAL_SLEEP = asyncio.sleep

@@ -8,16 +8,11 @@ from types import SimpleNamespace
 from telethon import errors as telethon_errors, utils as telethon_utils
 from telethon.tl import functions, types
 
+from tests.conftest import SAMPLE_CONFIG
 from tests.fakes import messages
 from tgcli.clone import legs, state, statedb
 
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
+SAMPLE = SAMPLE_CONFIG
 
 
 def channel(channel_id, title, **overrides):

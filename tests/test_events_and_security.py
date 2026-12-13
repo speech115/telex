@@ -9,27 +9,25 @@ import hashlib
 import hmac
 import http.server
 import json
-import shutil
-import tempfile
 import threading
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from telethon.tl import types
 
-from tests.conftest import make_session_fake, ns
+from tests.conftest import make_session_fake, ns, short_env
 from tests.fakes.archive import (
     archive_client,
     archive_msg,
     archive_user,
     block_telegram_session,
+    open_archive,
     seed_search_corpus,
 )
 from tests.fakes.connecting import ConnectingClient
 from tgcli import cli, events as events_mod, keep, serve, session
 from tgcli.archive import store as store_mod
-from tgcli.commands import archive as archive_cmd, events as events_cmd
+from tgcli.commands import events as events_cmd
 
 CONFIG = """
 default_account = "main"
@@ -46,18 +44,11 @@ session = "main"
 
 @pytest.fixture
 def env(monkeypatch):
-    root = Path(tempfile.mkdtemp(prefix="tge"))
-    cfg = root / "config.toml"
-    cfg.write_text(CONFIG)
-    state = root / "state"
-    (state / "sessions").mkdir(parents=True)
-    (state / "sessions" / "main.session").write_bytes(b"x")
-    monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
-    monkeypatch.delenv("TGCLI_READONLY", raising=False)
-    monkeypatch.delenv("TGCLI_NO_SEND", raising=False)
-    yield root
-    shutil.rmtree(root, ignore_errors=True)
+    with short_env(monkeypatch, config=CONFIG, prefix="tge", session=True) as (
+        root,
+        _state,
+    ):
+        yield root
 
 
 def test_service_chat_777000_and_deny_chats_are_blocked_on_read_and_dialogs(
@@ -99,8 +90,7 @@ def test_service_chat_777000_and_deny_chats_are_blocked_on_read_and_dialogs(
 
 def test_archive_fast_read_blocks_777000_and_deny_chats(env, monkeypatch, capsys):
     seed_search_corpus(monkeypatch)
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         now = dt.datetime.now(dt.UTC).isoformat()
         with conn:
             store_mod.upsert_sync_state(
@@ -119,8 +109,6 @@ def test_archive_fast_read_blocks_777000_and_deny_chats(env, monkeypatch, capsys
                 "VALUES (1, ?, NULL)",
                 (now,),
             )
-    finally:
-        conn.close()
 
     capsys.readouterr()
     block_telegram_session(monkeypatch)

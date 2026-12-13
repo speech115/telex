@@ -5,23 +5,14 @@ import sys
 
 import pytest
 
-from tests.conftest import FakeClient, make_session_fake
+from tests.conftest import (
+    SAMPLE_CONFIG as SAMPLE,
+    FakeClient,
+    make_session_fake,
+    write_config,
+)
 from tgcli.cli import main
 from tgcli.state_paths import state_dir
-
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
-
-
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
 
 
 def read_journal():
@@ -83,7 +74,7 @@ def test_termination_signal_journals_an_honest_row_and_dies_by_signal(
     tmp_path, monkeypatch, signum
 ):
     """CONTRACT §6: a killed run still owes the journal one honest object."""
-    config_env(tmp_path, monkeypatch)
+    write_config(tmp_path, monkeypatch)
     with subprocess.Popen(
         [sys.executable, "-c", TERMINATION_PROGRAM],
         stdout=subprocess.DEVNULL,
@@ -110,7 +101,7 @@ def test_termination_signal_journals_an_honest_row_and_dies_by_signal(
 def test_keyboard_interrupt_journals_an_honest_row_and_propagates(
     tmp_path, monkeypatch
 ):
-    config_env(tmp_path, monkeypatch)
+    write_config(tmp_path, monkeypatch)
     client = FakeClient(dialogs=[])
 
     async def interrupted(*_args, **_kwargs):

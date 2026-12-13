@@ -1,27 +1,10 @@
 import datetime as dt
 import json
 
-import pytest
 from telethon.tl import types
 
 from tests.conftest import FakeClient, make_session_fake, ns
 from tgcli.cli import main
-
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
 
 
 def _doc(doc_id: int, filename: str, mime: str, size: int) -> types.Document:

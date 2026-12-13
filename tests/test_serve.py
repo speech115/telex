@@ -9,18 +9,11 @@ import threading
 import pytest
 from telethon import errors as telethon_errors
 
-from tests.conftest import ns
+from tests.conftest import SAMPLE_CONFIG as CONFIG, ns
+from tests.fakes.archive import open_archive
 from tests.fakes.connecting import ConnectingClient, install
 from tgcli import serve, session
 from tgcli.config import Account
-
-CONFIG = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
 
 
 @pytest.fixture
@@ -301,10 +294,8 @@ def test_serve_reloads_deny_chats_between_mux_requests(env, monkeypatch):
     from datetime import UTC, datetime, timedelta
 
     from tgcli.archive import dialogs_cache, store as store_mod
-    from tgcli.commands import archive as archive_cmd
 
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         synced_at = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
         with conn:
             for peer_id, title, username in (
@@ -344,8 +335,6 @@ def test_serve_reloads_deny_chats_between_mux_requests(env, monkeypatch):
                 "VALUES (1, ?, NULL)",
                 (synced_at,),
             )
-    finally:
-        conn.close()
 
     install(monkeypatch, ConnectingClient(dialogs=[]))
     first_replied = threading.Event()

@@ -38,6 +38,7 @@ from tests.fakes.archive import (
     archive_me,
     archive_msg,
     archive_user,
+    open_archive,
 )
 from tgcli import pace
 from tgcli.archive import (
@@ -74,16 +75,13 @@ def test_backfill_persists_identity_for_private_peer(
     capsys.readouterr()
     assert main(["archive", "backfill", "@alice", "--limit", "2", "--json"]) == 0
     capsys.readouterr()
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         state = store_mod.get_sync_state(conn, 7)
         assert state is not None
         assert state["kind"] == "user"
         assert state["username"] == "alice"
         assert state["chat_ref"] == "@alice"
         assert state["title"] == "Alice"
-    finally:
-        conn.close()
 
 
 def test_backfill_max_runtime_does_not_start_media_tail(
@@ -98,8 +96,7 @@ def test_backfill_max_runtime_does_not_start_media_tail(
     assert main(["archive", "init", "--json"]) == 0
     capsys.readouterr()
 
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         store_mod.upsert_message(
             conn,
             7,
@@ -114,8 +111,6 @@ def test_backfill_max_runtime_does_not_start_media_tail(
             },
         )
         conn.commit()
-    finally:
-        conn.close()
 
     downloads = []
 
@@ -146,11 +141,8 @@ def test_backfill_max_runtime_does_not_start_media_tail(
     assert data["media"]["remaining"] is True
     assert downloads == []
 
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         assert store_mod.transcript_row(conn, 7, 99)["media_attempts"] == 0
-    finally:
-        conn.close()
 
 
 def test_backfill_private_requires_flag_and_caps(
@@ -366,8 +358,7 @@ class TooLongClient(FakeClient):
 
 
 def _seed_private_chat(newest_id: int) -> None:
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         store_mod.upsert_sync_state(
             conn,
             7,
@@ -381,13 +372,10 @@ def _seed_private_chat(newest_id: int) -> None:
         cursor = ChangesCursor(pts=5, qts=1, date=1_735_689_600, seq=1)
         store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
         conn.commit()
-    finally:
-        conn.close()
 
 
 def _stored_ids(peer: int) -> list[int]:
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         return [
             int(row[0])
             for row in conn.execute(
@@ -395,8 +383,6 @@ def _stored_ids(peer: int) -> list[int]:
                 (peer,),
             )
         ]
-    finally:
-        conn.close()
 
 
 def test_a_gap_stays_until_its_recovery_reads_the_chat_that_moved(
@@ -462,13 +448,10 @@ def test_an_unreadable_gap_reads_as_a_loss_until_sync_clears_it(
     make_session_fake(monkeypatch, StateClient(me=archive_me()))
     assert main(["archive", "init", "--json"]) == 0
     capsys.readouterr()
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         store_mod.write_account_sync(conn, changes_cursor="v1:stale")
         conn.execute("UPDATE account_sync SET gap_json = ? WHERE id = 1", (stored,))
         conn.commit()
-    finally:
-        conn.close()
 
     assert main(["archive", "status", "--json"]) == 0
     status = json.loads(capsys.readouterr().out)
@@ -756,8 +739,7 @@ def test_sync_max_runtime_stops_before_catchup_and_media(
     capsys.readouterr()
 
     cursor = ChangesCursor(pts=5, qts=1, date=1_735_689_600, seq=1)
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         store_mod.add_scope(
             conn,
             peer_id=peer,
@@ -792,8 +774,6 @@ def test_sync_max_runtime_stops_before_catchup_and_media(
         )
         store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
         conn.commit()
-    finally:
-        conn.close()
 
     async def one_activity(_tg, current, **_kwargs):
         return (
@@ -868,25 +848,19 @@ def test_sync_new_private_dialog_enters_sync_state(
     assert main(["archive", "init", "--json"]) == 0
     capsys.readouterr()
     cursor = ChangesCursor(pts=5, qts=1, date=1_735_689_600, seq=1)
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
         conn.commit()
-    finally:
-        conn.close()
     assert main(["archive", "sync", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["applied"]["inserted"] >= 1
     assert client.get_entity_calls == []
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         state = store_mod.get_sync_state(conn, 9)
         assert state is not None
         assert state["kind"] == "user"
         assert state["username"] == "carol"
         assert state["title"] == "Carol"
-    finally:
-        conn.close()
 
 
 def _flood_wait_error():

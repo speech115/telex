@@ -4,21 +4,12 @@ from __future__ import annotations
 
 import json
 
-import pytest
 from telethon.tl import types
 
 from tests.conftest import make_session_fake
-from tests.fakes.clone import SAMPLE, CloneSyncClient, message, seed_clone
+from tests.fakes.clone import CloneSyncClient, message, seed_clone
 from tgcli.cli import main
 from tgcli.clone import capabilities, fidelity, legs, state, transport
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
 
 
 class VerifyClient(CloneSyncClient):

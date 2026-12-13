@@ -13,7 +13,6 @@ from telethon.tl.types.updates import ChannelDifference
 
 from tests.conftest import make_session_fake
 from tests.fakes.clone import (
-    SAMPLE,
     CloneReuploadClient,
     CloneSyncClient,
     message,
@@ -23,14 +22,6 @@ from tests.fakes.clone import (
 from tgcli import serve
 from tgcli.cli import main
 from tgcli.clone import state
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
 
 
 class CdcClient(CloneReuploadClient):

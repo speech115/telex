@@ -1,6 +1,10 @@
 import functools
+import json
 import os
-from contextlib import asynccontextmanager
+import shutil
+import tempfile
+from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -430,27 +434,76 @@ def _fast_test_io(request, monkeypatch):
         monkeypatch.setattr(atomic, "fsync_directory", lambda _path: None)
 
 
+SAMPLE_CONFIG = """
+default_account = "main"
+
+[accounts.main]
+api_id = 12345
+api_hash = "abcdef0123456789"
+"""
+
+
+def write_config(
+    root: Path,
+    monkeypatch,
+    text: str = SAMPLE_CONFIG,
+    *,
+    state_dir: bool = False,
+    session: bool = False,
+) -> Path:
+    path = root / "config.toml"
+    path.write_text(text)
+    monkeypatch.setenv("TGCLI_CONFIG", str(path))
+    if state_dir or session:
+        state = root / "state"
+        monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+        if session:
+            (state / "sessions").mkdir(parents=True, exist_ok=True)
+            (state / "sessions" / "main.session").write_bytes(b"x")
+        else:
+            state.mkdir(parents=True, exist_ok=True)
+        return state
+    return path
+
+
+@contextmanager
+def short_env(
+    monkeypatch,
+    *,
+    config: str = SAMPLE_CONFIG,
+    prefix: str = "tg",
+    session: bool = False,
+):
+    """Short `/tmp` root so Unix socket paths stay under macOS's 104-byte cap."""
+    root = Path(tempfile.mkdtemp(prefix=prefix))
+    try:
+        state = write_config(root, monkeypatch, config, state_dir=True, session=session)
+        yield root, state
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 @pytest.fixture
 def config_env(tmp_path, monkeypatch):
-    from tests.fakes.clone import SAMPLE
-
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
+    write_config(tmp_path, monkeypatch)
 
 
 @pytest.fixture
 def archive_config_env(tmp_path, monkeypatch):
-    from tests.fakes.clone import SAMPLE
+    return write_config(
+        tmp_path, monkeypatch, SAMPLE_CONFIG + 'session = "main"\n', session=True
+    )
 
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE + 'session = "main"\n')
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    state = tmp_path / "state"
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
-    (state / "sessions").mkdir(parents=True, exist_ok=True)
-    (state / "sessions" / "main.session").write_bytes(b"x")
-    return state
+
+@pytest.fixture
+def run_json(capsys):
+    from tgcli.cli import main
+
+    def _run(argv: list[str], *, code: int = 0):
+        assert main(argv) == code
+        return json.loads(capsys.readouterr().out)
+
+    return _run
 
 
 def pytest_collection_modifyitems(config, items):

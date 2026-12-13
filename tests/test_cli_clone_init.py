@@ -11,26 +11,11 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
-from tests.conftest import make_session_fake
+from tests.conftest import SAMPLE_CONFIG as SAMPLE, make_session_fake
 from tests.fakes.clone_init import CloneInitClient, channel
 from tgcli import safety
 from tgcli.cli import main
 from tgcli.clone import state
-
-SAMPLE = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
-
-
-@pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    path = tmp_path / "config.toml"
-    path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
 
 
 def user(user_id=123, *, first_name="Alex", last_name="Smith", bot=False):

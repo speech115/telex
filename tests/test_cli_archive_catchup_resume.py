@@ -23,10 +23,10 @@ from telethon.tl.types import (
 from telethon.tl.types.updates import Difference, DifferenceEmpty, State
 
 from tests.conftest import FakeClient, make_session_fake
+from tests.fakes.archive import open_archive
 from tgcli.archive import changes_cursor, store as store_mod
 from tgcli.archive.changes_cursor import ChangesCursor
 from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd
 
 SAMPLE = """
 default_account = "main"
@@ -137,8 +137,7 @@ def _start(tmp_path, monkeypatch, capsys, channels, per_channel):
     make_session_fake(monkeypatch, client)
     assert main(["archive", "init", "--json"]) == 0
     capsys.readouterr()
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         for channel in channels:
             peer = utils.get_peer_id(channel)
             store_mod.add_scope(
@@ -162,8 +161,6 @@ def _start(tmp_path, monkeypatch, capsys, channels, per_channel):
             )
         cursor = ChangesCursor(pts=5, qts=1, date=1_735_689_600, seq=1)
         store_mod.write_account_sync(conn, changes_cursor=changes_cursor.encode(cursor))
-    finally:
-        conn.close()
     return client
 
 
@@ -173,14 +170,11 @@ def _sync(capsys, *extra: str) -> dict:
 
 
 def _stored_ids(peer: int) -> list[int]:
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         rows = conn.execute(
             "SELECT message_id FROM messages WHERE peer_id = ? ORDER BY message_id",
             (peer,),
         ).fetchall()
-    finally:
-        conn.close()
     return [int(row["message_id"]) for row in rows]
 
 
@@ -291,11 +285,8 @@ def test_pending_catchup_of_a_channel_the_account_lost_does_not_block_sync(
         {"peer_id": peer, "stored": 0, "error": "channelUnavailable"}
     ]
     assert second["remaining"] is False
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         account = store_mod.read_account_sync(conn)
-    finally:
-        conn.close()
     assert account["pending_catchups"] == []
     assert account["changes_cursor"] == second["next_cursor"]
 

@@ -3,8 +3,6 @@
 import asyncio
 import datetime as dt
 import json
-import shutil
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -13,20 +11,19 @@ import pytest
 from telethon.tl import functions, types
 from telethon.tl.types.updates import DifferenceEmpty, State
 
-from tests.fakes.archive import archive_dialog, archive_me, archive_msg, archive_user
+from tests.conftest import SAMPLE_CONFIG as CONFIG, short_env
+from tests.fakes.archive import (
+    archive_dialog,
+    archive_me,
+    archive_msg,
+    archive_user,
+    open_archive,
+)
 from tests.fakes.connecting import ConnectingClient, install
 from tgcli import cli, keep, pace, serve, session
 from tgcli.archive import store as store_mod
 from tgcli.commands import archive as archive_cmd
 from tgcli.config import Account
-
-CONFIG = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
 
 MAIN = Account("main", 12345, "abcdef0123456789", "main")
 CHANNEL = -1001234567890
@@ -34,21 +31,15 @@ CHANNEL = -1001234567890
 
 @pytest.fixture
 def env(monkeypatch):
-    root = Path(tempfile.mkdtemp(prefix="tgl"))
-    (root / "config.toml").write_text(CONFIG)
-    monkeypatch.setenv("TGCLI_CONFIG", str(root / "config.toml"))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(root / "state"))
-    monkeypatch.delenv("TGCLI_KEEP", raising=False)
-    monkeypatch.delenv("TGCLI_ACCOUNT", raising=False)
-    monkeypatch.setattr(serve, "RELEASE_POLL_SECONDS", 0.02)
-    monkeypatch.setattr(serve, "LISTEN_QUIET_SECONDS", 0.05)
-    monkeypatch.setattr(serve, "LISTEN_BURST_SECONDS", 1.0)
-    monkeypatch.setattr(serve, "LISTEN_GAP_SECONDS", 0.0)
-    monkeypatch.setattr(serve, "LISTEN_RETRY_SECONDS", 0.02)
-    monkeypatch.setattr(serve, "LISTEN_LEND_SECONDS", 0.3)
-    monkeypatch.setattr(serve, "LISTEN_POLL_SECONDS", 0.01)
-    yield root
-    shutil.rmtree(root, ignore_errors=True)
+    with short_env(monkeypatch, config=CONFIG, prefix="tgl") as (root, _state):
+        monkeypatch.setattr(serve, "RELEASE_POLL_SECONDS", 0.02)
+        monkeypatch.setattr(serve, "LISTEN_QUIET_SECONDS", 0.05)
+        monkeypatch.setattr(serve, "LISTEN_BURST_SECONDS", 1.0)
+        monkeypatch.setattr(serve, "LISTEN_GAP_SECONDS", 0.0)
+        monkeypatch.setattr(serve, "LISTEN_RETRY_SECONDS", 0.02)
+        monkeypatch.setattr(serve, "LISTEN_LEND_SECONDS", 0.3)
+        monkeypatch.setattr(serve, "LISTEN_POLL_SECONDS", 0.01)
+        yield root
 
 
 def syncs(root: Path) -> int:
@@ -353,8 +344,7 @@ def test_daemon_holds_multiple_accounts_in_one_process(env, monkeypatch, capsys)
 def _init_archive_with_alice(env, monkeypatch, client) -> None:
     install(monkeypatch, client)
     assert cli.main(["--json", "archive", "init"]) == 0
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         store_mod.upsert_sync_state(
             conn,
             7,
@@ -368,8 +358,6 @@ def _init_archive_with_alice(env, monkeypatch, client) -> None:
             touch_sync=True,
         )
         conn.commit()
-    finally:
-        conn.close()
 
 
 def test_sequential_private_push_writes_archive_without_triggering_sync(
@@ -395,8 +383,7 @@ def test_sequential_private_push_writes_archive_without_triggering_sync(
         )
         push(client, types.UpdateNewMessage(message=msg, pts=10, pts_count=1))
 
-        conn = store_mod.connect(archive_cmd.db_path("main"))
-        try:
+        with open_archive() as conn:
             row = conn.execute(
                 "SELECT text FROM messages WHERE peer_id = 7 AND message_id = 10"
             ).fetchone()
@@ -405,8 +392,6 @@ def test_sequential_private_push_writes_archive_without_triggering_sync(
                 store_mod.read_account_sync(conn)["changes_cursor"]
             )
             assert cursor.pts == 10
-        finally:
-            conn.close()
 
         push(client, types.UpdateNewMessage(message=msg, pts=10, pts_count=1))
         time.sleep(0.2)
@@ -454,14 +439,11 @@ def test_voice_push_writes_message_and_triggers_sync_for_media(env, monkeypatch)
         )
         push(client, types.UpdateNewMessage(message=msg, pts=10, pts_count=1))
 
-        conn = store_mod.connect(archive_cmd.db_path("main"))
-        try:
+        with open_archive() as conn:
             row = conn.execute(
                 "SELECT message_id FROM messages WHERE peer_id = 7 AND message_id = 11"
             ).fetchone()
             assert row is not None
-        finally:
-            conn.close()
         wait_for(lambda: syncs(env) == 2, "voice push must schedule media sync")
     finally:
         running.stop(monkeypatch)
@@ -475,8 +457,7 @@ def test_in_scope_channel_push_writes_archive_without_sync(env, monkeypatch):
         dialogs=[archive_dialog(user)],
     )
     _init_archive_with_alice(env, monkeypatch, client)
-    conn = store_mod.connect(archive_cmd.db_path("main"))
-    try:
+    with open_archive() as conn:
         store_mod.add_scope(
             conn,
             peer_id=CHANNEL,
@@ -499,8 +480,6 @@ def test_in_scope_channel_push_writes_archive_without_sync(env, monkeypatch):
             touch_sync=True,
         )
         conn.commit()
-    finally:
-        conn.close()
 
     running = Running().start()
     try:
@@ -512,16 +491,13 @@ def test_in_scope_channel_push_writes_archive_without_sync(env, monkeypatch):
             message="channel push",
         )
         push(client, types.UpdateNewChannelMessage(message=msg, pts=2, pts_count=1))
-        conn = store_mod.connect(archive_cmd.db_path("main"))
-        try:
+        with open_archive() as conn:
             row = conn.execute(
                 "SELECT text FROM messages WHERE peer_id = ? AND message_id = 5",
                 (CHANNEL,),
             ).fetchone()
             assert row is not None and row["text"] == "channel push"
             assert store_mod.get_sync_state(conn, CHANNEL)["channel_pts"] == 2
-        finally:
-            conn.close()
         time.sleep(0.2)
         assert syncs(env) == 1
         push(client, types.UpdateNewChannelMessage(message=msg, pts=9, pts_count=1))
