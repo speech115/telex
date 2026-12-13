@@ -175,4 +175,4 @@ def test_search_all_reports_more_when_hits_exceed_limit(
     data = json.loads(capsys.readouterr().out)
     assert [message["id"] for message in data["messages"]] == [2]
     assert data["more"] is True
-    assert client.iter_messages_calls == [(None, "invoice", 2)]
+    assert client.iter_messages_calls == [(None, "invoice", 20)]

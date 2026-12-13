@@ -15,6 +15,7 @@ import hashlib
 import os
 import re
 import time
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
 from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
@@ -29,7 +30,7 @@ from . import outbox, untrusted
 MAX_TEXT = 1500
 SUMMARY_TTL_S = 300
 MAX_CACHED_SUMMARIES = 256
-_summary_cache: dict[tuple[Any, ...], tuple[float, str]] = {}
+_summary_cache: dict[tuple[Any, ...], tuple[float, str, tuple[str, ...]]] = {}
 _UNSET: Any = ...
 
 
@@ -159,26 +160,86 @@ def _reply_snippet(message: dict | None) -> str | None:
     return None
 
 
-def _cache_get(key: tuple[Any, ...]) -> str | None:
+def _cache_get(key: tuple[Any, ...]) -> tuple[str, tuple[str, ...]] | None:
     now = time.time()
     entry = _summary_cache.get(key)
     if entry is None:
         return None
-    until, summary = entry
+    until, summary, refs = entry
     if until < now:
         _summary_cache.pop(key, None)
         return None
-    return summary
+    return summary, refs
 
 
-def _cache_put(key: tuple[Any, ...], summary: str) -> None:
+def _cache_put(key: tuple[Any, ...], summary: str, refs: tuple[str, ...] = ()) -> None:
     now = time.time()
-    for expired in [k for k, (until, _) in _summary_cache.items() if until < now]:
+    for expired in [k for k, (until, _, _) in _summary_cache.items() if until < now]:
         _summary_cache.pop(expired, None)
     if len(_summary_cache) >= MAX_CACHED_SUMMARIES:
         oldest = min(_summary_cache, key=lambda k: _summary_cache[k][0])
         _summary_cache.pop(oldest, None)
-    _summary_cache[key] = (now + SUMMARY_TTL_S, summary)
+    _summary_cache[key] = (now + SUMMARY_TTL_S, summary, refs)
+
+
+def consume_bound_refs(key: tuple[Any, ...]) -> tuple[str, ...] | None:
+    """Return and clear the resolved peer refs pinned during elicitation preview."""
+    entry = _summary_cache.pop(key, None)
+    if entry is None:
+        return None
+    until, _, refs = entry
+    if until < time.time() or not refs:
+        return None
+    return refs
+
+
+def send_key(
+    acct: str,
+    chat: str,
+    text: str,
+    reply_to: int | None,
+    topic: int | None,
+    silent: bool,
+    file_url: str | None,
+    file_content: str | None,
+    file_name: str | None,
+) -> tuple[Any, ...]:
+    content_hash = (
+        hashlib.sha256(file_content.encode()).hexdigest()
+        if file_content is not None
+        else None
+    )
+    return (
+        "send",
+        acct,
+        chat,
+        text,
+        reply_to,
+        topic,
+        silent,
+        file_url,
+        content_hash,
+        file_name,
+    )
+
+
+def edit_key(acct: str, chat: str, message_id: int, text: str) -> tuple[Any, ...]:
+    return ("edit", acct, chat, message_id, text)
+
+
+def delete_key(acct: str, chat: str, message_id: int) -> tuple[Any, ...]:
+    return ("delete", acct, chat, message_id)
+
+
+def forward_key(
+    acct: str,
+    from_chat: str,
+    message_id: int,
+    to_chat: str,
+    copy: bool,
+    silent: bool,
+) -> tuple[Any, ...]:
+    return ("forward", acct, from_chat, message_id, to_chat, copy, silent)
 
 
 def send_summary(
@@ -297,6 +358,20 @@ def forward_summary(
     return "\n".join(lines)
 
 
+async def _elicit_cached(
+    ctx: Context,
+    key: tuple[Any, ...],
+    build: Callable[[], Awaitable[tuple[str, tuple[str, ...]]]],
+) -> Elicit[Approval]:
+    if ctx.request_state is not None:
+        cached = _cache_get(key)
+        if cached is not None:
+            return Elicit(cached[0], Approval)
+    summary, refs = await build()
+    _cache_put(key, summary, refs)
+    return Elicit(summary, Approval)
+
+
 async def _ask_send(
     chat: str,
     text: str = "",
@@ -319,52 +394,69 @@ async def _ask_send(
     from . import tools
 
     acct = tools._resolve_account(account)
-    content_hash = (
-        hashlib.sha256(file_content.encode()).hexdigest()
-        if file_content is not None
-        else None
+    key = send_key(
+        acct, chat, text, reply_to, topic, silent, file_url, file_content, file_name
     )
-    key = (
-        "send",
-        acct,
-        chat,
-        text,
-        reply_to,
-        topic,
-        silent,
-        file_url,
-        content_hash,
-        file_name,
-    )
-    if ctx.request_state is not None:
-        cached = _cache_get(key)
-        if cached is not None:
-            return Elicit(cached, Approval)
-    chat_label, ref = await tools.describe_chat(
-        chat, strict=True, account=acct, resolve_remote=(reply_to is None)
-    )
-    reply_preview = None
-    if reply_to is not None:
-        reply_msg, dialog_title = await tools.fetch_message_snapshot(
-            ref, reply_to, account=acct
+
+    async def build() -> tuple[str, tuple[str, ...]]:
+        chat_label, ref = await tools.describe_chat(
+            chat, strict=True, account=acct, resolve_remote=(reply_to is None)
         )
-        reply_preview = _reply_snippet(reply_msg)
+        reply_preview = None
+        if reply_to is not None:
+            reply_msg, dialog_title = await tools.fetch_message_snapshot(
+                ref, reply_to, account=acct
+            )
+            reply_preview = _reply_snippet(reply_msg)
+            if dialog_title and tools.REF.match(chat_label):
+                chat_label = dialog_title
+        return (
+            send_summary(
+                chat_label,
+                text,
+                reply_to=reply_to,
+                reply_to_preview=reply_preview,
+                topic=topic,
+                silent=silent,
+                file_url=file_url,
+                file_content=file_content,
+                file_name=file_name,
+                account=acct if acct != tools.ACCOUNT else None,
+            ),
+            (ref,) if ref is not None else (),
+        )
+
+    return await _elicit_cached(ctx, key, build)
+
+
+async def _ask_message_action(
+    ctx: Context,
+    chat: str,
+    message_id: int,
+    account: str | None,
+    key: tuple[Any, ...],
+    render: Callable[[str, dict[str, Any] | None, str | None], str],
+) -> Elicit[Approval] | None:
+    if not asks(ctx):
+        return None
+    from . import tools
+
+    acct = tools._resolve_account(account)
+
+    async def build() -> tuple[str, tuple[str, ...]]:
+        chat_label, ref = await tools.describe_chat(
+            chat, strict=True, account=acct, resolve_remote=False
+        )
+        msg, dialog_title = await tools.fetch_message_snapshot(
+            ref, message_id, account=acct
+        )
         if dialog_title and tools.REF.match(chat_label):
             chat_label = dialog_title
-    summary = send_summary(
-        chat_label,
-        text,
-        reply_to=reply_to,
-        reply_to_preview=reply_preview,
-        topic=topic,
-        silent=silent,
-        file_url=file_url,
-        file_content=file_content,
-        file_name=file_name,
-        account=acct if acct != tools.ACCOUNT else None,
-    )
-    _cache_put(key, summary)
-    return Elicit(summary, Approval)
+        return render(chat_label, msg, acct if acct != tools.ACCOUNT else None), (
+            (ref,) if ref is not None else ()
+        )
+
+    return await _elicit_cached(ctx, key, build)
 
 
 async def _ask_edit(
@@ -374,32 +466,19 @@ async def _ask_edit(
     account: str | None = None,
     ctx: Context = _UNSET,
 ) -> Elicit[Approval] | None:
-    if not asks(ctx):
-        return None
     from . import tools
 
     acct = tools._resolve_account(account)
-    key = ("edit", acct, chat, message_id, text)
-    if ctx.request_state is not None:
-        cached = _cache_get(key)
-        if cached is not None:
-            return Elicit(cached, Approval)
-    chat_label, ref = await tools.describe_chat(
-        chat, strict=True, account=acct, resolve_remote=False
+    return await _ask_message_action(
+        ctx,
+        chat,
+        message_id,
+        account,
+        edit_key(acct, chat, message_id, text),
+        lambda label, msg, shown: edit_summary(
+            label, text, old_message=msg, account=shown
+        ),
     )
-    old_msg, dialog_title = await tools.fetch_message_snapshot(
-        ref, message_id, account=acct
-    )
-    if dialog_title and tools.REF.match(chat_label):
-        chat_label = dialog_title
-    summary = edit_summary(
-        chat_label,
-        text,
-        old_message=old_msg,
-        account=acct if acct != tools.ACCOUNT else None,
-    )
-    _cache_put(key, summary)
-    return Elicit(summary, Approval)
 
 
 async def _ask_delete(
@@ -408,31 +487,17 @@ async def _ask_delete(
     account: str | None = None,
     ctx: Context = _UNSET,
 ) -> Elicit[Approval] | None:
-    if not asks(ctx):
-        return None
     from . import tools
 
     acct = tools._resolve_account(account)
-    key = ("delete", acct, chat, message_id)
-    if ctx.request_state is not None:
-        cached = _cache_get(key)
-        if cached is not None:
-            return Elicit(cached, Approval)
-    chat_label, ref = await tools.describe_chat(
-        chat, strict=True, account=acct, resolve_remote=False
+    return await _ask_message_action(
+        ctx,
+        chat,
+        message_id,
+        account,
+        delete_key(acct, chat, message_id),
+        lambda label, msg, shown: delete_summary(label, message=msg, account=shown),
     )
-    msg, dialog_title = await tools.fetch_message_snapshot(
-        ref, message_id, account=acct
-    )
-    if dialog_title and tools.REF.match(chat_label):
-        chat_label = dialog_title
-    summary = delete_summary(
-        chat_label,
-        message=msg,
-        account=acct if acct != tools.ACCOUNT else None,
-    )
-    _cache_put(key, summary)
-    return Elicit(summary, Approval)
 
 
 async def _ask_forward(
@@ -449,30 +514,31 @@ async def _ask_forward(
     from . import tools
 
     acct = tools._resolve_account(account)
-    key = ("forward", acct, from_chat, message_id, to_chat, copy, silent)
-    if ctx.request_state is not None:
-        cached = _cache_get(key)
-        if cached is not None:
-            return Elicit(cached, Approval)
-    (from_label, from_ref), (to_label, _) = await asyncio.gather(
-        tools.describe_chat(from_chat, account=acct, resolve_remote=False),
-        tools.describe_chat(to_chat, strict=True, account=acct),
-    )
-    msg, dialog_title = await tools.fetch_message_snapshot(
-        from_ref, message_id, account=acct
-    )
-    if dialog_title and tools.REF.match(from_label):
-        from_label = dialog_title
-    summary = forward_summary(
-        from_label,
-        to_label,
-        copy=copy,
-        silent=silent,
-        message=msg,
-        account=acct if acct != tools.ACCOUNT else None,
-    )
-    _cache_put(key, summary)
-    return Elicit(summary, Approval)
+    key = forward_key(acct, from_chat, message_id, to_chat, copy, silent)
+
+    async def build() -> tuple[str, tuple[str, ...]]:
+        (from_label, from_ref), (to_label, to_ref) = await asyncio.gather(
+            tools.describe_chat(from_chat, account=acct, resolve_remote=False),
+            tools.describe_chat(to_chat, strict=True, account=acct),
+        )
+        msg, dialog_title = await tools.fetch_message_snapshot(
+            from_ref, message_id, account=acct
+        )
+        if dialog_title and tools.REF.match(from_label):
+            from_label = dialog_title
+        return (
+            forward_summary(
+                from_label,
+                to_label,
+                copy=copy,
+                silent=silent,
+                message=msg,
+                account=acct if acct != tools.ACCOUNT else None,
+            ),
+            (from_ref, to_ref) if from_ref is not None and to_ref is not None else (),
+        )
+
+    return await _elicit_cached(ctx, key, build)
 
 
 SendApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_send)]

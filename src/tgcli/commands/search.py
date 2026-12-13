@@ -38,8 +38,9 @@ async def fetch_search_all(tg, query: str, limit: int = 20) -> dict:
     denied = safety.denied_peers()
     messages = []
     more = False
+    scan_limit = min((limit + 1) * 10, max(limit + 1, 200)) if denied else limit + 1
     async for message in tg.iter_messages(
-        None, search=query, limit=limit + 1, wait_time=pace.INTERACTIVE_PAGE_WAIT
+        None, search=query, limit=scan_limit, wait_time=pace.INTERACTIVE_PAGE_WAIT
     ):
         chat_id = getattr(message, "chat_id", None)
         if chat_id is not None and chat_id in denied:
