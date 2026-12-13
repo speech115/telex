@@ -97,10 +97,6 @@ def _archive(name: str) -> Callable:
     return _lazy("tgcli.archive.handlers", name)
 
 
-def _args_only(check: Callable[[argparse.Namespace], None]) -> Hook:
-    return lambda parser, args: check(args)
-
-
 def _flag(name: str) -> Predicate:
     return lambda args: bool(getattr(args, name, None))
 

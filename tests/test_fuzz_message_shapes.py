@@ -188,3 +188,51 @@ def test_draft_custom_emoji_survive_any_entities(case):
     text, found = case
     rows = draft_custom_emoji(text, found)
     json.dumps(rows, ensure_ascii=False).encode("utf-8")
+    assert all(isinstance(item["id"], str) for item in rows)
+
+
+@DETERMINISTIC
+@given(
+    blocks=st.lists(
+        st.text(min_size=0, max_size=40),
+        min_size=1,
+        max_size=6,
+    ),
+    doc_ids=st.lists(
+        st.integers(min_value=1, max_value=(1 << 62)),
+        min_size=0,
+        max_size=4,
+        unique=True,
+    ),
+)
+def test_rich_message_projection_and_custom_emoji_ids_are_string_safe(blocks, doc_ids):
+    """Covers #622/#623 and dacb6be: RichMessage rendering and 64-bit emoji ids."""
+    from types import SimpleNamespace
+
+    from tgcli import rich_message
+
+    docs = [
+        types.Document(
+            id=did,
+            access_hash=1,
+            file_reference=b"",
+            date=None,
+            mime_type="application/pdf",
+            size=128,
+            dc_id=2,
+            attributes=[types.DocumentAttributeFilename(file_name=f"f{i}.pdf")],
+        )
+        for i, did in enumerate(doc_ids)
+    ]
+    rich = SimpleNamespace(
+        blocks=[types.PageBlockParagraph(text=types.TextPlain(text=b)) for b in blocks],
+        documents=docs,
+        photos=[],
+    )
+    rendered = rich_message.render_text(rich)
+    attachments = rich_message.extract_attachments(rich)
+    assert isinstance(rendered, str)
+    assert len(attachments) == len(docs)
+    for b in blocks:
+        if b.strip():
+            assert b.strip() in rendered

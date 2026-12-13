@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from hypothesis import settings, strategies as st
+from hypothesis import given, settings, strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
@@ -992,6 +992,83 @@ class CloneInitReplaceMachine(RuleBasedStateMachine):
 CloneInitReplaceMachine.TestCase.settings = settings(
     max_examples=40, stateful_step_count=8, derandomize=True, deadline=None
 )
+TestCloneInitReplace = CloneInitReplaceMachine.TestCase
+
+
+@given(
+    creator=st.booleans(),
+    preexisting_count=st.integers(min_value=1, max_value=3),
+    resume_marker=st.booleans(),
+)
+@settings(max_examples=20, derandomize=True, deadline=None)
+def test_planted_peer_refusal_on_clone_init_and_resume(
+    creator: bool, preexisting_count: int, resume_marker: bool
+):
+    """Restores c1448fa (#381): fresh init never adopts a planted dialog; resume
+    adopts only a single creator-owned peer matching the exact secret marker."""
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root / "config.toml").write_text(SAMPLE)
+        patch = pytest.MonkeyPatch()
+        patch.setenv("TGCLI_CONFIG", str(root / "config.toml"))
+        patch.setenv("TGCLI_STATE_DIR", str(root / "state"))
+        patch.delenv("TGCLI_READONLY", raising=False)
+        try:
+            marker = f"tgcli-clone-{state.clone_id(42, 123, 'broadcast')[:12]}-secret"
+            planted = [
+                SimpleNamespace(
+                    entity=types.Channel(
+                        id=700 + i,
+                        title=marker,
+                        photo=types.ChatPhotoEmpty(),
+                        date=None,
+                        broadcast=True,
+                        creator=creator,
+                    )
+                )
+                for i in range(preexisting_count)
+            ]
+
+            class PlantedClient(CloneInitClient):
+                async def iter_dialogs(self):
+                    for item in planted:
+                        yield item
+
+            client = PlantedClient()
+            make_session_fake(patch, client)
+            if resume_marker:
+                seeded = state.CloneState(
+                    account_user_id=42,
+                    source_peer_id=123,
+                    source_title="Source channel",
+                    source_kind="broadcast",
+                    destination_kind="broadcast",
+                    creation_marker=marker,
+                    created_at="2026-01-01T00:00:00+00:00",
+                )
+                state.save(seeded)
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                code = main(["clone", "init", "@source", "--json"])
+            loaded = state.load(state.clone_id(42, 123, "broadcast"))
+            if not resume_marker:
+                assert code == 0
+                assert loaded is not None
+                assert loaded.destination_peer_id not in {
+                    700 + i for i in range(preexisting_count)
+                }
+            elif creator and preexisting_count == 1:
+                assert code == 0
+                assert loaded is not None
+                assert loaded.destination_peer_id == 700
+            else:
+                assert code == 2
+                assert loaded is not None
+                assert loaded.destination_peer_id is None
+        finally:
+            patch.undo()
 
 
 @pytest.mark.parametrize(

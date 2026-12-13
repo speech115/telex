@@ -425,3 +425,22 @@ def test_a_prefix_moves_every_entity_by_its_length_in_utf16_units(text, prefix, 
     assert [e.offset for e in entities] == [o for o, _ in spans]
     if not prefix:
         assert shifted == (entities or None)
+
+
+@settings(max_examples=25, derandomize=True, deadline=None)
+@given(garbage=st.lists(st.binary(min_size=0, max_size=64), min_size=1, max_size=4))
+def test_clone_status_survives_arbitrary_corrupt_slot_files(garbage):
+    """Covers #376: probe_path and status never crash on 0-byte or corrupt .db files."""
+    import tempfile
+    from pathlib import Path
+
+    from tgcli.clone import statedb
+
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        for idx, blob in enumerate(garbage):
+            p = root / f"slot_{idx}.db"
+            p.write_bytes(blob)
+            report = statedb.probe_path(p)
+            assert isinstance(report, dict)
+            assert "integrity" in report

@@ -353,6 +353,82 @@ def test_a_usage_error_found_after_parsing_is_still_one_json_document(
     assert (row["exit_code"], row["error"]) == (1, "USAGE")
 
 
+@settings(
+    max_examples=40, derandomize=True, deadline=None, suppress_health_check=FIXTURES_OK
+)
+@given(
+    bad_limit=st.integers(min_value=-1000, max_value=-1),
+    cmd=st.sampled_from(
+        [
+            ["dialogs"],
+            ["read", "@chat"],
+            ["search", "@chat", "needle"],
+            ["archive", "search", "needle"],
+        ]
+    ),
+)
+def test_negative_limit_is_rejected_before_telegram(
+    bad_limit, cmd, monkeypatch, capsys
+):
+    """Covers #393: negative --limit exits blocked/usage without touching Telegram."""
+    monkeypatch.setattr(cli, "_execute", _refuse)
+    _fresh(capsys)
+    code = main([*cmd, "--limit", str(bad_limit), "--json"])
+    out, _ = capsys.readouterr()
+    assert code in (1, 2)
+    assert "error" in json.loads(out)
+
+
+@settings(max_examples=40, derandomize=True, deadline=None)
+@given(
+    rids=st.lists(
+        st.integers(min_value=1, max_value=10**9), min_size=1, max_size=5, unique=True
+    ),
+    duplicate_with_conflict=st.booleans(),
+)
+def test_confirm_confirmed_ids_handles_duplicates_fail_closed(
+    rids, duplicate_with_conflict
+):
+    """Covers #390: conflicting duplicate UpdateMessageID raises PolicyError."""
+    import pytest
+    from telethon.tl import types as tl_types
+
+    from tgcli import confirm
+    from tgcli.errors import PolicyError
+
+    updates = [
+        tl_types.UpdateMessageID(id=100 + i, random_id=rid)
+        for i, rid in enumerate(rids)
+    ]
+    if duplicate_with_conflict:
+        updates.append(tl_types.UpdateMessageID(id=9999, random_id=rids[0]))
+    response = tl_types.Updates(updates=updates, users=[], chats=[], date=None, seq=0)
+    if duplicate_with_conflict:
+        with pytest.raises(PolicyError):
+            confirm.confirmed_ids(response, rids, what="test")
+    else:
+        assert confirm.confirmed_ids(response, rids, what="test") == [
+            100 + i for i in range(len(rids))
+        ]
+
+
+@settings(max_examples=40, derandomize=True, deadline=None)
+@given(
+    extra_none_key=st.text(min_size=1, max_size=10),
+)
+def test_mcp_prune_preserves_empty_result_lists(extra_none_key):
+    """Covers #630: tools.prune keeps KEEP_EMPTY_LISTS while dropping Nones."""
+    from telex_mcp import tools as mcp_tools
+
+    for key in mcp_tools.KEEP_EMPTY_LISTS:
+        if extra_none_key == key:
+            continue
+        payload = {key: [], extra_none_key: None}
+        pruned = mcp_tools.prune(payload)
+        assert key in pruned and pruned[key] == []
+        assert extra_none_key not in pruned
+
+
 def _parsers(parser):
     yield parser
     for action in parser._actions:

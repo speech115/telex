@@ -240,17 +240,20 @@ def _error_json_line(err: TgcliError) -> str:
     return output._json_line(payload)
 
 
-def run_parsed_json(
+def _run_command(
     args: argparse.Namespace,
     spec: registry.Command,
     parser: argparse.ArgumentParser,
     *,
     config=None,
-    raw: bool = False,
-) -> dict:
-    """Direct `--json` execution for pre-parsed kept reads inside `tg-serve`."""
+    direct_json: bool = False,
+) -> tuple[int, dict | None, TgcliError | None, str]:
+    """Execute one prepared command, logging invocation metadata in finally."""
     _apply_global_defaults(args)
     pace.reset(getattr(args, "max_runtime", None))
+    verbose_diagnostics = (
+        _enable_verbose_diagnostics() if not direct_json and args.verbose else []
+    )
     started = time.monotonic()
     exit_code = 1
     error_code = None
@@ -259,122 +262,47 @@ def run_parsed_json(
     result_data: dict | None = None
     envelope: TgcliError | None = None
     stdout_text = ""
-    err_buf = io.StringIO()
-    with output.redirect_stderr(err_buf):
-        try:
-            with deadline.armed(args.timeout):
-                preflight.prepare(parser, args, spec)
-                data = _execute(args, spec, config=config)
-            result_data = data
-            if not raw:
-                stdout_text = output._json_line(data)
-            exit_code = 0
-        except SystemExit:
-            error_code = "USAGE"
-            exit_code = 1
-            envelope = UsageError("invalid arguments")
-        except PartialFailure as err:
-            error_code = err.code
-            exit_code = err.exit_code
-            retry_after = err.cause.details.get("retry_after")
-            stdout_text = output._json_line(err.data)
-        except deadline.AlarmFired:
-            envelope = CommandTimeoutError("invocation deadline exceeded")
-            error_code = envelope.code
-            exit_code = envelope.exit_code
-        except TgcliError as err:
-            error_code = err.code
-            error_site = _error_site(err)
-            exit_code = err.exit_code
-            retry_after = err.details.get("retry_after")
-            envelope = err
-        except Exception as err:
-            error_code = "RUNTIME"
-            error_site, error_type = _error_site(err), type(err).__name__
-            exit_code = 1
-            envelope = TgcliError(str(err) or type(err).__name__)
-        except BaseException as err:
-            interrupted = isinstance(err, KeyboardInterrupt)
-            error_code = "INTERRUPTED" if interrupted else "UNHANDLED"
-            exit_code = 130 if interrupted else 1
-            raise
-        finally:
-            duration_ms = int((time.monotonic() - started) * 1000)
-            if envelope is not None:
-                line = _error_json_line(envelope)
-                stdout_text = line
-                err_buf.write(line)
-            stop_reason = None
-            if isinstance(result_data, dict):
-                stop_reason = result_data.get("stop_reason")
-            invocations.log_invocation(
-                command=command_path(parser, args),
-                account=args.account,
-                role=getattr(args, "session_role", None),
-                exit_code=exit_code,
-                error=error_code,
-                error_site=error_site,
-                error_type=error_type,
-                duration_ms=duration_ms,
-                retry_after=retry_after,
-                stop_reason=stop_reason,
-            )
-    err_text = err_buf.getvalue()
-    if raw and exit_code == 0:
-        reply: dict = {"exit_code": 0, "data": result_data}
-        if err_text:
-            reply["stderr"] = err_text
-        return reply
-    return {"exit_code": exit_code, "stdout": stdout_text, "stderr": err_text}
-
-
-def main(
-    argv: list[str] | None = None, *, parser: argparse.ArgumentParser | None = None
-) -> int:
-    """Run one invocation. `tg-serve` passes the parser it built once."""
-    parser = parser or shared_tree()
-    parsed = _parse(parser, argv)
-    if isinstance(parsed, int):
-        return parsed
-    args = parsed
-    spec = registry.lookup(args)
-    _apply_global_defaults(args)
-
-    pace.reset(getattr(args, "max_runtime", None))
-    verbose_diagnostics = _enable_verbose_diagnostics() if args.verbose else []
-    started = time.monotonic()
-    exit_code = 1
-    error_code = None
-    error_site = error_type = None
-    retry_after = None
-    result_data: dict | None = None
-    envelope: TgcliError | None = None
     try:
-        with _honest_termination():
+        term = contextlib.nullcontext() if direct_json else _honest_termination()
+        with term:
             with deadline.armed(args.timeout):
                 preflight.prepare(parser, args, spec)
-                data = _execute(args, spec)
+                data = (
+                    _execute(args, spec, config=config)
+                    if config is not None
+                    else _execute(args, spec)
+                )
             result_data = data
-            _emit(args, spec, data)
+            if not direct_json:
+                _emit(args, spec, data)
             exit_code = 0
     except SystemExit:
         error_code = "USAGE"
         exit_code = 1
-        if args.json:
+        if direct_json or args.json:
             envelope = UsageError("invalid arguments")
-    except BrokenPipeError:
-        _silence_stdout()
-        error_code = "BROKEN_PIPE"
-        exit_code = 0
+    except BrokenPipeError as err:
+        if direct_json:
+            error_code = "RUNTIME"
+            error_site, error_type = _error_site(err), type(err).__name__
+            exit_code = 1
+            envelope = TgcliError(str(err) or type(err).__name__)
+        else:
+            _silence_stdout()
+            error_code = "BROKEN_PIPE"
+            exit_code = 0
     except PartialFailure as err:
         error_code = err.code
         exit_code = err.exit_code
         retry_after = err.cause.details.get("retry_after")
-        with _tolerate_hangup():
-            if args.json:
-                output.emit_json(err.data)
-            else:
-                output.emit_error(err, as_json=False)
+        if direct_json:
+            stdout_text = output._json_line(err.data)
+        else:
+            with _tolerate_hangup():
+                if args.json:
+                    output.emit_json(err.data)
+                else:
+                    output.emit_error(err, as_json=False)
     except deadline.AlarmFired:
         envelope = CommandTimeoutError("invocation deadline exceeded")
         error_code = envelope.code
@@ -393,7 +321,7 @@ def main(
         error_code = "RUNTIME"
         error_site, error_type = _error_site(err), type(err).__name__
         exit_code = 1
-        if args.verbose:
+        if not direct_json and args.verbose:
             import traceback
 
             sys.stderr.write(mask_phones_in_text(traceback.format_exc()))
@@ -405,19 +333,19 @@ def main(
         raise
     finally:
         duration_ms = int((time.monotonic() - started) * 1000)
-        if args.verbose:
+        if not direct_json and args.verbose:
             _logger().debug(
                 "completed command=%s exit_code=%s duration_ms=%s",
                 args.command,
                 exit_code,
                 duration_ms,
             )
-        if envelope is not None:
+        if not direct_json and envelope is not None:
             with _tolerate_hangup():
                 output.emit_error(envelope, as_json=args.json)
-        stop_reason = None
-        if isinstance(result_data, dict):
-            stop_reason = result_data.get("stop_reason")
+        stop_reason = (
+            result_data.get("stop_reason") if isinstance(result_data, dict) else None
+        )
         invocations.log_invocation(
             command=command_path(parser, args),
             account=args.account,
@@ -430,7 +358,50 @@ def main(
             retry_after=retry_after,
             stop_reason=stop_reason,
         )
-        _restore_diagnostics(verbose_diagnostics)
+        if verbose_diagnostics:
+            _restore_diagnostics(verbose_diagnostics)
+    return exit_code, result_data, envelope, stdout_text
+
+
+def run_parsed_json(
+    args: argparse.Namespace,
+    spec: registry.Command,
+    parser: argparse.ArgumentParser,
+    *,
+    config=None,
+    raw: bool = False,
+) -> dict:
+    """Direct `--json` execution for pre-parsed kept reads inside `tg-serve`."""
+    err_buf = io.StringIO()
+    with output.redirect_stderr(err_buf):
+        exit_code, result_data, envelope, stdout_text = _run_command(
+            args, spec, parser, config=config, direct_json=True
+        )
+        if envelope is not None:
+            line = _error_json_line(envelope)
+            stdout_text = line
+            err_buf.write(line)
+        elif exit_code == 0 and not raw:
+            stdout_text = output._json_line(result_data)
+    err_text = err_buf.getvalue()
+    if raw and exit_code == 0:
+        reply: dict = {"exit_code": 0, "data": result_data}
+        if err_text:
+            reply["stderr"] = err_text
+        return reply
+    return {"exit_code": exit_code, "stdout": stdout_text, "stderr": err_text}
+
+
+def main(
+    argv: list[str] | None = None, *, parser: argparse.ArgumentParser | None = None
+) -> int:
+    """Run one invocation. `tg-serve` passes the parser it built once."""
+    parser = parser or shared_tree()
+    parsed = _parse(parser, argv)
+    if isinstance(parsed, int):
+        return parsed
+    spec = registry.lookup(parsed)
+    exit_code, _, _, _ = _run_command(parsed, spec, parser, direct_json=False)
     return exit_code
 
 
