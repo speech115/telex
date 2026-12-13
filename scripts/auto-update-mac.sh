@@ -1,6 +1,7 @@
 #!/bin/bash
 set -uo pipefail
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export TGCLI_AUTO_UPDATE=0
 UV_BIN=$(command -v uv || printf '%s' "$HOME/.local/bin/uv")
 
 if [ -n "${TELEX_MAC_REPO:-}" ]; then
@@ -51,6 +52,7 @@ ship() {
          --constraints "$tmp/constraints.txt" "tgcli[fast] @ git+file://$REPO@$1" \
     && install_native_shim "$1" \
     && git -C "$REPO" show "$1:SKILL.md" >"$SKILL.tmp" && mv "$SKILL.tmp" "$SKILL" \
+    && ln -sfn "$REPO/scripts/auto-update-mac.sh" "$(dirname "$DEPLOYED")/auto-update" \
     && echo "$1" >"$DEPLOYED"
   rc=$?
   rm -rf "$tmp"
@@ -102,6 +104,8 @@ check_ci_green() {
 if [ -d "$LOCK" ] && [ -n "$(find "$LOCK" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then rmdir "$LOCK"; fi
 mkdir "$LOCK" 2>/dev/null || exit 0
 trap 'rmdir "$LOCK"' EXIT
+
+ln -sfn "$REPO/scripts/auto-update-mac.sh" "$(dirname "$DEPLOYED")/auto-update" 2>/dev/null || true
 
 head=$(cat "$DEPLOYED" 2>/dev/null || true)
 remote_sha=$(git -C "$REPO" ls-remote --heads origin main 2>/dev/null | awk '{print $1}') || exit 0

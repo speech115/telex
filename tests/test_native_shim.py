@@ -317,3 +317,52 @@ def test_native_shim_returns_timeout_instead_of_double_exec_on_recv_timeout(shim
             t.join(timeout=2.0)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_native_shim_lazy_auto_update_detaches_throttles_and_honors_disable(
+    shim_bin: Path, env: Path
+):
+    state = env / "state"
+    stub = _make_fallback_stub(env)
+    marker = env / "updater.log"
+    updater = state / "auto-update"
+    updater.write_text(f"#!/bin/sh\nsleep 0.3\necho ran >> {marker}\n")
+    updater.chmod(0o755)
+    base_env = {**os.environ, "TGCLI_STATE_DIR": str(state), "TGCLI_PY_BIN": str(stub)}
+
+    disabled = subprocess.run(
+        [str(shim_bin), "--version"],
+        capture_output=True,
+        text=True,
+        env={**base_env, "TGCLI_AUTO_UPDATE": "0"},
+        timeout=5.0,
+    )
+    assert disabled.returncode == 42
+    assert not (state / "auto-update.stamp").exists()
+
+    t0 = time.monotonic()
+    first = subprocess.run(
+        [str(shim_bin), "--version"],
+        capture_output=True,
+        text=True,
+        env=base_env,
+        timeout=5.0,
+    )
+    elapsed = time.monotonic() - t0
+    assert first.returncode == 42
+    assert elapsed < 0.25, f"shim blocked on background updater ({elapsed:.2f}s)"
+    assert (state / "auto-update.stamp").exists()
+
+    second = subprocess.run(
+        [str(shim_bin), "--version"],
+        capture_output=True,
+        text=True,
+        env=base_env,
+        timeout=5.0,
+    )
+    assert second.returncode == 42
+
+    deadline = time.monotonic() + 3.0
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert marker.read_text().splitlines() == ["ran"]

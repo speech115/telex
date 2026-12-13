@@ -392,7 +392,54 @@ def _emit(reply: dict) -> int:
     return int(reply["exit_code"])
 
 
+AUTO_UPDATE_INTERVAL_SECONDS = 600
+
+
+def _maybe_auto_update() -> None:
+    if os.environ.get("TGCLI_AUTO_UPDATE") == "0":
+        return
+    interval = AUTO_UPDATE_INTERVAL_SECONDS
+    raw = os.environ.get("TGCLI_AUTO_UPDATE_INTERVAL")
+    if raw:
+        try:
+            interval = int(raw)
+        except ValueError:
+            pass
+    if interval <= 0:
+        return
+    root = state_dir()
+    stamp = root / "auto-update.stamp"
+    try:
+        if time.time() - stamp.stat().st_mtime < interval:
+            return
+    except OSError:
+        pass
+    updater = root / "auto-update"
+    if not (updater.is_file() and os.access(updater, os.X_OK)):
+        return
+    try:
+        fd = os.open(stamp, os.O_CREAT | os.O_WRONLY, 0o600)
+        os.close(fd)
+        os.utime(stamp, None)
+    except OSError:
+        pass
+    try:
+        import subprocess
+
+        subprocess.Popen(
+            [str(updater)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError:
+        pass
+
+
 def entrypoint() -> None:
+    _maybe_auto_update()
     try:
         code = try_kept(sys.argv[1:])
     except KeyboardInterrupt:
