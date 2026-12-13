@@ -134,7 +134,14 @@ def _ensure_indexes(conn: sqlite3.Connection) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(sync_state)").fetchall()}
     need_indexes = not (_INDEXES.keys() <= existing)
     need_channel_pts = "channel_pts" not in cols
-    if not need_indexes and not need_channel_pts:
+    need_fts_align = (
+        conn.execute(
+            "SELECT 1 FROM messages_fts "
+            "WHERE rowid > COALESCE((SELECT MAX(rowid) FROM messages), 0) LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+    if not need_indexes and not need_channel_pts and not need_fts_align:
         return
     with conn:
         if need_channel_pts:
@@ -142,6 +149,21 @@ def _ensure_indexes(conn: sqlite3.Connection) -> None:
         if need_indexes:
             for statement in _INDEX_SQL:
                 conn.execute(statement)
+        if need_fts_align:
+            conn.execute("DELETE FROM messages_fts")
+            conn.execute(
+                "INSERT INTO messages_fts("
+                "rowid, text, transcript, peer_id, message_id) "
+                "SELECT m.rowid, tgcli_fold_yo(COALESCE(m.text, '')), "
+                "CASE WHEN t.text IS NOT NULL AND t.text != '' "
+                "THEN tgcli_fold_yo(t.text) "
+                "WHEN t.status = 'no_transcript' THEN ? ELSE '' END, "
+                "m.peer_id, m.message_id "
+                "FROM messages AS m "
+                "LEFT JOIN transcripts AS t "
+                "ON t.peer_id = m.peer_id AND t.message_id = m.message_id",
+                (NO_TRANSCRIPT_MARKER,),
+            )
 
 
 def fold_yo(text: str) -> str:
@@ -177,6 +199,7 @@ def connect(path: Path, *, verify: bool = True) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000)
     conn.row_factory = sqlite3.Row
     conn.create_function("tgcli_casefold", 1, _casefold)
+    conn.create_function("tgcli_fold_yo", 1, fold_yo)
     try:
         conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
         conn.execute(f"PRAGMA journal_mode={_JOURNAL_MODE}")

@@ -255,6 +255,14 @@ async def _exec(
     finally:
         if conn.in_transaction:
             conn.rollback()
+    msg_n = int(conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0])
+    fts_n = int(conn.execute("SELECT COUNT(*) FROM messages_fts").fetchone()[0])
+    assert msg_n == fts_n, f"FTS5 count drift: messages={msg_n} fts={fts_n}"
+    unaligned = conn.execute(
+        "SELECT 1 FROM messages m LEFT JOIN messages_fts f ON f.rowid = m.rowid "
+        "WHERE f.rowid IS NULL LIMIT 1"
+    ).fetchone()
+    assert unaligned is None, "FTS5 rowid drift from messages.rowid"
     return summary(conn), server.operations
 
 

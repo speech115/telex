@@ -26,32 +26,74 @@ def _transcript_text(conn: sqlite3.Connection, peer_id: int, message_id: int) ->
 
 
 def replace_fts_row(
-    conn: sqlite3.Connection, peer_id: int, message_id: int, text: str | None
+    conn: sqlite3.Connection,
+    peer_id: int,
+    message_id: int,
+    text: str | None,
+    *,
+    rowid: int | None = None,
 ) -> None:
     """Replace one FTS row without dropping its stored transcript."""
-    conn.execute(
-        "DELETE FROM messages_fts WHERE peer_id = ? AND message_id = ?",
-        (peer_id, message_id),
-    )
-    conn.execute(
-        "INSERT INTO messages_fts(text, transcript, peer_id, message_id) "
-        "VALUES (?, ?, ?, ?)",
-        (
-            fold_yo(text or ""),
-            _transcript_text(conn, peer_id, message_id),
-            peer_id,
-            message_id,
-        ),
-    )
+    if rowid is None:
+        msg = conn.execute(
+            "SELECT rowid FROM messages WHERE peer_id = ? AND message_id = ?",
+            (peer_id, message_id),
+        ).fetchone()
+        rowid = int(msg["rowid"]) if msg is not None else None
+    insert_rowid: int | None = None
+    if rowid is not None:
+        existing_fts = conn.execute(
+            "SELECT peer_id, message_id FROM messages_fts WHERE rowid = ?",
+            (rowid,),
+        ).fetchone()
+        if (
+            existing_fts is not None
+            and int(existing_fts["peer_id"]) == peer_id
+            and int(existing_fts["message_id"]) == message_id
+        ):
+            conn.execute("DELETE FROM messages_fts WHERE rowid = ?", (rowid,))
+            insert_rowid = rowid
+        else:
+            conn.execute(
+                "DELETE FROM messages_fts WHERE peer_id = ? AND message_id = ?",
+                (peer_id, message_id),
+            )
+            if existing_fts is None:
+                insert_rowid = rowid
+    else:
+        conn.execute(
+            "DELETE FROM messages_fts WHERE peer_id = ? AND message_id = ?",
+            (peer_id, message_id),
+        )
+    transcript = _transcript_text(conn, peer_id, message_id)
+    folded = fold_yo(text or "")
+    if insert_rowid is not None:
+        conn.execute(
+            "INSERT INTO messages_fts(rowid, text, transcript, peer_id, message_id) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (insert_rowid, folded, transcript, peer_id, message_id),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO messages_fts(text, transcript, peer_id, message_id) "
+            "VALUES (?, ?, ?, ?)",
+            (folded, transcript, peer_id, message_id),
+        )
 
 
 def refresh_fts_row(conn: sqlite3.Connection, peer_id: int, message_id: int) -> None:
     """Rebuild one FTS row from the stored message text and transcript."""
     message = conn.execute(
-        "SELECT text FROM messages WHERE peer_id = ? AND message_id = ?",
+        "SELECT rowid, text FROM messages WHERE peer_id = ? AND message_id = ?",
         (peer_id, message_id),
     ).fetchone()
-    replace_fts_row(conn, peer_id, message_id, message["text"] if message else "")
+    replace_fts_row(
+        conn,
+        peer_id,
+        message_id,
+        message["text"] if message else "",
+        rowid=int(message["rowid"]) if message else None,
+    )
 
 
 def ensure_transcript_queue(

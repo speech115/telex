@@ -48,21 +48,39 @@ def upsert_message(
         from_id = int(from_block["id"])
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     existing = conn.execute(
-        "SELECT payload, edited_at FROM messages WHERE peer_id = ? AND message_id = ?",
+        "SELECT rowid, payload, edited_at FROM messages "
+        "WHERE peer_id = ? AND message_id = ?",
         (peer_id, message_id),
     ).fetchone()
     if existing is None:
-        conn.execute(
+        cur = conn.execute(
             "INSERT INTO messages("
             "peer_id, message_id, date, from_id, text, edited_at, payload"
             ") VALUES (?, ?, ?, ?, ?, ?, ?)",
             (peer_id, message_id, date, from_id, text, edited_at, body),
         )
-        conn.execute(
-            "INSERT INTO messages_fts(text, transcript, peer_id, message_id) "
-            "VALUES (?, '', ?, ?)",
-            (fold_yo(text or ""), peer_id, message_id),
+        msg_rowid = cur.lastrowid
+        occupied = (
+            conn.execute(
+                "SELECT 1 FROM messages_fts WHERE rowid = ?", (msg_rowid,)
+            ).fetchone()
+            is not None
+            if msg_rowid is not None
+            else True
         )
+        if not occupied:
+            conn.execute(
+                "INSERT INTO messages_fts("
+                "rowid, text, transcript, peer_id, message_id"
+                ") VALUES (?, ?, '', ?, ?)",
+                (msg_rowid, fold_yo(text or ""), peer_id, message_id),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO messages_fts(text, transcript, peer_id, message_id) "
+                "VALUES (?, '', ?, ?)",
+                (fold_yo(text or ""), peer_id, message_id),
+            )
     if existing is None or existing["payload"] == body:
         if media_kind in TRANSCRIBABLE_MEDIA_KINDS:
             transcripts_mod.ensure_transcript_queue(
@@ -77,7 +95,19 @@ def upsert_message(
         if incoming_edited is None or incoming_edited < existing_edited:
             return "unchanged"
     recorded_at = datetime.now(UTC).isoformat()
-    rev_key = existing["edited_at"] or recorded_at
+    base_rev_key = existing["edited_at"] or recorded_at
+    rev_key = base_rev_key
+    seq = 0
+    while True:
+        prior = conn.execute(
+            "SELECT payload FROM revisions "
+            "WHERE peer_id = ? AND message_id = ? AND edited_at = ?",
+            (peer_id, message_id, rev_key),
+        ).fetchone()
+        if prior is None or prior["payload"] == existing["payload"]:
+            break
+        seq += 1
+        rev_key = f"{base_rev_key}#{recorded_at}#{seq}"
     conn.execute(
         "INSERT OR IGNORE INTO revisions("
         "peer_id, message_id, edited_at, payload, recorded_at"
@@ -89,7 +119,9 @@ def upsert_message(
         "payload = ? WHERE peer_id = ? AND message_id = ?",
         (date, from_id, text, edited_at, body, peer_id, message_id),
     )
-    transcripts_mod.replace_fts_row(conn, peer_id, message_id, text)
+    transcripts_mod.replace_fts_row(
+        conn, peer_id, message_id, text, rowid=int(existing["rowid"])
+    )
     if media_kind in TRANSCRIBABLE_MEDIA_KINDS:
         transcripts_mod.ensure_transcript_queue(
             conn, peer_id, message_id, media_kind=media_kind
