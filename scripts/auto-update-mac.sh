@@ -81,24 +81,47 @@ prune_gone_branches() {
   git -C "$REPO" worktree prune 2>/dev/null || true
 }
 
+check_ci_green() {
+  local sha="$1" json=""
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    json=$(gh api "repos/speech115/telex/commits/$sha/check-runs" 2>/dev/null) || json=""
+  fi
+  if [ -z "$json" ]; then
+    json=$(curl -fsSL -H "Accept: application/vnd.github+json" \
+      "https://api.github.com/repos/speech115/telex/commits/$sha/check-runs" 2>/dev/null) || return 1
+  fi
+  printf '%s' "$json" | jq -er '
+    [.check_runs[]
+      | select(.name=="checks" or .name=="test")
+      | select(.status=="completed" and .conclusion=="success")
+      | .name] | unique | length == 2' >/dev/null 2>&1
+}
+
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 
 if [ -d "$LOCK" ] && [ -n "$(find "$LOCK" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then rmdir "$LOCK"; fi
 mkdir "$LOCK" 2>/dev/null || exit 0
 trap 'rmdir "$LOCK"' EXIT
 
+head=$(cat "$DEPLOYED" 2>/dev/null || true)
+remote_sha=$(git -C "$REPO" ls-remote --heads origin main 2>/dev/null | awk '{print $1}') || exit 0
+[ -n "$remote_sha" ] || exit 0
+if [ "$head" = "$remote_sha" ] && [ "$(git -C "$REPO" rev-parse main 2>/dev/null || true)" = "$remote_sha" ]; then
+  rm -f "$SKIPS"
+  exit 0
+fi
+
 git -C "$REPO" fetch --prune -q origin 2>/dev/null || exit 0
-[ "$(git -C "$REPO" branch --show-current)" = main ] && git -C "$REPO" merge -q --ff-only origin/main
+if [ "$(git -C "$REPO" branch --show-current)" = main ]; then
+  git -c core.hooksPath=/dev/null -C "$REPO" merge -q --ff-only origin/main 2>/dev/null || true
+fi
 prune_gone_branches
-head=$(cat "$DEPLOYED" 2>/dev/null)
-target=$(git -C "$REPO" rev-parse origin/main)
+target=$(git -C "$REPO" rev-parse origin/main 2>/dev/null) || exit 0
 [ "$head" = "$target" ] && { rm -f "$SKIPS"; exit 0; }
 skip() { log "skip $(short "$target"): $*"; exit 0; }
-[ "$(cat "$BAD" 2>/dev/null)" = "$target" ] && skip "failed its smoke test before"
+[ "$(cat "$BAD" 2>/dev/null || true)" = "$target" ] && skip "failed its smoke test before"
 
-green=$(gh api "repos/speech115/telex/commits/$target/check-runs" \
-  --jq '[.check_runs[] | select(.name=="checks" or .name=="test") | select(.status=="completed" and .conclusion=="success") | .name] | unique | length' 2>/dev/null)
-[ "$green" = 2 ] || skip "checks and test not both green yet (${green:-gh failed})"
+check_ci_green "$target" || skip "checks and test not both green yet"
 
 waited=0
 while running_tg >/dev/null && [ "$waited" -lt "$QUIET_WAIT" ]; do sleep 2; waited=$((waited + 2)); done
