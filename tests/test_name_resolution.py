@@ -21,10 +21,6 @@ USER_ID = 4242
 CHANNEL_ID = 777
 
 
-def _user() -> types.User:
-    return types.User(USER_ID, access_hash=42, first_name="Fixture", last_name="Person")
-
-
 def _private_channel() -> types.Channel:
     return types.Channel(
         CHANNEL_ID, NAME, types.ChatPhotoEmpty(), DATE, access_hash=77, broadcast=True

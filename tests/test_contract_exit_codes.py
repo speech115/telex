@@ -62,41 +62,27 @@ def env(tmp_path, monkeypatch):
     (state / "sessions").mkdir(parents=True)
     monkeypatch.setenv("TGCLI_CONFIG", str(config_path))
     monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
-    monkeypatch.delenv("TGCLI_READONLY", raising=False)
-    monkeypatch.delenv("TGCLI_NO_SEND", raising=False)
     return {"config": config_path, "state": state}
 
 
-def _error_code(stream: str) -> str:
-    return json.loads(stream)["error"]["code"]
-
-
-def _stdout_error(stream: str) -> str:
-    return json.loads(stream)["error"]["code"]
-
-
-def test_unknown_alias_lookup_is_exit_4(env, capsys):
-    """`accounts show|remove` look up a registry entry."""
-    assert main(["accounts", "show", "ghost", "--json"]) == 4
+@pytest.mark.parametrize(
+    ("argv", "exit_code", "error_code"),
+    [
+        (["accounts", "show", "ghost", "--json"], 4, "NOT_FOUND"),
+        (["doctor", "--account", "ghost", "--json"], 3, "CONFIG"),
+        (
+            ["accounts", "remove", "main", "--confirm", "--readonly", "--json"],
+            2,
+            "BLOCKED",
+        ),
+    ],
+    ids=["unknown-alias", "unknown-account", "readonly-mutation"],
+)
+def test_error_exit_codes_and_streams(env, capsys, argv, exit_code, error_code):
+    assert main(argv) == exit_code
     captured = capsys.readouterr()
     assert captured.out == captured.err
-    assert _stdout_error(captured.out) == _error_code(captured.err) == "NOT_FOUND"
-
-
-def test_unknown_account_resolution_is_exit_3(env, capsys):
-    """`--account` resolves the operating context (CONTRACT §4, doctor rule)."""
-    assert main(["doctor", "--account", "ghost", "--json"]) == 3
-    captured = capsys.readouterr()
-    assert captured.out == captured.err
-    assert _stdout_error(captured.out) == _error_code(captured.err) == "CONFIG"
-
-
-def test_readonly_mutation_is_exit_2(env, capsys):
-    args = ["accounts", "remove", "main", "--confirm", "--readonly", "--json"]
-    assert main(args) == 2
-    captured = capsys.readouterr()
-    assert captured.out == captured.err
-    assert _stdout_error(captured.out) == _error_code(captured.err) == "BLOCKED"
+    assert json.loads(captured.out)["error"]["code"] == error_code
 
 
 def test_package_version_matches_pyproject():

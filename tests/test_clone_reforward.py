@@ -50,10 +50,6 @@ def _fwd(**fields):
     return types.MessageFwdHeader(**fields)
 
 
-def _photo(photo_id=7, spoiler=False):
-    return types.MessageMediaPhoto(photo=types.PhotoEmpty(id=photo_id), spoiler=spoiler)
-
-
 class FakeTg:
     def __init__(self, *, group=None, get_entity_error=None, search_results=()):
         self.group = group
