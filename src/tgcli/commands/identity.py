@@ -3,7 +3,7 @@
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
-from tgcli import chatref
+from tgcli import chatref, safety
 from tgcli.errors import NotFoundError
 
 
@@ -72,6 +72,9 @@ async def resolve(tg, ref: str) -> dict:
         entity = _entity_from_resolved_peer(response)
         if entity is None:
             raise NotFoundError(f"phone not found: {ref!r}")
+        marked = chatref.marked_peer_id(entity)
+        if marked is not None:
+            safety.enforce_peer_allowed(marked)
         return {"peer": peer_to_dict(entity)}
     try:
         entity = await chatref.resolve(tg, ref)
