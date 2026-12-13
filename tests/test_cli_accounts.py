@@ -85,10 +85,9 @@ def test_show_in_config_session_absent(env):
     assert not (env["state"] / "sessions" / "work.session.lock").exists()
 
 
-def test_show_cli_json(env, capsys):
+def test_show_cli_json(env, run_json):
     _session(env, "main")
-    assert main(["accounts", "show", "main", "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["accounts", "show", "main", "--json"])
     assert data["alias"] == "main"
     assert data["authorized"] is None
 

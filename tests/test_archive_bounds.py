@@ -154,11 +154,10 @@ def test_archive_backfill_chats_default_and_cap(
     [([], 100, 20), (["--limit", "1000", "--max-dialogs", "100"], 1000, 100)],
 )
 def test_archive_backfill_private_default_and_cap(
-    archive_config_env, monkeypatch, capsys, extra, limit, max_dialogs
+    archive_config_env, monkeypatch, capsys, run_json, extra, limit, max_dialogs
 ):
     make_session_fake(monkeypatch, archive_client())
     assert main(["archive", "init", "--json"]) == 0
     capsys.readouterr()
-    assert main(["archive", "backfill", "--private", *extra, "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["archive", "backfill", "--private", *extra, "--json"])
     assert (data["limit"], data["max_dialogs"]) == (limit, max_dialogs)

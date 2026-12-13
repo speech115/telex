@@ -656,7 +656,7 @@ def test_channel_diff_too_long_multipage_preserves_pts_and_deletes(
 
 
 def test_channel_first_head_catchup_keeps_pts_on_full_page(
-    archive_config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys, run_json
 ):
     client = ChannelClient(
         channel_diff=AssertionError("unused"),
@@ -670,8 +670,7 @@ def test_channel_first_head_catchup_keeps_pts_on_full_page(
         store_mod.add_scope(
             conn, peer_id=PEER, kind="channel", title="N", username="n", chat_ref="@n"
         )
-    assert main(["archive", "sync", "--max-events", "2", "--json"]) == 0
-    out = json.loads(capsys.readouterr().out)
+    out = run_json(["archive", "sync", "--max-events", "2", "--json"])
     assert out["remaining"] is False
     with store_mod.connect(archive_cmd.db_path("main")) as conn:
         st = store_mod.get_sync_state(conn, PEER)

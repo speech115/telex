@@ -30,7 +30,7 @@ def make_search_client():
     )
 
 
-def test_search_all_returns_per_hit_dialogs(config_env, monkeypatch, capsys):
+def test_search_all_returns_per_hit_dialogs(config_env, monkeypatch, run_json):
     message = ns(
         id=1,
         date=None,
@@ -45,9 +45,7 @@ def test_search_all_returns_per_hit_dialogs(config_env, monkeypatch, capsys):
     client = FakeClient(search_messages={"invoice": [message]})
     make_session_fake(monkeypatch, client)
 
-    assert main(["search", "--all", "invoice", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["search", "--all", "invoice", "--json"])
     assert data["query"] == "invoice"
     assert data["messages"][0]["dialog"] == {"id": 5, "name": "Chan"}
     assert client.iter_messages_calls[0][0] is None
@@ -74,7 +72,7 @@ def test_search_all_rejects_scoped_filters_before_loading_config(
     assert "search --all only supports QUERY and --limit" in capsys.readouterr().err
 
 
-def test_search_since_stops_at_date_boundary(config_env, monkeypatch, capsys):
+def test_search_since_stops_at_date_boundary(config_env, monkeypatch, run_json):
     entity = ns(id=-1001234, title="Channel")
     newest = make_message(42, "hello today")
     newest.date = dt.datetime(2026, 7, 18, 10, 0, tzinfo=dt.UTC)
@@ -87,9 +85,7 @@ def test_search_since_stops_at_date_boundary(config_env, monkeypatch, capsys):
         ),
     )
 
-    assert main(["search", "@chan", "hello", "--since", "2026-07-18", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["search", "@chan", "hello", "--since", "2026-07-18", "--json"])
     assert [message["id"] for message in data["messages"]] == [42]
 
 
@@ -138,20 +134,18 @@ def test_search_json_passes_query_and_returns_search_results(
     }
 
 
-def test_search_reports_more_when_hits_exceed_limit(config_env, monkeypatch, capsys):
+def test_search_reports_more_when_hits_exceed_limit(config_env, monkeypatch, run_json):
     fake = make_search_client()
     make_session_fake(monkeypatch, fake)
 
-    assert main(["search", "@chan", "hello", "--limit", "1", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["search", "@chan", "hello", "--limit", "1", "--json"])
     assert [message["id"] for message in data["messages"]] == [42]
     assert data["more"] is True
     assert fake.iter_messages_calls[0][2] == 2
 
 
 def test_search_all_reports_more_when_hits_exceed_limit(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     hits = [
         ns(
@@ -170,9 +164,7 @@ def test_search_all_reports_more_when_hits_exceed_limit(
     client = FakeClient(search_messages={"invoice": hits})
     make_session_fake(monkeypatch, client)
 
-    assert main(["search", "--all", "invoice", "--limit", "1", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["search", "--all", "invoice", "--limit", "1", "--json"])
     assert [message["id"] for message in data["messages"]] == [2]
     assert data["more"] is True
     assert client.iter_messages_calls == [(None, "invoice", 20)]

@@ -1,7 +1,5 @@
 """Story media download tests: links, resolution, codecs, output."""
 
-import json
-
 import pytest
 from telethon.tl import types
 
@@ -228,7 +226,7 @@ async def test_story_download_writes_file_and_reports_codec(tmp_path):
     assert fake.iter_download_calls[0].id == 10
 
 
-def test_media_download_story_json_output(config_env, monkeypatch, capsys):
+def test_media_download_story_json_output(config_env, monkeypatch, run_json):
     client = FakeClient(entities={"@chan": ns(id=5, title="C")})
     make_session_fake(monkeypatch, client)
     calls = []
@@ -246,20 +244,16 @@ def test_media_download_story_json_output(config_env, monkeypatch, capsys):
 
     monkeypatch.setattr(media_cmd, "download_media", fake_download)
 
-    assert (
-        main(
-            [
-                "--json",
-                "media",
-                "download",
-                "https://t.me/chan/s/937",
-                "--codec",
-                "h264",
-            ]
-        )
-        == 0
+    data = run_json(
+        [
+            "--json",
+            "media",
+            "download",
+            "https://t.me/chan/s/937",
+            "--codec",
+            "h264",
+        ]
     )
-    data = json.loads(capsys.readouterr().out)
     assert data["codec"] == "h264"
     source, codec = calls[0]
     assert source.story_id == 937

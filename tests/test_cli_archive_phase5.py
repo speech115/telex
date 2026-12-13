@@ -121,36 +121,32 @@ def _seed_phase5_corpus(monkeypatch):
 
 
 def test_archive_search_filters_ranking_paging_and_handoff(
-    archive_config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys, run_json
 ):
     _seed_phase5_corpus(monkeypatch)
     capsys.readouterr()
     block_telegram_session(monkeypatch)
 
-    assert (
-        main(
-            [
-                "archive",
-                "search",
-                "common",
-                "--from",
-                "@alice",
-                "--kind",
-                "voice",
-                "--since",
-                "2026-01-02",
-                "--until",
-                "2026-01-04",
-                "--limit",
-                "1",
-                "--page",
-                "1",
-                "--json",
-            ]
-        )
-        == 0
+    data = run_json(
+        [
+            "archive",
+            "search",
+            "common",
+            "--from",
+            "@alice",
+            "--kind",
+            "voice",
+            "--since",
+            "2026-01-02",
+            "--until",
+            "2026-01-04",
+            "--limit",
+            "1",
+            "--page",
+            "1",
+            "--json",
+        ]
     )
-    data = json.loads(capsys.readouterr().out)
     assert [(hit["peer_id"], hit["message_id"]) for hit in data["hits"]] == [(7, 2)]
     hit = data["hits"][0]
     assert hit["tg_link"].startswith("tg://")
@@ -158,55 +154,45 @@ def test_archive_search_filters_ranking_paging_and_handoff(
     assert hit["match_fields"] == ["text"]
     assert data["has_more"] is False
 
-    assert main(["archive", "search", "needle", "--transcripts-only", "--json"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["archive", "search", "needle", "--transcripts-only", "--json"])
     assert len(data["hits"]) == 1
     assert data["hits"][0]["match_fields"] == ["transcript"]
     assert "needle" in data["hits"][0]["snippet"]
     assert data["hits"][0]["snippet_source"] == "transcript"
 
-    assert (
-        main(["archive", "search", "common", "--limit", "1", "--page", "1", "--json"])
-        == 0
+    first = run_json(
+        ["archive", "search", "common", "--limit", "1", "--page", "1", "--json"]
     )
-    first = json.loads(capsys.readouterr().out)
     assert first["has_more"] is True
     assert first["next_page"] == 2
-    assert (
-        main(["archive", "search", "common", "--limit", "1", "--page", "2", "--json"])
-        == 0
+    second = run_json(
+        ["archive", "search", "common", "--limit", "1", "--page", "2", "--json"]
     )
-    second = json.loads(capsys.readouterr().out)
     assert second["page"] == 2
     assert second["hits"][0]["message_id"] != first["hits"][0]["message_id"]
 
-    assert main(["archive", "search", "common", "--sort", "date", "--json"]) == 0
-    dated = json.loads(capsys.readouterr().out)
+    dated = run_json(["archive", "search", "common", "--sort", "date", "--json"])
     assert [hit["message_id"] for hit in dated["hits"]] == [10, 2, 1]
     assert dated["hits"][0]["tg_link"] == "tg://resolve?domain=news&post=10"
 
 
 def test_archive_search_casefolds_unicode_sender_names_and_rejects_bad_match(
-    archive_config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys, run_json
 ):
     _seed_phase5_corpus(monkeypatch)
     capsys.readouterr()
 
     for sender in ("Мария", "мария"):
-        assert (
-            main(
-                [
-                    "archive",
-                    "search",
-                    "maria",
-                    "--from",
-                    sender,
-                    "--json",
-                ]
-            )
-            == 0
+        data = run_json(
+            [
+                "archive",
+                "search",
+                "maria",
+                "--from",
+                sender,
+                "--json",
+            ]
         )
-        data = json.loads(capsys.readouterr().out)
         assert [(hit["peer_id"], hit["message_id"]) for hit in data["hits"]] == [(7, 3)]
 
     assert main(["archive", "search", "foo AND", "--json"]) == 2
@@ -243,42 +229,34 @@ def test_archive_search_rejects_invalid_phase5_filters(
 
 
 def test_archive_read_is_offline_and_can_center_on_id_or_date(
-    archive_config_env, monkeypatch, capsys
+    archive_config_env, monkeypatch, capsys, run_json
 ):
     _seed_phase5_corpus(monkeypatch)
     capsys.readouterr()
     block_telegram_session(monkeypatch)
 
-    assert (
-        main(
-            ["archive", "read", "@alice", "--around-id", "2", "--limit", "2", "--json"]
-        )
-        == 0
+    data = run_json(
+        ["archive", "read", "@alice", "--around-id", "2", "--limit", "2", "--json"]
     )
-    data = json.loads(capsys.readouterr().out)
     assert data["peer_id"] == 7
     assert [message["id"] for message in data["messages"]] == [1, 2]
     assert data["messages"][1]["tg_link"].startswith("tg://")
     assert data["scope"]["stale"] is True
 
-    assert (
-        main(
-            [
-                "archive",
-                "read",
-                "@alice",
-                "--around-date",
-                "2026-01-02",
-                "--since",
-                "2026-01-02",
-                "--until",
-                "2026-01-03",
-                "--json",
-            ]
-        )
-        == 0
+    data = run_json(
+        [
+            "archive",
+            "read",
+            "@alice",
+            "--around-date",
+            "2026-01-02",
+            "--since",
+            "2026-01-02",
+            "--until",
+            "2026-01-03",
+            "--json",
+        ]
     )
-    data = json.loads(capsys.readouterr().out)
     assert [message["id"] for message in data["messages"]] == [2]
 
 

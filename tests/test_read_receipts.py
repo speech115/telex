@@ -158,7 +158,7 @@ def _seed_archive_env(tmp_path, monkeypatch, *, age_seconds: int = 5):
 
 @pytest.mark.real_sqlite
 def test_dialogs_exposes_persists_and_migrates_watermarks(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, run_json
 ):
     _seed_archive_env(tmp_path, monkeypatch)
     capsys.readouterr()
@@ -200,22 +200,20 @@ def test_dialogs_exposes_persists_and_migrates_watermarks(
     )
     make_session_fake(monkeypatch, archive_client(dialogs=[dlg]))
 
-    assert main(["--json", "dialogs", "--limit", "10"]) == 0
-    live = json.loads(capsys.readouterr().out)
+    live = run_json(["--json", "dialogs", "--limit", "10"])
     assert "source" not in live
     assert live["dialogs"][0]["read_inbox_max_id"] == 1
     assert live["dialogs"][0]["read_outbox_max_id"] == 3
 
     block_telegram_session(monkeypatch)
-    assert main(["--json", "dialogs", "--limit", "10"]) == 0
-    cached = json.loads(capsys.readouterr().out)
+    cached = run_json(["--json", "dialogs", "--limit", "10"])
     assert cached["source"] == "archive"
     assert cached["dialogs"][0]["read_inbox_max_id"] == 1
     assert cached["dialogs"][0]["read_outbox_max_id"] == 3
 
 
 def test_read_live_derives_read_state_for_dm_broadcast_and_topic(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     alice = types.User(id=7, access_hash=70, first_name="Alice", username="alice")
     messages = [
@@ -237,8 +235,7 @@ def test_read_live_derives_read_state_for_dm_broadcast_and_topic(
     )
     make_session_fake(monkeypatch, client)
 
-    assert main(["--json", "read", "@alice", "--limit", "10"]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = run_json(["--json", "read", "@alice", "--limit", "10"])
     assert payload["dialog"]["read_inbox_max_id"] == 1
     assert payload["dialog"]["read_outbox_max_id"] == 3
     by_id = {m["id"]: m["read"] for m in payload["messages"]}
@@ -268,8 +265,7 @@ def test_read_live_derives_read_state_for_dm_broadcast_and_topic(
         ),
     )
     make_session_fake(monkeypatch, chan_client)
-    assert main(["--json", "read", "@news", "--limit", "10"]) == 0
-    chan_payload = json.loads(capsys.readouterr().out)
+    chan_payload = run_json(["--json", "read", "@news", "--limit", "10"])
     chan_by_id = {m["id"]: m["read"] for m in chan_payload["messages"]}
     assert chan_by_id == {20: None, 10: True}
 
@@ -293,8 +289,7 @@ def test_read_live_derives_read_state_for_dm_broadcast_and_topic(
         ),
     )
     make_session_fake(monkeypatch, topic_client)
-    assert main(["--json", "read", "@forum", "--topic", "100"]) == 0
-    topic_payload = json.loads(capsys.readouterr().out)
+    topic_payload = run_json(["--json", "read", "@forum", "--topic", "100"])
     assert topic_payload["dialog"]["read_inbox_max_id"] is None
     assert topic_payload["dialog"]["read_outbox_max_id"] is None
     assert topic_payload["messages"][0]["read"] is None
@@ -303,7 +298,7 @@ def test_read_live_derives_read_state_for_dm_broadcast_and_topic(
 
 @pytest.mark.real_sqlite
 def test_archive_fast_read_derives_read_without_polluting_stored_payload_or_revisions(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, run_json
 ):
     _seed_archive_env(tmp_path, monkeypatch)
     capsys.readouterr()
@@ -339,8 +334,7 @@ def test_archive_fast_read_derives_read_without_polluting_stored_payload_or_revi
     )
 
     block_telegram_session(monkeypatch)
-    assert main(["--json", "read", "@alice", "--limit", "10"]) == 0
-    dm = json.loads(capsys.readouterr().out)
+    dm = run_json(["--json", "read", "@alice", "--limit", "10"])
     assert dm["source"] == "archive"
     assert dm["dialog"]["read_inbox_max_id"] == 1
     assert dm["dialog"]["read_outbox_max_id"] == 3
@@ -351,8 +345,7 @@ def test_archive_fast_read_derives_read_without_polluting_stored_payload_or_revi
         4: False,
     }
 
-    assert main(["--json", "read", "@news", "--limit", "10"]) == 0
-    chan = json.loads(capsys.readouterr().out)
+    chan = run_json(["--json", "read", "@news", "--limit", "10"])
     assert chan["source"] == "archive"
     assert chan["messages"][0]["read"] is None
 
@@ -369,8 +362,7 @@ def test_archive_fast_read_derives_read_without_polluting_stored_payload_or_revi
         ]
         assert all("read" not in payload for payload in payloads)
 
-    assert main(["--json", "read", "@alice", "--limit", "10"]) == 0
-    dm_after = json.loads(capsys.readouterr().out)
+    dm_after = run_json(["--json", "read", "@alice", "--limit", "10"])
     assert {m["id"]: m["read"] for m in dm_after["messages"]} == {
         1: True,
         2: True,
@@ -677,7 +669,7 @@ def test_events_normalize_read_outbox_and_respects_deny_chats():
     ],
 )
 def test_message_read_by_outgoing_dm_outcomes(
-    config_env, monkeypatch, capsys, outbox_result, expected_read_by
+    config_env, monkeypatch, run_json, outbox_result, expected_read_by
 ):
     alice = types.User(id=7, access_hash=70, first_name="Alice", username="alice")
     client = FakeClient(
@@ -693,8 +685,7 @@ def test_message_read_by_outgoing_dm_outcomes(
     )
     make_session_fake(monkeypatch, client)
 
-    assert main(["--json", "message", "@alice", "42", "--read-by"]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = run_json(["--json", "message", "@alice", "42", "--read-by"])
     assert payload["message"]["read"] is True
     assert payload["read_by"] == expected_read_by
     assert any(
@@ -704,7 +695,7 @@ def test_message_read_by_outgoing_dm_outcomes(
 
 
 def test_message_read_by_skips_rpc_for_incoming_dm_broadcast_and_saved(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     alice = types.User(id=7, access_hash=70, first_name="Alice", username="alice")
     incoming_client = FakeClient(
@@ -712,8 +703,7 @@ def test_message_read_by_skips_rpc_for_incoming_dm_broadcast_and_saved(
         messages=[_msg(42, out=False, text="hello")],
     )
     make_session_fake(monkeypatch, incoming_client)
-    assert main(["--json", "message", "@alice", "42", "--read-by"]) == 0
-    inc = json.loads(capsys.readouterr().out)
+    inc = run_json(["--json", "message", "@alice", "42", "--read-by"])
     assert inc["read_by"] == {"status": "not_applicable", "reason": "incoming_message"}
     assert not any(
         isinstance(
@@ -732,8 +722,7 @@ def test_message_read_by_skips_rpc_for_incoming_dm_broadcast_and_saved(
         messages=[_msg(10, out=True, text="note")],
     )
     make_session_fake(monkeypatch, saved_client)
-    assert main(["--json", "message", "me", "10", "--read-by"]) == 0
-    saved = json.loads(capsys.readouterr().out)
+    saved = run_json(["--json", "message", "me", "10", "--read-by"])
     assert saved["read_by"] == {"status": "not_applicable", "reason": "saved_messages"}
 
     channel = types.Channel(
@@ -750,8 +739,7 @@ def test_message_read_by_skips_rpc_for_incoming_dm_broadcast_and_saved(
         messages=[_msg(20, out=True, text="post")],
     )
     make_session_fake(monkeypatch, chan_client)
-    assert main(["--json", "message", "@news", "20", "--read-by"]) == 0
-    chan = json.loads(capsys.readouterr().out)
+    chan = run_json(["--json", "message", "@news", "20", "--read-by"])
     assert chan["read_by"] == {
         "status": "not_applicable",
         "reason": "broadcast_channel",
@@ -782,7 +770,7 @@ def test_message_read_by_skips_rpc_for_incoming_dm_broadcast_and_saved(
     ],
 )
 def test_message_read_by_group_outcomes(
-    config_env, monkeypatch, capsys, participants_result, expected_read_by
+    config_env, monkeypatch, run_json, participants_result, expected_read_by
 ):
     group = types.Channel(
         id=5555,
@@ -806,8 +794,9 @@ def test_message_read_by_group_outcomes(
     )
     make_session_fake(monkeypatch, client)
 
-    assert main(["--json", "message", "@team", "7", "--context", "1", "--read-by"]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = run_json(
+        ["--json", "message", "@team", "7", "--context", "1", "--read-by"]
+    )
     assert payload["message"]["read"] is True
     assert payload["context"][0]["read"] is True
     assert payload["read_by"] == expected_read_by
@@ -845,7 +834,7 @@ def test_run_aborting_errors_are_reraised_not_swallowed(
 
 
 def test_difference_too_long_refreshes_and_invalidates_cached_watermarks(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, run_json
 ):
     _seed_archive_env(tmp_path, monkeypatch, age_seconds=5)
     capsys.readouterr()
@@ -974,15 +963,13 @@ def test_difference_too_long_refreshes_and_invalidates_cached_watermarks(
         )
 
     block_telegram_session(monkeypatch)
-    assert main(["--json", "read", "@alice", "--limit", "5"]) == 0
-    alice_payload = json.loads(capsys.readouterr().out)
+    alice_payload = run_json(["--json", "read", "@alice", "--limit", "5"])
     assert alice_payload["source"] == "archive"
     assert alice_payload["dialog"]["read_outbox_max_id"] == 10
     by_id = {item["id"]: item for item in alice_payload["messages"]}
     assert by_id[10]["read"] is True
 
-    assert main(["--json", "read", "@bob", "--limit", "5"]) == 0
-    bob_payload = json.loads(capsys.readouterr().out)
+    bob_payload = run_json(["--json", "read", "@bob", "--limit", "5"])
     assert bob_payload["source"] == "archive"
     assert bob_payload["dialog"]["read_inbox_max_id"] is None
     assert bob_payload["dialog"]["read_outbox_max_id"] is None

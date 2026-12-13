@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import time
 
 from tests.fakes.archive import seed_search_corpus
 from tgcli import cooldown
-from tgcli.cli import main
 
 CONFIG = """
 default_account = "main"
@@ -36,7 +34,7 @@ def _setup_env(tmp_path, monkeypatch):
 
 
 def test_status_reports_all_accounts_cooldowns_and_archive(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, run_json
 ):
     _setup_env(tmp_path, monkeypatch)
     seed_search_corpus(monkeypatch)
@@ -44,8 +42,7 @@ def test_status_reports_all_accounts_cooldowns_and_archive(
     monkeypatch.setenv("TGCLI_READONLY", "1")
     cooldown.record(cooldown.cooldown_path("main"), 1234, 120, now=time.time())
 
-    assert main(["--json", "status"]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = run_json(["--json", "status"])
 
     by_alias = {row["alias"]: row for row in payload["accounts"]}
     assert set(by_alias) == {"main", "spare"}
@@ -59,9 +56,8 @@ def test_status_reports_all_accounts_cooldowns_and_archive(
     assert payload["clones"]["total"] == 0
 
 
-def test_status_filters_single_account(tmp_path, monkeypatch, capsys):
+def test_status_filters_single_account(tmp_path, monkeypatch, run_json):
     _setup_env(tmp_path, monkeypatch)
 
-    assert main(["--account", "spare", "--json", "status"]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = run_json(["--account", "spare", "--json", "status"])
     assert [row["alias"] for row in payload["accounts"]] == ["spare"]

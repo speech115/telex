@@ -111,13 +111,11 @@ def test_send_is_blocked_by_mutation_gates(config_env, monkeypatch, capsys, flag
     assert client.requests == []
 
 
-def test_send_delivers_message_and_writes_audit(config_env, monkeypatch, capsys):
+def test_send_delivers_message_and_writes_audit(config_env, monkeypatch, run_json):
     client = SendClient()
     make_session_fake(monkeypatch, client)
 
-    assert main(["send", "@alice", "hello", "--json"]) == 0
-
-    result = json.loads(capsys.readouterr().out)
+    result = run_json(["send", "@alice", "hello", "--json"])
     assert result == {
         "to": {"id": 7, "name": "Alice"},
         "message_id": 42,
@@ -145,12 +143,12 @@ def test_send_unwritable_audit_blocks_delivery(
     assert client.requests == []
 
 
-def test_send_names_the_owners_own_chat_saved_messages(config_env, monkeypatch, capsys):
+def test_send_names_the_owners_own_chat_saved_messages(
+    config_env, monkeypatch, run_json
+):
     make_session_fake(monkeypatch, SelfClient())
 
-    assert main(["send", "me", "test", "--json"]) == 0
-
-    result = json.loads(capsys.readouterr().out)
+    result = run_json(["send", "me", "test", "--json"])
     assert result["to"] == {"id": 7091037467, "name": "Saved Messages"}
 
 
@@ -218,28 +216,23 @@ def test_send_places_the_message_by_reply_and_topic(
     assert request.reply_to == header
 
 
-def test_send_uploads_raw_photo_media(config_env, monkeypatch, capsys, tmp_path):
+def test_send_uploads_raw_photo_media(config_env, monkeypatch, run_json, tmp_path):
     photo = tmp_path / "pic.jpg"
     photo.write_bytes(b"file")
     client = SendClient()
     make_session_fake(monkeypatch, client)
 
-    assert (
-        main(
-            [
-                "send",
-                "@alice",
-                "--file",
-                str(photo),
-                "--caption",
-                "look",
-                "--json",
-            ]
-        )
-        == 0
+    result = run_json(
+        [
+            "send",
+            "@alice",
+            "--file",
+            str(photo),
+            "--caption",
+            "look",
+            "--json",
+        ]
     )
-
-    result = json.loads(capsys.readouterr().out)
     assert result["file_name"] == "pic.jpg"
     assert result["message_id"] == 42
     [request] = client.requests

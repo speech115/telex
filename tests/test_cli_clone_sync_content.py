@@ -45,15 +45,14 @@ def test_clone_sync_skips_view_once_media(media, config_env, monkeypatch, capsys
 
 
 def test_clone_sync_poll_without_breakdown_casts_and_retracts_vote(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     seed_clone()
     media = poll_media(results=[], total_voters=10, public_voters=False, quiz=False)
     client = CloneReuploadClient([message(2, media=media)])
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--json"]) == 0
-    out = json.loads(capsys.readouterr().out)
+    out = run_json(["clone", "sync", "@source", "--json"])
     votes = [
         req
         for req in client.requests

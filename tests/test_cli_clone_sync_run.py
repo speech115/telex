@@ -253,7 +253,7 @@ class RosterClient(CloneSyncClient):
 
 
 def test_clone_sync_cap_hit_in_copy_skips_pin_and_roster(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     """A run the cap stops early is a run that stops early: CONTRACT says it
     never calls the pin phase, and the roster listing is deferred, not run
@@ -269,9 +269,7 @@ def test_clone_sync_cap_hit_in_copy_skips_pin_and_roster(
     client.source_pinned_msg_id = 2
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--max-runtime", "0.001", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["clone", "sync", "@source", "--max-runtime", "0.001", "--json"])
     assert data["remaining"] is True
     assert data["stop_reason"] == "wall_clock_cap"
     assert client.full_requests == []
@@ -291,7 +289,7 @@ def test_clone_sync_cap_hit_in_copy_skips_pin_and_roster(
 
 
 def test_clone_sync_cap_hit_in_roster_defers_roster_and_reports_done(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     """Every post copied, then the cap runs out inside the participant
     listing: the listing stops at the cap and the run is not reported as
@@ -308,9 +306,7 @@ def test_clone_sync_cap_hit_in_roster_defers_roster_and_reports_done(
     client = RosterClient([message(2), message(3)], on_participant=exhaust)
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--max-runtime", "100", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["clone", "sync", "@source", "--max-runtime", "100", "--json"])
     assert data["sync"]["copied"] == 2
     assert data["sync"]["more"] is False
     assert data["remaining"] is False
@@ -321,7 +317,7 @@ def test_clone_sync_cap_hit_in_roster_defers_roster_and_reports_done(
 
 
 def test_clone_sync_cap_hit_in_source_roster_defers_discussion_roster(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     """Once the cap runs out while listing the source, the discussion group
     is deferred too, never resolved or listed."""
@@ -344,9 +340,7 @@ def test_clone_sync_cap_hit_in_source_roster_defers_discussion_roster(
     client = CappedRosterClient()
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--max-runtime", "100", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["clone", "sync", "@source", "--max-runtime", "100", "--json"])
     participants = data["sync"]["participants"]
     assert client.iter_participants_calls == [client.source]
     assert participants["source"]["status"] == "deferred"
@@ -384,7 +378,7 @@ def test_sync_resolves_a_bare_title_through_clone_state(
     assert json.loads(capsys.readouterr().out)["sync"]["copied"] == 1
 
 
-def test_sync_title_matching_two_clones_is_blocked(config_env, monkeypatch, capsys):
+def test_sync_title_matching_two_clones_is_blocked(config_env, monkeypatch, run_json):
     seed_clone(title="Source channel")
     other = state.CloneState.new(
         account_user_id=42,
@@ -395,14 +389,13 @@ def test_sync_title_matching_two_clones_is_blocked(config_env, monkeypatch, caps
     state.save(other)
     make_session_fake(monkeypatch, CloneSyncClient([message(2)]))
 
-    assert main(["clone", "sync", "Source channel", "--json"]) == 2
-    payload = json.loads(capsys.readouterr().out)
+    payload = run_json(["clone", "sync", "Source channel", "--json"], code=2)
     assert payload["error"]["code"] == "BLOCKED"
     assert "matched 2 clones" in payload["error"]["message"]
 
 
 def test_clone_sync_cap_hit_in_comments_leg_stops_the_leg(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     """The comments leg honours --max-runtime like the posts leg: once the cap
     runs out mid-leg, no further comment is copied, the pin phase never runs,
@@ -441,9 +434,7 @@ def test_clone_sync_cap_hit_in_comments_leg_stops_the_leg(
     client.anchor_ids = {2: 500}
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--max-runtime", "100", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["clone", "sync", "@source", "--max-runtime", "100", "--json"])
     assert data["sync"]["copied"] == 2
     assert data["sync"]["discussion_cursor"] == 12
     assert data["remaining"] is True
@@ -453,7 +444,7 @@ def test_clone_sync_cap_hit_in_comments_leg_stops_the_leg(
 
 
 def test_clone_sync_with_comments_reads_nothing_once_the_cap_is_spent(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     """A run that starts with no --max-runtime left sends no history read."""
     from tgcli import pace
@@ -463,9 +454,7 @@ def test_clone_sync_with_comments_reads_nothing_once_the_cap_is_spent(
     client = CloneCommentsClient([message(2)], [anchor(10, 2)])
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--max-runtime", "0.001", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["clone", "sync", "@source", "--max-runtime", "0.001", "--json"])
     assert data["stop_reason"] == "wall_clock_cap"
     assert data["sync"]["copied"] == 0
     assert client.iter_messages_calls == []

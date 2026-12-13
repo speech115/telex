@@ -52,7 +52,7 @@ def test_media_download_accepts_complete_tme_link(config_env, monkeypatch, capsy
 
 
 def test_media_manifest_lists_media_without_downloading(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     from datetime import UTC, datetime
 
@@ -86,8 +86,7 @@ def test_media_manifest_lists_media_without_downloading(
     client.download_media = boom
     make_session_fake(monkeypatch, client)
 
-    assert main(["--json", "media", "manifest", "@channel"]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = run_json(["--json", "media", "manifest", "@channel"])
     assert payload["dialog"] == {"id": -1001, "name": "Channel"}
     assert payload["count"] == 2
     assert payload["items"] == [
@@ -108,7 +107,7 @@ def test_media_manifest_lists_media_without_downloading(
     ]
 
 
-def test_media_manifest_type_filter(config_env, monkeypatch, capsys):
+def test_media_manifest_type_filter(config_env, monkeypatch, run_json):
     from tests.conftest import ns
 
     entity = ns(id=-1001, title="Channel")
@@ -122,14 +121,13 @@ def test_media_manifest_type_filter(config_env, monkeypatch, capsys):
     )
     make_session_fake(monkeypatch, client)
 
-    assert main(["--json", "media", "manifest", "@channel", "--type", "video"]) == 0
-    payload = json.loads(capsys.readouterr().out)
+    payload = run_json(["--json", "media", "manifest", "@channel", "--type", "video"])
     assert payload["count"] == 1
     assert payload["items"][0]["type"] == "video"
     assert payload["items"][0]["message_id"] == 2
 
 
-def test_media_manifest_since_excludes_older(config_env, monkeypatch, capsys):
+def test_media_manifest_since_excludes_older(config_env, monkeypatch, run_json):
     from datetime import UTC, datetime
 
     from tests.conftest import ns
@@ -145,20 +143,16 @@ def test_media_manifest_since_excludes_older(config_env, monkeypatch, capsys):
     )
     make_session_fake(monkeypatch, client)
 
-    assert (
-        main(
-            [
-                "--json",
-                "media",
-                "manifest",
-                "@channel",
-                "--since",
-                "2026-07-20T00:00:00+00:00",
-            ]
-        )
-        == 0
+    payload = run_json(
+        [
+            "--json",
+            "media",
+            "manifest",
+            "@channel",
+            "--since",
+            "2026-07-20T00:00:00+00:00",
+        ]
     )
-    payload = json.loads(capsys.readouterr().out)
     assert [item["message_id"] for item in payload["items"]] == [3, 2]
 
 
@@ -187,7 +181,7 @@ def test_media_manifest_readable_output_carries_no_raw_control_characters(
 
 
 def test_media_download_resumes_a_checkpoint_from_the_bin_name(
-    config_env, monkeypatch, tmp_path, capsys
+    config_env, monkeypatch, tmp_path, run_json
 ):
     from tests.conftest import ns
 
@@ -206,8 +200,7 @@ def test_media_download_resumes_a_checkpoint_from_the_bin_name(
     downloads = tmp_path / "Downloads"
     media_cmd._write_state(state_path, source, downloads / "media-42.bin", target, 1)
 
-    assert main(["--json", "media", "download", "@chan", "42"]) == 0
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["--json", "media", "download", "@chan", "42"])
     assert data["path"] == str(downloads / "media-42.jpg")
     assert data["resumed"] is True
     assert (downloads / "media-42.jpg").read_bytes() == b"abc"

@@ -50,7 +50,7 @@ def test_info_json_projects_user_without_access_hash(config_env, monkeypatch, ca
     }
 
 
-def test_info_full_reports_role_rights_and_slowmode(config_env, monkeypatch, capsys):
+def test_info_full_reports_role_rights_and_slowmode(config_env, monkeypatch, run_json):
     entity = ns(
         id=5,
         title="Chan",
@@ -85,9 +85,7 @@ def test_info_full_reports_role_rights_and_slowmode(config_env, monkeypatch, cap
     client = FullClient(entities={"@chan": entity})
     make_session_fake(monkeypatch, client)
 
-    assert main(["info", "@chan", "--full", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["info", "@chan", "--full", "--json"])
     assert data["role"] == "admin"
     assert data["can"]["send_messages"] is True
     assert data["can"]["delete_messages"] is True
@@ -98,7 +96,7 @@ def test_info_full_reports_role_rights_and_slowmode(config_env, monkeypatch, cap
     assert isinstance(client.full_requests[0], functions.channels.GetFullChannelRequest)
 
 
-def test_info_full_creator_has_all_capabilities(config_env, monkeypatch, capsys):
+def test_info_full_creator_has_all_capabilities(config_env, monkeypatch, run_json):
     entity = ns(
         id=8,
         title="Owned channel",
@@ -116,9 +114,7 @@ def test_info_full_creator_has_all_capabilities(config_env, monkeypatch, capsys)
     client = FullClient(entities={"@owned": entity})
     make_session_fake(monkeypatch, client)
 
-    assert main(["info", "@owned", "--full", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["info", "@owned", "--full", "--json"])
     assert data["can"] == {
         "send_messages": True,
         "send_media": True,
@@ -128,7 +124,9 @@ def test_info_full_creator_has_all_capabilities(config_env, monkeypatch, capsys)
     }
 
 
-def test_info_full_admin_without_pin_right_cannot_pin(config_env, monkeypatch, capsys):
+def test_info_full_admin_without_pin_right_cannot_pin(
+    config_env, monkeypatch, run_json
+):
     entity = ns(
         id=9,
         title="Restricted admin",
@@ -150,14 +148,12 @@ def test_info_full_admin_without_pin_right_cannot_pin(config_env, monkeypatch, c
     client = FullClient(entities={"@restricted": entity})
     make_session_fake(monkeypatch, client)
 
-    assert main(["info", "@restricted", "--full", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["info", "@restricted", "--full", "--json"])
     assert data["can"]["pin_messages"] is False
 
 
 def test_info_full_broadcast_admin_without_post_right_cannot_send(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     entity = ns(
         id=10,
@@ -181,14 +177,12 @@ def test_info_full_broadcast_admin_without_post_right_cannot_send(
     client = FullClient(entities={"@no_posts": entity})
     make_session_fake(monkeypatch, client)
 
-    assert main(["info", "@no_posts", "--full", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["info", "@no_posts", "--full", "--json"])
     assert data["can"]["send_messages"] is False
     assert data["can"]["send_media"] is False
 
 
-def test_info_full_for_user_avoids_channel_request(config_env, monkeypatch, capsys):
+def test_info_full_for_user_avoids_channel_request(config_env, monkeypatch, run_json):
     entity = ns(id=6, first_name="Alice", username="alice")
 
     class FullClient(FakeClient):
@@ -203,9 +197,7 @@ def test_info_full_for_user_avoids_channel_request(config_env, monkeypatch, caps
     client = FullClient(entities={"@alice": entity})
     make_session_fake(monkeypatch, client)
 
-    assert main(["info", "@alice", "--full", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["info", "@alice", "--full", "--json"])
     assert data["role"] is None
     assert data["can"] == {
         "send_messages": True,
@@ -221,7 +213,7 @@ def test_info_full_for_user_avoids_channel_request(config_env, monkeypatch, caps
 
 
 def test_info_full_for_basic_group_has_no_channel_metadata(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     entity = types.Chat(
         id=7,
@@ -246,9 +238,7 @@ def test_info_full_for_basic_group_has_no_channel_metadata(
     client = FullClient(entities={-7: entity})
     make_session_fake(monkeypatch, client)
 
-    assert main(["info", "-7", "--full", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["info", "-7", "--full", "--json"])
     assert data["role"] == "member"
     assert data["can"]["send_messages"] is None
     assert data["slowmode_seconds"] is None

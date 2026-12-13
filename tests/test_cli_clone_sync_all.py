@@ -25,15 +25,13 @@ def _seed_unreachable_clone() -> state.CloneState:
 
 
 def test_sync_all_copies_every_clone_and_reruns_idle_from_one_batched_read(
-    config_env, monkeypatch, capsys
+    config_env, monkeypatch, run_json
 ):
     clone_state = seed_clone()
     client = CloneSyncClient([message(3), message(2)])
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "--all", "--json"]) == 0
-
-    result = json.loads(capsys.readouterr().out)
+    result = run_json(["clone", "sync", "--all", "--json"])
     [entry] = result["clones"]
     assert entry["source"] == "-1000000000123"
     assert entry["title"] == "Source channel"
@@ -41,9 +39,7 @@ def test_sync_all_copies_every_clone_and_reruns_idle_from_one_batched_read(
     assert result["deferred"] == []
     assert state.load(clone_state.clone_id).cursor == 3
 
-    assert main(["clone", "sync", "--all", "--json"]) == 0
-
-    rerun = json.loads(capsys.readouterr().out)
+    rerun = run_json(["clone", "sync", "--all", "--json"])
     assert rerun["clones"][0]["sync"]["up_to_date"] is True
     assert len(client.peer_dialog_requests) == 2
     assert client.newest_requests == []

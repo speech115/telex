@@ -6,7 +6,7 @@ from tests.conftest import FakeClient, make_session_fake, ns
 from tgcli.cli import main
 
 
-def test_resolve_bot_reports_bot_type(config_env, monkeypatch, capsys):
+def test_resolve_bot_reports_bot_type(config_env, monkeypatch, run_json):
     entity = ns(
         id=222,
         first_name="Helper",
@@ -18,14 +18,14 @@ def test_resolve_bot_reports_bot_type(config_env, monkeypatch, capsys):
     client = FakeClient(entities={"@helper_bot": entity})
     make_session_fake(monkeypatch, client)
 
-    assert main(["resolve", "@helper_bot", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["resolve", "@helper_bot", "--json"])
     assert data["peer"]["type"] == "bot"
     assert data["peer"]["is_bot"] is True
 
 
-def test_resolve_phone_uses_resolve_phone_request_only(config_env, monkeypatch, capsys):
+def test_resolve_phone_uses_resolve_phone_request_only(
+    config_env, monkeypatch, run_json
+):
     from telethon.tl import types
 
     user = ns(
@@ -40,9 +40,7 @@ def test_resolve_phone_uses_resolve_phone_request_only(config_env, monkeypatch, 
     client = FakeClient(resolve_phone_result=resolved)
     make_session_fake(monkeypatch, client)
 
-    assert main(["resolve", "+99512345678", "--json"]) == 0
-
-    data = json.loads(capsys.readouterr().out)
+    data = run_json(["resolve", "+99512345678", "--json"])
     assert data["peer"]["id"] == 333
     assert data["peer"]["type"] == "user"
 
