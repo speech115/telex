@@ -175,6 +175,24 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
 
 
 _writers: dict[Path, sqlite3.Connection | None] = {}
+_writer_aliases: dict[Path, Path] = {}
+
+_META_UPSERT_SQL = (
+    f"INSERT OR REPLACE INTO meta ({', '.join(('id', *META_FIELDS))}) "
+    f"VALUES ({', '.join('?' for _ in range(len(META_FIELDS) + 1))})"
+)
+_MAP_DELETE_SQL = {table: f"DELETE FROM {table} WHERE source = ?" for table in MapTable}
+_MAP_UPSERT_SQL = {
+    table: (
+        f"INSERT INTO {table}(source, dest) VALUES (?, ?) "
+        "ON CONFLICT(source) DO UPDATE SET dest = excluded.dest"
+    )
+    for table in MapTable
+}
+
+
+def has_writer(db_path: Path) -> bool:
+    return db_path in _writer_aliases or db_path.resolve() in _writers
 
 
 @contextmanager
@@ -190,9 +208,11 @@ def open_writer(db_path: Path) -> Generator[None]:
         yield
         return
     _writers[key] = None
+    _writer_aliases[db_path] = key
     try:
         yield
     finally:
+        _writer_aliases.pop(db_path, None)
         conn = _writers.pop(key, None)
         if conn is not None:
             _restrict_sidecars(db_path)
@@ -301,10 +321,6 @@ def sidecar_paths(db_path: Path) -> tuple[Path, Path]:
 
 
 def _restrict_sidecars(db_path: Path) -> None:
-    """Force any existing -wal/-shm sidecars to 0600 (fail-open, like
-    ``restrict_file`` itself). SQLite gives new sidecars the .db's mode, so
-    this repairs only those left by a .db that was once loose. Leaving them
-    unrestricted would leak clone state plaintext through the sidecars."""
     for sidecar in sidecar_paths(db_path):
         if sidecar.exists():
             restrict_file(sidecar)
@@ -374,9 +390,9 @@ def persist(db_path: Path, meta: dict[str, Any], pending: Iterable[Pending]) -> 
     changed avatar id); a genuine UNIQUE(dest) violation raises and the
     transaction rolls back, so prior state survives.
     """
-    columns = ", ".join(("id", *META_FIELDS))
-    marks = ", ".join("?" for _ in range(len(META_FIELDS) + 1))
-    key = db_path.resolve()
+    key = _writer_aliases.get(db_path)
+    if key is None:
+        key = db_path.resolve()
     held = key in _writers
     if held:
         conn = _writers[key]
@@ -388,19 +404,15 @@ def persist(db_path: Path, meta: dict[str, Any], pending: Iterable[Pending]) -> 
     try:
         with conn:
             conn.execute(
-                f"INSERT OR REPLACE INTO meta ({columns}) VALUES ({marks})",
+                _META_UPSERT_SQL,
                 [1, *(meta[name] for name in META_FIELDS)],
             )
             for table, source, dest in pending:
                 if dest is None:
-                    conn.execute(f"DELETE FROM {table} WHERE source = ?", (source,))
+                    conn.execute(_MAP_DELETE_SQL[table], (source,))
                     continue
                 try:
-                    conn.execute(
-                        f"INSERT INTO {table}(source, dest) VALUES (?, ?) "
-                        "ON CONFLICT(source) DO UPDATE SET dest = excluded.dest",
-                        (source, dest),
-                    )
+                    conn.execute(_MAP_UPSERT_SQL[table], (source, dest))
                 except sqlite3.IntegrityError as exc:
                     raise PolicyError(
                         f"clone state {table} entry would map a source to a "

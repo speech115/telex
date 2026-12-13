@@ -223,3 +223,114 @@ def verify_login_promote(*, bug: str | None = None) -> ModelResult:
             ("LockReleasedAtQuiescence", lock_released_at_quiescence),
         ],
     )
+
+
+@dataclass(frozen=True)
+class SharedClientState:
+    lock_holder: str | None = None
+    retries: int = 5
+    call_owner: str = "base"
+    m1_pc: str = "idle"
+    m1_saved_call: str = "base"
+    m2_pc: str = "idle"
+    m2_saved_call: str = "base"
+    r1_pc: str = "idle"
+    r1_saved_call: str = "base"
+    corrupted: bool = False
+
+
+def verify_mutation_safe_scope(
+    *, bug_restore_call_outside_lock: bool = False
+) -> ModelResult:
+    """Exhaustive BFS of 2 mutation-safe actors + 1 reader sharing a held client."""
+
+    def step(s: SharedClientState) -> list[tuple[str, SharedClientState]]:
+        out: list[tuple[str, SharedClientState]] = []
+
+        if s.r1_pc == "idle":
+            out.append(("R1:enter", replace(s, r1_pc="in", r1_saved_call=s.call_owner)))
+        elif s.r1_pc == "in":
+            if bug_restore_call_outside_lock:
+                corrupted = s.corrupted or (
+                    s.lock_holder is not None and s.call_owner != s.r1_saved_call
+                )
+                out.append(
+                    (
+                        "R1:exit_restore",
+                        replace(
+                            s,
+                            r1_pc="done",
+                            call_owner=s.r1_saved_call,
+                            corrupted=corrupted,
+                        ),
+                    )
+                )
+            else:
+                out.append(("R1:exit", replace(s, r1_pc="done")))
+
+        for actor, pc, saved, set_actor in (
+            (
+                "M1",
+                s.m1_pc,
+                s.m1_saved_call,
+                lambda st, npc, nsc: replace(st, m1_pc=npc, m1_saved_call=nsc),
+            ),
+            (
+                "M2",
+                s.m2_pc,
+                s.m2_saved_call,
+                lambda st, npc, nsc: replace(st, m2_pc=npc, m2_saved_call=nsc),
+            ),
+        ):
+            if pc == "idle" and s.lock_holder is None:
+                out.append(
+                    (
+                        f"{actor}:acquire",
+                        set_actor(
+                            replace(
+                                s,
+                                lock_holder=actor,
+                                retries=0,
+                                call_owner=actor,
+                            ),
+                            "work",
+                            s.call_owner,
+                        ),
+                    )
+                )
+            elif pc == "work":
+                corrupted = s.corrupted or s.call_owner != actor or s.retries != 0
+                out.append(
+                    (
+                        f"{actor}:release",
+                        set_actor(
+                            replace(
+                                s,
+                                lock_holder=None,
+                                retries=5,
+                                call_owner=saved,
+                                corrupted=corrupted,
+                            ),
+                            "done",
+                            saved,
+                        ),
+                    )
+                )
+        return out
+
+    def retries_restored(s: SharedClientState) -> bool:
+        if s.lock_holder is None:
+            return s.retries == 5 and s.call_owner == "base"
+        return True
+
+    def no_corruption(s: SharedClientState) -> bool:
+        return not s.corrupted
+
+    return check_bfs(
+        SharedClientState(),
+        step,
+        [
+            ("RetriesAndCallRestored", retries_restored),
+            ("NoCallCorruptionUnderLock", no_corruption),
+        ],
+    )

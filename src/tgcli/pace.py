@@ -160,6 +160,7 @@ class Pace:
         self._max_interval = interval if max_interval is None else max_interval
         self._adaptive = min_interval is not None or max_interval is not None
         self._per_item_interval = max(float(per_item_interval), 0.0)
+        self._min_per_item_interval = self._per_item_interval
         self._hourly_budget = hourly_budget
         self._bucket = bucket
         self._account_alias = account_alias
@@ -230,6 +231,11 @@ class Pace:
         if self._clean >= self._recover_after:
             self._clean = 0
             updated = max(self._min_interval, self._interval * self._recover_factor)
+            if self._per_item_interval > self._min_per_item_interval:
+                self._per_item_interval = max(
+                    self._min_per_item_interval,
+                    self._per_item_interval * self._recover_factor,
+                )
             if updated != self._interval:
                 self._interval = updated
                 self._persist(durable=False)
@@ -304,10 +310,12 @@ class Pace:
             self._seen_flood_epoch = _flood_epoch
             if self._bucket is not None:
                 self._seen_bucket_epoch = _bucket_epochs.get(self._bucket, 0)
-            self._last = self._clock()
+            now = self._clock()
+            self._last = max(self._last, now) if self._last is not None else now
             raise
         self._sync_flood()
-        self._last = self._clock()
+        now = self._clock()
+        self._last = max(self._last, now) if self._last is not None else now
         return result
 
 

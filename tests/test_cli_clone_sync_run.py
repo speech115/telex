@@ -69,7 +69,7 @@ def test_clone_sync_rejects_recorded_forum_clone_with_nonforum_destination(
     assert client.iter_messages_calls == []
 
 
-def test_clone_sync_blocks_unmapped_topic_create_tail_before_retrying_create(
+def test_clone_sync_adopts_unmapped_topic_create_tail_without_retrying_create(
     config_env, monkeypatch, capsys
 ):
     clone_state = seed_clone(kind="forum", title="Forum chat")
@@ -93,12 +93,11 @@ def test_clone_sync_blocks_unmapped_topic_create_tail_before_retrying_create(
     assert len(client.requests) == 1
     assert state.load(clone_state.clone_id).topic_map == {}
 
-    assert main(["clone", "sync", "@source", "--json"]) == 2
+    assert main(["clone", "sync", "@source", "--json"]) == 0
 
-    assert "unexpected tail" in capsys.readouterr().err
+    assert "adopted 1 message(s)" in capsys.readouterr().err
     assert len(client.requests) == 1
-    assert client.iter_messages_calls == [("posts", 0)]
-    assert state.load(clone_state.clone_id).topic_map == {}
+    assert state.load(clone_state.clone_id).topic_map == {2: 2}
 
 
 def test_clone_sync_accepts_mapped_topic_create_destination_tail(

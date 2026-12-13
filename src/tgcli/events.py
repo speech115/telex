@@ -19,7 +19,6 @@ import base64
 import contextlib
 import hashlib
 import hmac
-import itertools
 import json
 import os
 import sqlite3
@@ -28,7 +27,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -76,6 +74,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_account_seq ON events(account, seq);
 CREATE INDEX IF NOT EXISTS idx_events_name_seq ON events(name, seq);
+CREATE INDEX IF NOT EXISTS idx_events_peer_seq ON events(peer_id, seq);
 CREATE TABLE IF NOT EXISTS delivery_cursors (
     consumer TEXT PRIMARY KEY,
     last_seq INTEGER NOT NULL,
@@ -248,7 +247,7 @@ def _strings(raw: dict[Any, Any], key: str) -> frozenset[str]:
 
 def _is_outgoing(event: dict[str, Any]) -> bool:
     msg = (event.get("data") or {}).get("message")
-    return isinstance(msg, dict) and bool(msg.get("out"))
+    return isinstance(msg, dict) and bool(msg.get("outgoing", msg.get("out")))
 
 
 @dataclass(frozen=True)
@@ -320,6 +319,14 @@ class EventStore:
             self._conn = _connect(self.path)
         return self._conn
 
+    def _existing_conn(self) -> sqlite3.Connection | None:
+        if self._conn is not None:
+            return self._conn
+        if not self.path.is_file():
+            return None
+        self._conn = _connect(self.path)
+        return self._conn
+
     def close(self) -> None:
         with self._lock:
             if self._conn is not None:
@@ -359,12 +366,70 @@ class EventStore:
                 return full
 
     def latest_seq(self) -> int:
-        if not self.path.is_file():
-            return 0
-        with closing(_connect(self.path)) as conn:
+        with self._lock:
+            conn = self._existing_conn()
+            if conn is None:
+                return 0
             return int(
                 conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
             )
+
+    @staticmethod
+    def _filter_where(
+        since_seq: int, filt: EventFilter | None
+    ) -> tuple[str, list[Any]]:
+        clauses = ["seq > ?"]
+        params: list[Any] = [since_seq]
+        if filt is not None:
+            for col, values in (
+                ("account", filt.accounts),
+                ("name", filt.names),
+                ("chat_kind", filt.kinds),
+                ("peer_id", filt.peers),
+            ):
+                if values:
+                    marks = ",".join("?" for _ in values)
+                    clauses.append(f"{col} IN ({marks})")
+                    params.extend(sorted(values))
+        return " AND ".join(clauses), params
+
+    def read_since_raw(
+        self,
+        since_seq: int = 0,
+        *,
+        limit: int = 100,
+        filt: EventFilter | None = None,
+    ) -> tuple[list[tuple[int, str]], int | None]:
+        """Return ``((seq, raw_payload_json), ...)`` from a single SQLite snapshot."""
+        cap = max(limit, 1)
+        where, params = self._filter_where(since_seq, filt)
+        incoming_only = bool(filt is not None and filt.incoming_only)
+        sql = f"SELECT seq, payload FROM events WHERE {where} ORDER BY seq ASC"
+        if not incoming_only:
+            sql += " LIMIT ?"
+            params.append(cap)
+        with self._lock:
+            conn = self._existing_conn()
+            if conn is None:
+                return [], None
+            conn.execute("BEGIN")
+            try:
+                oldest = conn.execute("SELECT MIN(seq) FROM events").fetchone()[0]
+                cursor = conn.execute(sql, params)
+                if not incoming_only:
+                    matched = [(int(r["seq"]), str(r["payload"])) for r in cursor]
+                else:
+                    matched = []
+                    for row in cursor:
+                        raw = str(row["payload"])
+                        if not _is_outgoing(json.loads(raw)):
+                            matched.append((int(row["seq"]), raw))
+                            if len(matched) >= cap:
+                                break
+            finally:
+                conn.commit()
+        behind = since_seq > 0 and oldest is not None and since_seq < oldest - 1
+        return matched, oldest if behind else None
 
     def read_since(
         self,
@@ -373,24 +438,14 @@ class EventStore:
         limit: int = 100,
         filt: EventFilter | None = None,
     ) -> tuple[list[dict[str, Any]], int | None]:
-        if not self.path.is_file():
-            return [], None
-        keep = (filt or EventFilter()).matches
-        with closing(_connect(self.path)) as conn:
-            oldest = conn.execute("SELECT MIN(seq) FROM events").fetchone()[0]
-            rows = conn.execute(
-                "SELECT payload FROM events WHERE seq > ? ORDER BY seq ASC",
-                (since_seq,),
-            )
-            items = (json.loads(row["payload"]) for row in rows)
-            matched = list(itertools.islice(filter(keep, items), max(limit, 1)))
-        behind = since_seq > 0 and oldest is not None and since_seq < oldest - 1
-        return matched, oldest if behind else None
+        raw_rows, gap_oldest = self.read_since_raw(since_seq, limit=limit, filt=filt)
+        return [json.loads(raw) for _, raw in raw_rows], gap_oldest
 
     def get_cursor(self, consumer: str) -> int:
-        if not self.path.is_file():
-            return 0
-        with closing(_connect(self.path)) as conn:
+        with self._lock:
+            conn = self._existing_conn()
+            if conn is None:
+                return 0
             row = conn.execute(
                 "SELECT COALESCE((SELECT last_seq FROM delivery_cursors "
                 "WHERE consumer = ?), 0)",
@@ -399,15 +454,17 @@ class EventStore:
             return int(row[0])
 
     def advance_cursor(self, consumer: str, seq: int) -> None:
-        with closing(_connect(self.path)) as conn, conn:
-            conn.execute(
-                "INSERT INTO delivery_cursors(consumer, last_seq, updated_at) "
-                "VALUES (?, ?, ?) "
-                "ON CONFLICT(consumer) DO UPDATE SET "
-                "last_seq = MAX(delivery_cursors.last_seq, excluded.last_seq), "
-                "updated_at = excluded.updated_at",
-                (consumer, int(seq), datetime.now(UTC).isoformat()),
-            )
+        with self._lock:
+            conn = self._get_conn()
+            with conn:
+                conn.execute(
+                    "INSERT INTO delivery_cursors(consumer, last_seq, updated_at) "
+                    "VALUES (?, ?, ?) "
+                    "ON CONFLICT(consumer) DO UPDATE SET "
+                    "last_seq = MAX(delivery_cursors.last_seq, excluded.last_seq), "
+                    "updated_at = excluded.updated_at",
+                    (consumer, int(seq), datetime.now(UTC).isoformat()),
+                )
 
     def record_dead_letter(
         self,
@@ -418,32 +475,35 @@ class EventStore:
         attempts: int,
     ) -> int:
         now = datetime.now(UTC).isoformat()
-        with closing(_connect(self.path)) as conn, conn:
-            cur = conn.execute(
-                "INSERT INTO dead_letters("
-                "consumer, seq, event_id, target, payload, error, attempts, "
-                "created_at, last_attempt_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    consumer,
-                    int(event["seq"]),
-                    str(event["event_id"]),
-                    target,
-                    json.dumps(event, ensure_ascii=False, default=str),
-                    error,
-                    int(attempts),
-                    now,
-                    now,
-                ),
-            )
-            return int(cur.lastrowid or 0)
+        with self._lock:
+            conn = self._get_conn()
+            with conn:
+                cur = conn.execute(
+                    "INSERT INTO dead_letters("
+                    "consumer, seq, event_id, target, payload, error, attempts, "
+                    "created_at, last_attempt_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        consumer,
+                        int(event["seq"]),
+                        str(event["event_id"]),
+                        target,
+                        json.dumps(event, ensure_ascii=False, default=str),
+                        error,
+                        int(attempts),
+                        now,
+                        now,
+                    ),
+                )
+                return int(cur.lastrowid or 0)
 
     def list_dead_letters(
         self, consumer: str | None = None, *, limit: int = 100
     ) -> list[dict[str, Any]]:
-        if not self.path.is_file():
-            return []
-        with closing(_connect(self.path)) as conn:
+        with self._lock:
+            conn = self._existing_conn()
+            if conn is None:
+                return []
             rows = conn.execute(
                 "SELECT id, consumer, seq, event_id, target, payload AS event, "
                 "error, attempts, created_at, last_attempt_at FROM dead_letters "
@@ -453,10 +513,12 @@ class EventStore:
         return [{**dict(row), "event": json.loads(row["event"])} for row in rows]
 
     def delete_dead_letter(self, row_id: int) -> None:
-        if not self.path.is_file():
-            return
-        with closing(_connect(self.path)) as conn, conn:
-            conn.execute("DELETE FROM dead_letters WHERE id = ?", (row_id,))
+        with self._lock:
+            conn = self._existing_conn()
+            if conn is None:
+                return
+            with conn:
+                conn.execute("DELETE FROM dead_letters WHERE id = ?", (row_id,))
 
 
 class _Subscriber:
@@ -623,7 +685,10 @@ class EventBus:
             sub._dropped_seqs = None
             while (event := await _next_event(sub, eof)) is not None:
                 if sub.dropped:
-                    dropped, sub.dropped = sub.dropped, 0
+                    dropped = sub.dropped
+                    sub.dropped = 0
+                    sub.dropped_min_seq = 0
+                    sub.dropped_max_seq = 0
                     await _write_ndjson(writer, {"type": "lag", "dropped": dropped})
                 if int(event["seq"]) > last_sent:
                     await _write_ndjson(writer, event)
@@ -641,12 +706,23 @@ class EventBus:
         sub: _Subscriber,
     ) -> int:
         last_sent = since_seq
+        raw_fast = (
+            type(self.store).read_since is EventStore.read_since
+            and "read_since" not in self.store.__dict__
+            and _write_ndjson is _DEFAULT_WRITE_NDJSON
+        )
         while True:
-            backlog, gap_oldest = await asyncio.to_thread(
-                self.store.read_since, last_sent, limit=1000, filt=filt
-            )
+            if raw_fast:
+                backlog, gap_oldest = await asyncio.to_thread(
+                    self.store.read_since_raw, last_sent, limit=1000, filt=filt
+                )
+            else:
+                decoded, gap_oldest = await asyncio.to_thread(
+                    self.store.read_since, last_sent, limit=1000, filt=filt
+                )
+                backlog = [(int(item["seq"]), "") for item in decoded]
             q_min = sub.oldest_seq()
-            if backlog and q_min is not None and int(backlog[0]["seq"]) >= q_min:
+            if backlog and q_min is not None and backlog[0][0] >= q_min:
                 if not sub.dropped and gap_oldest is not None and q_min > last_sent + 1:
                     await _write_ndjson(writer, {"type": "gap", "oldest_seq": q_min})
                 return last_sent
@@ -654,14 +730,31 @@ class EventBus:
                 gap_oldest is None
                 and backlog
                 and sub.dropped
-                and last_sent < sub.dropped_min_seq < int(backlog[0]["seq"])
+                and last_sent < sub.dropped_min_seq < backlog[0][0]
             ):
-                gap_oldest = int(backlog[0]["seq"])
+                gap_oldest = backlog[0][0]
             if gap_oldest is not None:
                 await _write_ndjson(writer, {"type": "gap", "oldest_seq": gap_oldest})
-            for item in backlog:
-                await _write_ndjson(writer, item)
-                last_sent = max(last_sent, int(item["seq"]))
+            if raw_fast:
+                buf: list[bytes] = []
+                buf_len = 0
+                for seq, raw in backlog:
+                    chunk = raw.encode("utf-8") + b"\n"
+                    buf.append(chunk)
+                    buf_len += len(chunk)
+                    last_sent = max(last_sent, seq)
+                    if buf_len >= 65_536:
+                        writer.write(b"".join(buf))
+                        await writer.drain()
+                        buf.clear()
+                        buf_len = 0
+                if buf:
+                    writer.write(b"".join(buf))
+                    await writer.drain()
+            else:
+                for item in decoded:
+                    await _write_ndjson(writer, item)
+                    last_sent = max(last_sent, int(item["seq"]))
             if len(backlog) < 1000:
                 return last_sent
 
@@ -680,6 +773,9 @@ async def _write_ndjson(writer: asyncio.StreamWriter, payload: dict[str, Any]) -
     line = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8") + b"\n"
     writer.write(line)
     await writer.drain()
+
+
+_DEFAULT_WRITE_NDJSON = _write_ndjson
 
 
 def sign_standard_webhook(

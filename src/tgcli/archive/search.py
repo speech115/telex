@@ -18,7 +18,10 @@ _FTS_UNSAFE_TOKEN = re.compile(r"[^\w]", re.UNICODE)
 def validate_query(query: str | None) -> str:
     if query is None or not str(query).strip():
         raise PolicyError("archive search QUERY must be non-empty")
-    return str(query).strip()
+    cleaned = str(query).strip()
+    if "\x00" in cleaned:
+        raise PolicyError("archive search QUERY must not contain NUL bytes")
+    return cleaned
 
 
 def is_raw_match(query: str) -> bool:

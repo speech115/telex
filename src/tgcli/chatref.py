@@ -19,7 +19,11 @@ from tgcli.tg_errors import unless_refused
 
 
 def parse(chat: str) -> int | str:
-    if chat.lstrip("-").isdigit():
+    if (
+        chat
+        and chat.isascii()
+        and (chat[1:].isdigit() if chat[0] == "-" else chat.isdigit())
+    ):
         return int(chat)
     return chat
 

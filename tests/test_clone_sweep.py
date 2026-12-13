@@ -81,11 +81,9 @@ def test_a_failed_request_never_loses_repeats_or_misplaces_a_comment(world):
     _check(world_scenario(world))
 
 
-@pytest.mark.xfail(strict=True, reason="issue #532: the caption's rest is lost")
 def test_a_failed_request_never_loses_the_rest_of_a_long_caption():
     _check(LONG_CAPTION)
 
 
-@pytest.mark.xfail(strict=True, reason="issue #533: the topic blocks the clone")
 def test_a_failed_request_never_blocks_a_forum_clone():
     _check(NEW_TOPIC)

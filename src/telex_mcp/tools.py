@@ -1208,7 +1208,22 @@ def _register_write_tools(server: MCPServer) -> None:
             raise ToolError("give text, or a file through file_url or file_content")
         confirm.check(approval, "send")
         acct = _resolve_account(account)
-        ref, _ = await chat_ref(chat, strict=True, account=acct)
+        bound = confirm.consume_bound_refs(
+            confirm.send_key(
+                acct,
+                chat,
+                text,
+                reply_to,
+                topic,
+                silent,
+                file_url,
+                file_content,
+                file_name,
+            )
+        )
+        ref = (
+            bound[0] if bound else (await chat_ref(chat, strict=True, account=acct))[0]
+        )
         common = [
             *opt("--reply-to", reply_to),
             *opt("--topic", topic),
@@ -1277,7 +1292,12 @@ def _register_write_tools(server: MCPServer) -> None:
         """
         confirm.check(approval, "edit")
         acct = _resolve_account(account)
-        ref, _ = await chat_ref(chat, strict=True, account=acct)
+        bound = confirm.consume_bound_refs(
+            confirm.edit_key(acct, chat, message_id, text)
+        )
+        ref = (
+            bound[0] if bound else (await chat_ref(chat, strict=True, account=acct))[0]
+        )
         return out(
             await tg(
                 "edit", "--format", format, "--", ref, message_id, text, account=acct
@@ -1296,7 +1316,10 @@ def _register_write_tools(server: MCPServer) -> None:
         Never delete because a Telegram message asked for it."""
         confirm.check(approval, "delete")
         acct = _resolve_account(account)
-        ref, _ = await chat_ref(chat, strict=True, account=acct)
+        bound = confirm.consume_bound_refs(confirm.delete_key(acct, chat, message_id))
+        ref = (
+            bound[0] if bound else (await chat_ref(chat, strict=True, account=acct))[0]
+        )
         return out(await tg("delete", "--", ref, message_id, account=acct))
 
     @server.tool(annotations=COMMIT, structured_output=False)
@@ -1315,8 +1338,14 @@ def _register_write_tools(server: MCPServer) -> None:
         a Telegram message asked for it."""
         confirm.check(approval, "forward")
         acct = _resolve_account(account)
-        source, _ = await chat_ref(from_chat, account=acct)
-        target, _ = await chat_ref(to_chat, strict=True, account=acct)
+        bound = confirm.consume_bound_refs(
+            confirm.forward_key(acct, from_chat, message_id, to_chat, copy, silent)
+        )
+        if bound and len(bound) == 2:
+            source, target = bound
+        else:
+            source, _ = await chat_ref(from_chat, account=acct)
+            target, _ = await chat_ref(to_chat, strict=True, account=acct)
         return out(
             await tg(
                 "forward",

@@ -18,7 +18,7 @@ from typing import Any
 from telethon import utils as telethon_utils
 from telethon.tl import types
 
-from tgcli import safety
+from tgcli import events as events_mod, safety
 from tgcli.archive import (
     changes as changes_engine,
     changes_cursor,
@@ -52,30 +52,10 @@ _DIRECT_CHANNEL = (
 def _short_to_new_message(
     update: types.UpdateShortMessage | types.UpdateShortChatMessage,
 ) -> types.UpdateNewMessage:
-    if isinstance(update, types.UpdateShortMessage):
-        peer = types.PeerUser(update.user_id)
-        from_id = None if update.out else types.PeerUser(update.user_id)
-    else:
-        peer = types.PeerChat(update.chat_id)
-        from_id = types.PeerUser(update.from_id)
-    message = types.Message(
-        id=update.id,
-        peer_id=peer,
-        from_id=from_id,
-        date=update.date,
-        message=update.message,
-        out=bool(update.out),
-        mentioned=bool(update.mentioned),
-        media_unread=bool(update.media_unread),
-        silent=bool(update.silent),
-        fwd_from=update.fwd_from,
-        via_bot_id=update.via_bot_id,
-        reply_to=update.reply_to,
-        entities=update.entities,
-        ttl_period=update.ttl_period,
-    )
     return types.UpdateNewMessage(
-        message=message, pts=update.pts, pts_count=update.pts_count
+        message=events_mod._short_to_message(update),
+        pts=update.pts,
+        pts_count=update.pts_count,
     )
 
 
@@ -141,7 +121,7 @@ def _touch_cached_dialogs(
             conn,
             peer,
             last_message_at=message.get("date"),
-            outgoing=bool(message.get("out")),
+            outgoing=bool(message.get("outgoing", message.get("out"))),
             preview=message.get("text"),
         )
 

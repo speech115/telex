@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 
-from tgcli.archive import gaps as gaps_mod
+from tgcli.archive import changes_cursor as changes_cursor_mod, gaps as gaps_mod
+from tgcli.errors import PolicyError
 
 
 def list_scope(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -217,6 +219,23 @@ def read_account_sync(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
+def _merge_cursor(stored: str | None, incoming: str) -> str:
+    if not stored:
+        return incoming
+    try:
+        cur_stored = changes_cursor_mod.decode(stored)
+        cur_in = changes_cursor_mod.decode(incoming)
+    except PolicyError:
+        return incoming
+    if (cur_stored.pts, cur_stored.qts, cur_stored.seq) > (
+        cur_in.pts,
+        cur_in.qts,
+        cur_in.seq,
+    ):
+        return stored
+    return incoming
+
+
 def write_account_sync(
     conn: sqlite3.Connection,
     *,
@@ -225,6 +244,7 @@ def write_account_sync(
     touch_sync: bool = False,
     clear_gap: bool = False,
     pending_catchups: list[int] | None = None,
+    completed_catchups: Iterable[int] | None = None,
 ) -> str | None:
     """Update only the named account_sync columns; return the stored cursor.
 
@@ -237,25 +257,41 @@ def write_account_sync(
     try:
         now = datetime.now(UTC).isoformat()
         conn.execute("INSERT OR IGNORE INTO account_sync(id) VALUES (1)")
+        row = conn.execute(
+            "SELECT changes_cursor, gap_json, pending_catchups_json "
+            "FROM account_sync WHERE id = 1"
+        ).fetchone()
         columns: dict[str, Any] = {}
         if changes_cursor is not None:
-            columns["changes_cursor"] = changes_cursor
-        if clear_gap:
+            columns["changes_cursor"] = _merge_cursor(
+                row["changes_cursor"], changes_cursor
+            )
+        merged_pending: list[int] | None = None
+        if pending_catchups is not None:
+            if completed_catchups is not None:
+                done = set(completed_catchups)
+                stored_pending = [
+                    int(peer)
+                    for peer in json.loads(row["pending_catchups_json"] or "[]")
+                ]
+                merged_pending = [peer for peer in stored_pending if peer not in done]
+                for peer in pending_catchups:
+                    if peer not in merged_pending:
+                        merged_pending.append(peer)
+            else:
+                merged_pending = list(pending_catchups)
+            columns["pending_catchups_json"] = (
+                json.dumps(merged_pending) if merged_pending else None
+            )
+        if clear_gap and not merged_pending:
             columns["gap_json"] = None
         elif gaps:
-            row = conn.execute(
-                "SELECT gap_json FROM account_sync WHERE id = 1"
-            ).fetchone()
-            stored = gaps_mod.parse(row["gap_json"])
+            stored_gaps = gaps_mod.parse(row["gap_json"])
             for gap in gaps:
-                stored = [old for old in stored if old != gap] + [gap]
-            columns["gap_json"] = gaps_mod.encode(stored)
+                stored_gaps = [old for old in stored_gaps if old != gap] + [gap]
+            columns["gap_json"] = gaps_mod.encode(stored_gaps)
         if touch_sync:
             columns["last_sync_at"] = now
-        if pending_catchups is not None:
-            columns["pending_catchups_json"] = (
-                json.dumps(pending_catchups) if pending_catchups else None
-            )
         if columns:
             assignments = ", ".join(f"{name} = ?" for name in columns)
             conn.execute(

@@ -153,6 +153,7 @@ async def up_to_date(
         not _runnable(clone_state)
         or roster.due(clone_state)
         or clone_state.source_pts is not None
+        or bool(clone_state.send_intents)
     ):
         return False
     newest = await _newest_id(tg, peer, known)

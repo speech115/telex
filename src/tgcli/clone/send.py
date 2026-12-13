@@ -148,6 +148,7 @@ async def reupload_batch(
     source=None,
     by_reference=False,
     overflow,
+    leg: AnyLeg | None = None,
 ):
     tg = run.tg
     source_ids = [m.id for m in messages]
@@ -164,6 +165,7 @@ async def reupload_batch(
                 plan,
                 lambda message, album: _referenced(message),
                 overflow,
+                leg=leg,
             )
         except TRANSIENT_ERRORS:
             raise
@@ -203,6 +205,7 @@ async def reupload_batch(
         uploaded,
         overflow,
         parallel_album=True,
+        leg=leg,
     )
 
 
@@ -321,6 +324,7 @@ async def _send(
     overflow,
     *,
     parallel_album: bool = False,
+    leg: AnyLeg | None = None,
 ):
     """One SendMessage/SendMedia/SendMultiMedia for the batch; ``media_for``
     turns a source message into the InputMedia this send carries."""
@@ -342,7 +346,7 @@ async def _send(
                 invert_media=invert_media,
                 effect=effect,
             )
-            return await _send_fitting_text(run, request, message, overflow)
+            return await _send_fitting_text(run, request, message, overflow, leg=leg)
         request = functions.messages.SendMediaRequest(
             peer=destination,
             message=text,
@@ -353,7 +357,7 @@ async def _send(
             invert_media=invert_media,
             effect=effect,
         )
-        return await _send_fitting_captions(run, request, messages, overflow)
+        return await _send_fitting_captions(run, request, messages, overflow, leg=leg)
     for message in messages:
         if not _has_media(message):
             raise PolicyError(f"clone album item is not reconstructable: {message.id}")
@@ -387,7 +391,7 @@ async def _send(
         invert_media=invert_media,
         effect=effect,
     )
-    return await _send_fitting_captions(run, request, messages, overflow)
+    return await _send_fitting_captions(run, request, messages, overflow, leg=leg)
 
 
 CAPTION_LIMIT = capabilities_mod.DEFAULT_CAPTION_LIMIT
@@ -399,6 +403,8 @@ async def _send_fitting_text(
     request: functions.messages.SendMessageRequest,
     message,
     overflow,
+    *,
+    leg: AnyLeg | None = None,
 ):
     """Send text ``request``; on MESSAGE_TOO_LONG split at account text limit."""
     limit = run.capabilities.message_limit
@@ -414,6 +420,8 @@ async def _send_fitting_text(
     request.message, request.entities, rest, rest_entities = split_caption(
         request.message, request.entities, limit=limit
     )
+    if rest and leg is not None:
+        journal.mark_rest_pending(run.clone_state, leg, {message.id: limit})
     try:
         response = await _send_without_unavailable_emoji(run, request, [message])
     except telethon_errors.MessageTooLongError:
@@ -432,13 +440,17 @@ async def _send_fitting_text(
         request.message, request.entities, rest, rest_entities = split_caption(
             combined_text, combined_entities, limit=MESSAGE_LIMIT
         )
+        if rest and leg is not None:
+            journal.mark_rest_pending(run.clone_state, leg, {message.id: MESSAGE_LIMIT})
         response = await _send_without_unavailable_emoji(run, request, [message])
     if rest:
         overflow.append(CaptionRest(message, rest, rest_entities, limit))
     return response
 
 
-async def _send_fitting_captions(run: SendRun, request, messages, overflow):
+async def _send_fitting_captions(
+    run: SendRun, request, messages, overflow, *, leg: AnyLeg | None = None
+):
     """Send ``request``; on MEDIA_CAPTION_TOO_LONG split every caption past
     the account's caption limit, keep the head as the caption, retry once, and
     append a ``CaptionRest`` for each to ``overflow``."""
@@ -469,6 +481,10 @@ async def _send_fitting_captions(run: SendRun, request, messages, overflow):
         )
         if rest:
             rests.append(CaptionRest(message, rest, rest_entities, limit))
+    if rests and leg is not None:
+        journal.mark_rest_pending(
+            run.clone_state, leg, {item.message.id: item.limit for item in rests}
+        )
     response = await _send_without_unavailable_emoji(run, request, messages)
     overflow.extend(rests)
     return response
@@ -527,6 +543,8 @@ async def send_caption_rests(
     overflow: list[CaptionRest],
     destination_of,
     threaded,
+    *,
+    topic_dest: int | None = None,
 ):
     """Send each overflow continuation right after its post, splitting further
     if a continuation still exceeds the account's message text limit."""
@@ -538,6 +556,11 @@ async def send_caption_rests(
         message, remaining, remaining_entities = item.message, item.text, item.entities
         origin_limit = item.limit
         destination_id = destination_of[message.id]
+        rest_reply = None
+        if threaded or topic_dest is not None:
+            rest_reply = types.InputReplyToMessage(reply_to_msg_id=destination_id)
+            if topic_dest is not None:
+                rest_reply = topics.place(rest_reply, topic_dest)
         while remaining:
             chunk = remaining
             chunk_entities = remaining_entities
@@ -552,14 +575,17 @@ async def send_caption_rests(
                 peer=destination,
                 message=chunk,
                 random_id=random_id,
-                reply_to=types.InputReplyToMessage(reply_to_msg_id=destination_id)
-                if threaded
-                else None,
+                reply_to=rest_reply,
                 no_webpage=True,
                 entities=chunk_entities,
             )
             journal.begin(
-                run.clone_state, leg, "rest", [message.id], random_ids=[random_id]
+                run.clone_state,
+                leg,
+                "rest",
+                [message.id],
+                random_ids=[random_id],
+                rest_limits={message.id: origin_limit},
             )
             try:
                 response = await _send_without_unavailable_emoji(
@@ -694,6 +720,62 @@ async def _author_of(run: SendRun, source, leg: AnyLeg, message):
     )
 
 
+async def _recover_pending_rests(
+    run: SendRun,
+    source,
+    destination,
+    leg: AnyLeg,
+    messages,
+    plan,
+    existing_dests,
+    *,
+    threaded: bool,
+    topic_dest: int | None,
+    final_cursor: int,
+) -> None:
+    clone_state = run.clone_state
+    pending = clone_state.send_intents.get(leg.kind)
+    recorded_limits = (
+        pending.get("rest_limits")
+        if pending is not None and pending.get("kind") == "pending_rest"
+        else None
+    )
+    author = (
+        await _author_of(run, source, leg, messages[0])
+        if plan.needs_author and recorded_limits
+        else None
+    )
+    recovered: list[CaptionRest] = []
+    if recorded_limits:
+        for idx, message in enumerate(messages):
+            raw_limit = recorded_limits.get(str(message.id))
+            if raw_limit is None or leg.caption_rest_for_raw(message.id) is not None:
+                continue
+            body_text, body_entities = quote_fallback.apply_body(
+                message, author if idx == 0 else None, plan
+            )
+            body_entities = await _prepare_entities(run, body_entities)
+            limit = int(raw_limit)
+            if attribution.utf16_len(body_text or "") > limit:
+                _, _, rest, rest_entities = split_caption(
+                    body_text, body_entities, limit=limit
+                )
+                if rest:
+                    recovered.append(CaptionRest(message, rest, rest_entities, limit))
+    await send_caption_rests(
+        run,
+        destination,
+        leg,
+        recovered,
+        existing_dests,
+        threaded=threaded,
+        topic_dest=topic_dest,
+    )
+    journal.settle(clone_state, leg)
+    leg.cursor = max(leg.cursor, final_cursor)
+    state.save(clone_state)
+
+
 async def forward_batch(
     run: SendRun,
     source,
@@ -709,10 +791,28 @@ async def forward_batch(
     tg = run.tg
     clone_state = run.clone_state
     source_ids = [message.id for message in messages]
-    random_ids = [confirm.random_id() for _ in messages]
     reply_to = plan.reply_to
     if topic_dest is not None:
         reply_to = topics.place(reply_to, topic_dest)
+    final_cursor = max(source_ids[-1], cursor_end)
+
+    existing_dests = {sid: leg.dest_for_raw(sid) for sid in source_ids}
+    if all(dest_id is not None for dest_id in existing_dests.values()):
+        await _recover_pending_rests(
+            run,
+            source,
+            destination,
+            leg,
+            messages,
+            plan,
+            existing_dests,
+            threaded=reply_to is not None,
+            topic_dest=topic_dest,
+            final_cursor=final_cursor,
+        )
+        return 0, plan.mode, False, False
+
+    random_ids = [confirm.random_id() for _ in messages]
 
     proven = None
     if run.reforward_cache is not None and reforward.eligible(leg, messages, plan):
@@ -770,6 +870,7 @@ async def forward_batch(
             ),
             messages[0],
             overflow,
+            leg=leg,
         )
     elif plan.mode == "forwarded":
         run.audit("clone-sync-forward", source_ids)
@@ -797,26 +898,39 @@ async def forward_batch(
             by_reference=not getattr(source, "noforwards", False)
             and not any(getattr(m, "noforwards", False) for m in messages),
             overflow=overflow,
+            leg=leg,
         )
-
-    final_cursor = max(source_ids[-1], cursor_end)
 
     def record(destination_ids):
         for source_id, destination_id in zip(source_ids, destination_ids, strict=True):
             leg.record_raw_mapping(source_id, destination_id)
-        leg.cursor = max(leg.cursor, final_cursor)
+        if not overflow:
+            leg.cursor = max(leg.cursor, final_cursor)
+        else:
+            first_rest = min(item.message.id for item in overflow)
+            advance_to = max((sid for sid in source_ids if sid < first_rest), default=0)
+            if advance_to:
+                leg.cursor = max(leg.cursor, advance_to)
 
     destination_ids = _settle(
         run, leg, response, random_ids, "the complete cloned batch", record
     )
-    await send_caption_rests(
-        run,
-        destination,
-        leg,
-        overflow,
-        dict(zip(source_ids, destination_ids, strict=True)),
-        threaded=reply_to is not None,
-    )
+    if overflow:
+        journal.record_pending_rests(
+            clone_state, leg, {item.message.id: item.limit for item in overflow}
+        )
+        await send_caption_rests(
+            run,
+            destination,
+            leg,
+            overflow,
+            dict(zip(source_ids, destination_ids, strict=True)),
+            threaded=reply_to is not None,
+            topic_dest=topic_dest,
+        )
+        journal.settle(clone_state, leg)
+        leg.cursor = max(leg.cursor, final_cursor)
+        state.save(clone_state)
     if mode == "reuploaded":
         reupload.clear_batch_cache(clone_state, source_ids)
     return len(source_ids), mode, plan.reply_flattened, plan.quote_flattened

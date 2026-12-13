@@ -186,6 +186,17 @@ def _watermarks_fresh_for_peer(
     return _fresh(row["updated_at"], dialogs_cache_mod.DIALOGS_CACHE_FRESH_SECONDS)
 
 
+def _utc_iso(value: datetime) -> str:
+    return (
+        value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    ).isoformat()
+
+
+def _deny_chats(config: Config | None) -> frozenset[int] | None:
+    cfg = config if config is not None else _ACTIVE_CONFIG.get()
+    return cfg.deny_chats if cfg is not None else None
+
+
 def _read_page(
     conn: sqlite3.Connection,
     chat: str,
@@ -196,37 +207,69 @@ def _read_page(
     since: datetime | None,
     until: datetime | None,
     listener_live: bool = False,
+    deny_chats: frozenset[int] | None = None,
 ) -> dict[str, Any] | None:
     peer = _resolve_peer(conn, chat)
     if peer is None:
         return None
     peer_id = int(peer["peer_id"])
-    safety.enforce_peer_allowed(peer_id)
-    clauses = ["peer_id = ?"]
+    safety.enforce_peer_allowed(peer_id, deny_chats=deny_chats)
+    clauses = [
+        "m.peer_id = ?",
+        "NOT EXISTS (SELECT 1 FROM tombstones t "
+        "WHERE t.peer_id = m.peer_id AND t.message_id = m.message_id)",
+    ]
     params: list[Any] = [peer_id]
     if before_id is not None:
-        clauses.append("message_id < ?")
+        clauses.append("m.message_id < ?")
         params.append(before_id)
     if after_id is not None:
-        clauses.append("message_id > ?")
+        clauses.append("m.message_id > ?")
         params.append(after_id)
-    rows = conn.execute(
-        f"SELECT message_id, date, payload FROM messages "
-        f"WHERE {' AND '.join(clauses)} ORDER BY message_id DESC",
-        params,
+    since_iso = _utc_iso(since) if since is not None else None
+    until_iso = _utc_iso(until) if until is not None else None
+    has_null_date = False
+    if until_iso is not None or since_iso is not None:
+        has_null_date = (
+            conn.execute(
+                "SELECT 1 FROM messages WHERE peer_id = ? AND date IS NULL LIMIT 1",
+                (peer_id,),
+            ).fetchone()
+            is not None
+        )
+    if until_iso is not None:
+        clauses.append(
+            "(m.date IS NULL OR m.date < ?)" if has_null_date else "m.date < ?"
+        )
+        params.append(until_iso)
+    if since_iso is not None:
+        clauses.append(
+            "(m.date IS NULL OR m.date >= ?)" if has_null_date else "m.date >= ?"
+        )
+        params.append(since_iso)
+    order = (
+        "m.date DESC, m.message_id DESC"
+        if (until_iso is not None or since_iso is not None)
+        and not has_null_date
+        and before_id is None
+        and after_id is None
+        else "m.message_id DESC"
     )
-    messages: list[dict[str, Any]] = []
+    rows = conn.execute(
+        f"SELECT m.message_id, m.date, m.payload FROM messages m "
+        f"WHERE {' AND '.join(clauses)} ORDER BY {order} LIMIT ?",
+        [*params, max(limit, 0)],
+    )
+    messages = [json.loads(row["payload"]) for row in rows]
     hit_since = False
-    for row in rows:
-        msg_dt = _parse_iso(row["date"])
-        if until is not None and msg_dt is not None and msg_dt >= until:
-            continue
-        if since is not None and msg_dt is not None and msg_dt < since:
-            hit_since = True
-            break
-        messages.append(json.loads(row["payload"]))
-        if len(messages) >= limit:
-            break
+    if since_iso is not None and peer["more"] and len(messages) < limit:
+        hit_since = (
+            conn.execute(
+                "SELECT 1 FROM messages WHERE peer_id = ? AND date < ? LIMIT 1",
+                (peer_id, since_iso),
+            ).fetchone()
+            is not None
+        )
     if after_id is not None:
         covered = peer["oldest_id"] is not None and after_id >= int(peer["oldest_id"])
     else:
@@ -270,6 +313,7 @@ def try_read(
     """Serve `tg read` from a fresh local archive.db when coverage is complete."""
     if topic is not None:
         return None
+    deny = _deny_chats(config)
     return _from_archive(
         alias,
         config,
@@ -283,6 +327,7 @@ def try_read(
             since=since,
             until=until,
             listener_live=listener_live,
+            deny_chats=deny,
         ),
     )
 
@@ -294,35 +339,35 @@ def _search_chat(
     *,
     limit: int,
     since: datetime | None,
+    deny_chats: frozenset[int] | None = None,
 ) -> dict[str, Any] | None:
     peer = _resolve_peer(conn, chat)
     if peer is None or bool(peer["more"]):
         return None
     peer_id = int(peer["peer_id"])
-    safety.enforce_peer_allowed(peer_id)
+    safety.enforce_peer_allowed(peer_id, deny_chats=deny_chats)
     cleaned = archive_search_mod.validate_query(query)
     fts_query, _ = archive_search_mod.build_match(cleaned)
+    clauses = [
+        "f.peer_id = ?",
+        "messages_fts MATCH ?",
+        "NOT EXISTS (SELECT 1 FROM tombstones t "
+        "WHERE t.peer_id = m.peer_id AND t.message_id = m.message_id)",
+    ]
+    params: list[Any] = [peer_id, fts_query]
+    if since is not None:
+        clauses.append("(m.date IS NULL OR m.date >= ?)")
+        params.append(_utc_iso(since))
     sql = (
         "SELECT m.date, m.payload "
         "FROM messages_fts f "
         "JOIN messages m "
         "  ON m.peer_id = f.peer_id AND m.message_id = f.message_id "
-        "WHERE f.peer_id = ? AND messages_fts MATCH ? "
-        "ORDER BY m.message_id DESC"
+        f"WHERE {' AND '.join(clauses)} "
+        "ORDER BY m.message_id DESC LIMIT ?"
     )
-    params: tuple[Any, ...] = (peer_id, fts_query)
-    if since is None:
-        sql += " LIMIT ?"
-        params = (peer_id, fts_query, limit + 1)
-    cursor = conn.execute(sql, params)
-    found: list[dict[str, Any]] = []
-    for row in cursor:
-        msg_dt = _parse_iso(row["date"])
-        if since is not None and msg_dt is not None and msg_dt < since:
-            continue
-        found.append(json.loads(row["payload"]))
-        if len(found) > limit:
-            break
+    cursor = conn.execute(sql, [*params, limit + 1])
+    found = [json.loads(row["payload"]) for row in cursor]
     return {
         "dialog": _dialog(peer, chat),
         "query": query,
@@ -346,11 +391,14 @@ def try_search(
     """Serve single-chat `tg search` from a fresh, complete local archive.db."""
     if chat is None or from_user is not None:
         return None
+    deny = _deny_chats(config)
     return _from_archive(
         alias,
         config,
         listener_live,
-        lambda conn: _search_chat(conn, chat, query, limit=limit, since=since),
+        lambda conn: _search_chat(
+            conn, chat, query, limit=limit, since=since, deny_chats=deny
+        ),
     )
 
 

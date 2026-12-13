@@ -305,6 +305,7 @@ async def mutation_safe_scope(tg: Any, *, lock: asyncio.Lock | None = None):
     async with guard:
         prev_retries = getattr(tg, "_request_retries", None)
         prev_flood = getattr(tg, "flood_sleep_threshold", None)
+        prev_call = vars(tg).get("_call")
         if prev_retries is not None:
             tg._request_retries = _NO_RESEND["request_retries"]
         if prev_flood is not None:
@@ -316,6 +317,11 @@ async def mutation_safe_scope(tg: Any, *, lock: asyncio.Lock | None = None):
                 tg._request_retries = prev_retries
             if prev_flood is not None:
                 tg.flood_sleep_threshold = prev_flood
+            if vars(tg).get("_call") is not prev_call:
+                if prev_call is None:
+                    vars(tg).pop("_call", None)
+                else:
+                    tg._call = prev_call
 
 
 @asynccontextmanager
@@ -337,7 +343,6 @@ async def _reuse(
         else:
             await tg.connect()
     vars(tg).pop("_cached_me", None)
-    call = vars(tg).get("_call")
     async with (
         mutation_safe_scope(tg, lock=mutation_lock) if mutation_safe else nullcontext()
     ):
@@ -348,12 +353,6 @@ async def _reuse(
             raise ConfigError(
                 f"session {label!r} needs reauthentication; authorize it again"
             ) from exc
-        finally:
-            if vars(tg).get("_call") is not call:
-                if call is None:
-                    vars(tg).pop("_call", None)
-                else:
-                    tg._call = call
 
 
 @asynccontextmanager

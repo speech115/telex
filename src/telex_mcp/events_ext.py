@@ -515,29 +515,9 @@ def latest_event_seq(db_path: Path | None = None) -> int:
     return _seq_bounds(db_path)[1]
 
 
-def read_events_after(
-    cursor: int,
-    *,
-    limit: int = 100,
-    db_path: Path | None = None,
-    include_service: bool = False,
+def _decode_event_rows(
+    rows: list[tuple[Any, ...]], *, include_service: bool
 ) -> list[dict[str, Any]]:
-    """Read stored events with `seq > cursor` from tgcli's SQLite WAL event log."""
-    path = db_path or events_db_path()
-    if not path.is_file():
-        return []
-    try:
-        with contextlib.closing(
-            sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
-        ) as conn:
-            rows = conn.execute(
-                "SELECT seq, event_id, name, ts, account, peer_id, chat_kind, payload "
-                "FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?",
-                (cursor, limit),
-            ).fetchall()
-    except sqlite3.Error as exc:
-        logger.warning("Failed reading tgcli events.db at %s: %s", path, exc)
-        return []
     out: list[dict[str, Any]] = []
     for seq, event_id, name, ts, account, peer_id, chat_kind, payload_json in rows:
         if not include_service and peer_id in SERVICE_PEER_IDS:
@@ -564,6 +544,67 @@ def read_events_after(
             }
         )
     return out
+
+
+def read_events_after(
+    cursor: int,
+    *,
+    limit: int = 100,
+    db_path: Path | None = None,
+    include_service: bool = False,
+) -> list[dict[str, Any]]:
+    """Read stored events with `seq > cursor` from tgcli's SQLite WAL event log."""
+    path = db_path or events_db_path()
+    if not path.is_file():
+        return []
+    try:
+        with contextlib.closing(
+            sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        ) as conn:
+            rows = conn.execute(
+                "SELECT seq, event_id, name, ts, account, peer_id, chat_kind, payload "
+                "FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?",
+                (cursor, limit),
+            ).fetchall()
+    except sqlite3.Error as exc:
+        logger.warning("Failed reading tgcli events.db at %s: %s", path, exc)
+        return []
+    return _decode_event_rows(rows, include_service=include_service)
+
+
+def _read_matching_for_sub(
+    conn: sqlite3.Connection,
+    sub: Subscription,
+    cursor: int,
+    through: int,
+    *,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    clauses = ["seq > ?", "seq <= ?"]
+    params: list[Any] = [cursor, through]
+    if SERVICE_PEER_IDS:
+        marks = ",".join("?" for _ in SERVICE_PEER_IDS)
+        clauses.append(f"(peer_id IS NULL OR peer_id NOT IN ({marks}))")
+        params.extend(sorted(SERVICE_PEER_IDS))
+    if sub.name:
+        clauses.append("name = ?")
+        params.append(sub.name)
+    args = sub.arguments or {}
+    if (acc := args.get("account")) is not None:
+        clauses.append("account = ?")
+        params.append(acc)
+    if (wanted_peer := args.get("peer_id")) is not None:
+        clauses.append("peer_id = ?")
+        params.append(int(wanted_peer))
+    if (kind := args.get("chat_kind")) is not None:
+        clauses.append("chat_kind = ?")
+        params.append(kind)
+    rows = conn.execute(
+        "SELECT seq, event_id, name, ts, account, peer_id, chat_kind, payload "
+        f"FROM events WHERE {' AND '.join(clauses)} ORDER BY seq ASC LIMIT ?",
+        [*params, limit],
+    ).fetchall()
+    return _decode_event_rows(rows, include_service=True)
 
 
 @dataclass
@@ -727,6 +768,9 @@ class SubscriptionStore:
     def list_for(self, principal: str | None) -> list[Subscription]:
         return [s for s in self.list_all() if s.principal == principal]
 
+    def is_active(self, sub: Subscription) -> bool:
+        return self._subs.get(sub.id) is sub and not sub.expired()
+
     def get_optional(
         self, subscription_id: str, principal: str | None
     ) -> Subscription | None:
@@ -845,6 +889,39 @@ async def _verify_webhook(
     store.mark_verified(principal, url)
 
 
+def _encode_event_body(event: dict[str, Any]) -> tuple[dict[str, Any], bytes]:
+    """Serialize an event body, keeping untrusted fences intact on truncation."""
+    payload = build_event_payload(event)
+    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    if len(body) > MAX_EVENT_BYTES:
+        raw_data = _event_data_dict(event)
+        msg = raw_data.get("message")
+        if isinstance(msg, dict) and isinstance(msg.get("text"), str):
+            trimmed = {
+                **event,
+                "data": {
+                    **raw_data,
+                    "message": {**msg, "text": msg["text"][:4000] + "…"},
+                },
+            }
+            payload = build_event_payload(trimmed)
+            body = json.dumps(
+                payload, ensure_ascii=False, separators=(",", ":")
+            ).encode("utf-8")
+        elif isinstance(raw_data.get("text"), str):
+            trimmed = {
+                **event,
+                "data": {**raw_data, "text": raw_data["text"][:4000] + "…"},
+            }
+            payload = build_event_payload(trimmed)
+            body = json.dumps(
+                payload, ensure_ascii=False, separators=(",", ":")
+            ).encode("utf-8")
+    return payload, body
+
+
 async def _deliver_matching_event(
     sub: Subscription,
     event: dict[str, Any],
@@ -853,18 +930,7 @@ async def _deliver_matching_event(
     """Persist the outcome of one matching event before delivering the next."""
     assert sub.webhook_url and sub.secret
     seq = int(event["seq"])
-    payload = build_event_payload(event)
-    body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode(
-        "utf-8"
-    )
-    if len(body) > MAX_EVENT_BYTES:
-        data = dict(payload["data"])
-        if isinstance(data.get("text"), str):
-            data["text"] = data["text"][:4000] + "…"
-            payload = {**payload, "data": data}
-            body = json.dumps(
-                payload, ensure_ascii=False, separators=(",", ":")
-            ).encode("utf-8")
+    payload, body = _encode_event_body(event)
     msg_id = str(payload["eventId"])
     extra_secrets = sub.active_extra_secrets()
 
@@ -926,30 +992,51 @@ async def sweep_once(http_client: httpx2.AsyncClient | None = None) -> int:
     if not subs:
         return 0
 
-    through = latest_event_seq()
-    for sub in subs:
-        while sub.cursor_seq < through and not sub.expired():
-            page_start = checkpoint = sub.cursor_seq
-            for event in read_events_after(checkpoint, include_service=True):
-                seq = event["seq"]
-                if seq > through:
+    path = events_db_path()
+    if not path.is_file():
+        return 0
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return 0
+    with contextlib.closing(conn):
+        row = conn.execute(
+            "SELECT COALESCE((SELECT MIN(seq) FROM events), 0), "
+            "COALESCE((SELECT MAX(seq) FROM events), 0)"
+        ).fetchone()
+        min_seq, through = (int(row[0]), int(row[1])) if row else (0, 0)
+        for sub in subs:
+            if sub.cursor_seq >= through or not store.is_active(sub):
+                continue
+            if sub.cursor_seq > 0 and min_seq > sub.cursor_seq + 1:
+                logger.warning(
+                    "MCP event journal gap for %s: expected %d, found %d",
+                    sub.id,
+                    sub.cursor_seq + 1,
+                    min_seq,
+                )
+            checkpoint = sub.cursor_seq
+            while sub.cursor_seq < through and store.is_active(sub):
+                batch = _read_matching_for_sub(conn, sub, sub.cursor_seq, through)
+                if not batch:
+                    sub.cursor_seq = through
                     break
-                if sub.cursor_seq > 0 and seq > sub.cursor_seq + 1:
-                    logger.warning(
-                        "MCP event journal gap for %s: expected %d, found %d",
-                        sub.id,
-                        sub.cursor_seq + 1,
-                        seq,
-                    )
-                if sub.matches(event):
-                    delivered += await _deliver_matching_event(sub, event, http_client)
-                    checkpoint = sub.cursor_seq
-                else:
-                    sub.cursor_seq = seq
-            if sub.cursor_seq != checkpoint:
+                for event in batch:
+                    if not store.is_active(sub):
+                        break
+                    seq = event["seq"]
+                    if sub.matches(event):
+                        delivered += await _deliver_matching_event(
+                            sub, event, http_client
+                        )
+                        checkpoint = sub.cursor_seq
+                    else:
+                        sub.cursor_seq = seq
+                if len(batch) < 100 and store.is_active(sub):
+                    sub.cursor_seq = max(sub.cursor_seq, through)
+                    break
+            if store.is_active(sub) and sub.cursor_seq != checkpoint:
                 store.save()
-            if sub.cursor_seq <= page_start:
-                break
     return delivered
 
 
@@ -1181,9 +1268,22 @@ class Events(Extension):
         prev_until = 0.0
         if delivery_mode == "webhook" and callback_url and secret:
             await _verify_webhook(callback_url, sub_id, secret, principal)
-            if existing is not None and existing.secret and existing.secret != secret:
-                prev_secret = existing.secret
-                prev_until = now + SECRET_ROTATION_WINDOW_S
+
+        current = store.get_optional(sub_id, principal)
+        if requested_cursor is None:
+            if current is not None:
+                cursor_seq = max(cursor_seq, current.cursor_seq)
+            elif existing is not None:
+                cursor_seq = max(cursor_seq, latest_event_seq())
+        if (
+            delivery_mode == "webhook"
+            and secret
+            and current is not None
+            and current.secret
+            and current.secret != secret
+        ):
+            prev_secret = current.secret
+            prev_until = now + SECRET_ROTATION_WINDOW_S
 
         sub = Subscription(
             id=sub_id,
@@ -1194,11 +1294,11 @@ class Events(Extension):
             secret=secret,
             arguments=canon_args,
             cursor_seq=cursor_seq,
-            created_at=existing.created_at if existing is not None else now,
+            created_at=current.created_at if current is not None else now,
             expires_at=now + ttl_ms / 1000.0,
             previous_secret=prev_secret,
             previous_secret_until=prev_until,
-            dead_letters=list(existing.dead_letters) if existing is not None else [],
+            dead_letters=list(current.dead_letters) if current is not None else [],
         )
         store.put(sub)
         return sub.subscribe_response(truncated=truncated)
