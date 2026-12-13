@@ -332,3 +332,205 @@ def test_listener_watches_discussion_peer_and_syncs_only_dirty_source(
     assert len(invoked) == 1
     assert invoked[0][-3:] == ["clone", "sync", "-1000000000123"]
     assert "--all" not in invoked[0]
+
+
+def test_mirror_deletes_removes_tail_mapping_so_next_sync_does_not_brick(
+    config_env, monkeypatch, capsys
+):
+    from tgcli.clone import cdc, legs
+
+    clone_state = seed_clone()
+    leg = legs.posts(clone_state)
+    leg.record_raw_mapping(2, 10)
+    leg.record_raw_mapping(3, 11)
+    leg.record_raw_caption_rest(3, 12)
+    leg.record_raw_edit(3, 13, 1_700_000_000)
+    clone_state.cursor = 3
+    state.save(clone_state)
+
+    deleted: list[list[int]] = []
+
+    class DeleteTg:
+        async def delete_messages(self, _dest, ids):
+            deleted.append(list(ids))
+
+    count = asyncio.run(
+        cdc.apply_deletes(
+            DeleteTg(),
+            object(),
+            clone_state,
+            leg,
+            [3],
+            "main",
+            mirror_deletes=True,
+        )
+    )
+    assert count == 3
+    assert deleted == [[11, 12, 13]]
+    reloaded = state.load(clone_state.clone_id)
+    assert reloaded.max_destination_id() == 10
+    assert reloaded.dest_for(state.SourcePostId(3)) is None
+    assert reloaded.caption_rest_for(state.SourcePostId(3)) is None
+    assert state.SourcePostId(3) not in reloaded.edit_map
+
+
+def test_edit_intent_adoption_preserves_edit_ts_and_prevents_duplicate_reply(
+    config_env,
+):
+    from tgcli.clone import journal, legs
+
+    clone_state = seed_clone()
+    leg = legs.posts(clone_state)
+    leg.record_raw_mapping(2, 10)
+    journal.begin(
+        clone_state, leg, "edit", [2], random_ids=[999], edit_ts=1_700_000_050
+    )
+
+    class TailTg:
+        async def get_messages(self, _dest, limit=1):
+            if limit == 1:
+                return [message(11, message="edit reply")]
+            return [message(11, message="edit reply")]
+
+    asyncio.run(
+        journal.guard_tail(TailTg(), object(), leg, 10, "destination", lambda _m: False)
+    )
+    reloaded = state.load(clone_state.clone_id)
+    assert reloaded.edit_dates[state.SourcePostId(2)] == 1_700_000_050
+    assert reloaded.edit_map[state.SourcePostId(2)] == state.DestPostId(11)
+
+
+def test_idle_up_to_date_is_false_when_send_intents_remain(config_env):
+    from tgcli.clone import idle, journal, legs
+
+    clone_state = seed_clone()
+    clone_state.cursor = 5
+    leg = legs.posts(clone_state)
+    journal.begin(clone_state, leg, "rest", [5], random_ids=[123])
+
+    class NeverCalledTg:
+        async def get_messages(self, *_a, **_k):
+            raise AssertionError("should not probe Telegram when send_intents exist")
+
+    assert asyncio.run(idle.up_to_date(NeverCalledTg(), clone_state, object())) is False
+
+
+def test_forum_caption_rest_sets_top_msg_id(config_env):
+    from types import SimpleNamespace
+
+    from tgcli.clone import legs, send as clone_send
+
+    clone_state = seed_clone(kind="forum")
+    leg = legs.posts(clone_state)
+    sent_requests: list = []
+
+    class CaptureTg:
+        async def __call__(self, req):
+            sent_requests.append(req)
+            return types.Updates(
+                updates=[types.UpdateMessageID(id=55, random_id=req.random_id)],
+                users=[],
+                chats=[],
+                date=None,
+                seq=0,
+            )
+
+    run = clone_send.SendRun(
+        tg=CaptureTg(),
+        me=SimpleNamespace(id=42, premium=False),
+        clone_state=clone_state,
+        account_alias="main",
+        paces=clone_send.RunPace("main"),
+    )
+    overflow = [
+        clone_send.CaptionRest(message(2, message="x"), "rest body", None, 1024)
+    ]
+    asyncio.run(
+        clone_send.send_caption_rests(
+            run,
+            object(),
+            leg,
+            overflow,
+            {2: 50},
+            threaded=True,
+            topic_dest=77,
+        )
+    )
+    assert len(sent_requests) == 1
+    assert sent_requests[0].reply_to.reply_to_msg_id == 50
+    assert sent_requests[0].reply_to.top_msg_id == 77
+
+
+def test_cdc_source_pts_not_advanced_when_edit_fails_mid_delta(config_env, monkeypatch):
+    from types import SimpleNamespace
+
+    from tgcli import pace as tg_pace
+    from tgcli.clone import cdc, legs, sync as clone_sync
+
+    clone_state = seed_clone()
+    clone_state.source_pts = 10
+    leg = legs.posts(clone_state)
+    leg.record_raw_mapping(2, 20)
+    leg.record_raw_mapping(3, 21)
+    state.save(clone_state)
+
+    async def fake_diff(_tg, _src, _pts):
+        return cdc.ChannelDelta(
+            pts=25,
+            edited=[message(2, message="e1"), message(3, message="e2")],
+            deleted_ids=[],
+        )
+
+    calls = 0
+
+    async def fake_apply_edit(*_a, **_k):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            state.save(clone_state)
+            return "edit"
+        raise RuntimeError("boom on edit 2")
+
+    monkeypatch.setattr(cdc, "collect_channel_difference", fake_diff)
+    monkeypatch.setattr(cdc, "apply_edit", fake_apply_edit)
+    monkeypatch.setattr(tg_pace, "exhausted", lambda: False)
+    run = SimpleNamespace(
+        clone_state=clone_state,
+        pending_edits=[],
+        tg=object(),
+        source_entity=object(),
+        destination=object(),
+        posts_leg=leg,
+        send=object(),
+        forum=False,
+        counters={"edits_replied": 0, "polls_updated": 0, "deleted_mirrored": 0},
+        account_alias="main",
+        mirror_deletes=False,
+    )
+    with pytest.raises(RuntimeError, match="boom on edit 2"):
+        asyncio.run(clone_sync._apply_cdc_mutations(run))
+    assert state.load(clone_state.clone_id).source_pts == 10
+
+
+def test_topic_intent_rejects_unrelated_message_in_destination_tail(config_env):
+    """Covers review #4: topic adoption verifies MessageActionTopicCreate + title."""
+    from tgcli.clone import journal, legs
+    from tgcli.errors import PolicyError
+
+    clone_state = seed_clone(kind="forum")
+    leg = legs.posts(clone_state)
+    journal.begin(
+        clone_state, "posts", "topic", [2], random_ids=[123], title="Expected Topic"
+    )
+
+    class UnrelatedTailTg:
+        async def get_messages(self, _dest, limit=1):
+            return [message(5, message="random intruder post")]
+
+    with pytest.raises(PolicyError, match="unexpected tail"):
+        asyncio.run(
+            journal.guard_tail(
+                UnrelatedTailTg(), object(), leg, None, "destination", lambda _m: False
+            )
+        )
+    assert state.load(clone_state.clone_id).topic_map == {}

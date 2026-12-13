@@ -63,6 +63,24 @@ class Leg[S: (SourcePostId, SourceCommentId), D: (DestPostId, DestCommentId)](AB
         """Record the message that carries the rest of a split caption."""
 
     @abstractmethod
+    def caption_rest_for(self, source_id: S) -> D | None: ...
+
+    @abstractmethod
+    def edit_dest_for(self, source_id: S) -> D | None: ...
+
+    @abstractmethod
+    def delete_mapping(self, source_id: S) -> None: ...
+
+    def caption_rest_for_raw(self, source_raw: int) -> D | None:
+        return self.caption_rest_for(self.source_id(source_raw))
+
+    def edit_dest_for_raw(self, source_raw: int) -> D | None:
+        return self.edit_dest_for(self.source_id(source_raw))
+
+    def delete_raw_mapping(self, source_raw: int) -> None:
+        self.delete_mapping(self.source_id(source_raw))
+
+    @abstractmethod
     def record_edit(self, source_id: S, destination_id: D, edit_ts: int) -> None:
         """Record an edit-history reply message and its applied edit timestamp."""
 
@@ -144,6 +162,15 @@ class PostsLeg(Leg[SourcePostId, DestPostId]):
     ) -> None:
         self.clone_state.record_caption_rest(source_id, destination_id)
 
+    def caption_rest_for(self, source_id: SourcePostId) -> DestPostId | None:
+        return self.clone_state.caption_rest_for(source_id)
+
+    def edit_dest_for(self, source_id: SourcePostId) -> DestPostId | None:
+        return self.clone_state.edit_map.get(source_id)
+
+    def delete_mapping(self, source_id: SourcePostId) -> None:
+        self.clone_state.delete_mapping(source_id)
+
     def record_edit(
         self, source_id: SourcePostId, destination_id: DestPostId, edit_ts: int
     ) -> None:
@@ -202,6 +229,15 @@ class DiscussionLeg(Leg[SourceCommentId, DestCommentId]):
         self, source_id: SourceCommentId, destination_id: DestCommentId
     ) -> None:
         self.clone_state.record_discussion_caption_rest(source_id, destination_id)
+
+    def caption_rest_for(self, source_id: SourceCommentId) -> DestCommentId | None:
+        return self.clone_state.discussion_caption_rest_for(source_id)
+
+    def edit_dest_for(self, source_id: SourceCommentId) -> DestCommentId | None:
+        return self.clone_state.discussion_edit_map.get(source_id)
+
+    def delete_mapping(self, source_id: SourceCommentId) -> None:
+        self.clone_state.delete_discussion_mapping(source_id)
 
     def record_edit(
         self, source_id: SourceCommentId, destination_id: DestCommentId, edit_ts: int

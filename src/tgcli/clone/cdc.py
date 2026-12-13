@@ -166,7 +166,15 @@ async def apply_edit(
         )
     random_ids = [confirm.random_id()]
     overflow: list[clone_send.CaptionRest] = []
-    journal.begin(run.clone_state, leg, "edit", [message.id], random_ids=random_ids)
+    applied_ts = edit_ts if edit_ts > 0 else prior_ts + 1
+    journal.begin(
+        run.clone_state,
+        leg,
+        "edit",
+        [message.id],
+        random_ids=random_ids,
+        edit_ts=applied_ts,
+    )
     run.audit("clone-sync-edit-reply", [message.id], reply_to_dest_id=orig_dest_id)
     response = await clone_send.reupload_batch(
         run,
@@ -180,8 +188,8 @@ async def apply_edit(
         by_reference=not getattr(source, "noforwards", False)
         and not getattr(message, "noforwards", False),
         overflow=overflow,
+        leg=leg,
     )
-    applied_ts = edit_ts if edit_ts > 0 else prior_ts + 1
     [dest_id] = clone_send._settle(
         run,
         leg,
@@ -197,6 +205,7 @@ async def apply_edit(
         overflow,
         {message.id: dest_id},
         threaded=True,
+        topic_dest=topic_dest,
     )
     return "edit"
 
@@ -215,9 +224,26 @@ async def apply_deletes(
     when ``mirror_deletes=True``."""
     if not mirror_deletes or not deleted_ids:
         return 0
-    dest_ids = [
-        dest_id for sid in deleted_ids if (dest_id := leg.dest_for_raw(sid)) is not None
-    ]
+    matched_sources: list[int] = []
+    dest_ids: list[int] = []
+    seen_dests: set[int] = set()
+    for sid in deleted_ids:
+        owned = [
+            did
+            for did in (
+                leg.dest_for_raw(sid),
+                leg.caption_rest_for_raw(sid),
+                leg.edit_dest_for_raw(sid),
+            )
+            if did is not None
+        ]
+        if not owned:
+            continue
+        matched_sources.append(sid)
+        for did in owned:
+            if did not in seen_dests:
+                seen_dests.add(did)
+                dest_ids.append(did)
     if not dest_ids:
         return 0
     safety.append_audit(
@@ -226,6 +252,9 @@ async def apply_deletes(
         {"clone_id": clone_state.clone_id, "destination_ids": dest_ids},
     )
     await tg.delete_messages(destination, dest_ids)
+    for sid in matched_sources:
+        leg.delete_raw_mapping(sid)
+    state.save(clone_state)
     return len(dest_ids)
 
 

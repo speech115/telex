@@ -4,7 +4,7 @@ from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
 from tgcli import confirm, safety
-from tgcli.clone import state
+from tgcli.clone import journal, state
 from tgcli.errors import PolicyError
 from tgcli.output import note
 
@@ -69,6 +69,14 @@ async def create_topic(
             "source_topic_id": source_topic_id,
         },
     )
+    journal.begin(
+        clone_state,
+        "posts",
+        "topic",
+        [source_topic_id],
+        random_ids=[random_id],
+        title=title,
+    )
     try:
         response = await mutate(request)
     except (
@@ -95,6 +103,7 @@ async def create_topic(
         response, [random_id], what="the complete cloned batch"
     )
     clone_state.record_topic(source_topic_id, destination_topic_id)
+    journal.settle(clone_state, "posts")
     state.save(clone_state)
     return destination_topic_id
 

@@ -158,9 +158,18 @@ class CloneMeta:
     source_pts: int | None = None
     discussion_pts: int | None = None
 
+    _cached_clone_key: tuple[int, int, str] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _cached_clone_id: str = field(default="", init=False, repr=False, compare=False)
+
     @property
     def clone_id(self) -> str:
-        return clone_id(self.account_user_id, self.source_peer_id, self.source_kind)
+        key = (self.account_user_id, self.source_peer_id, self.source_kind)
+        if self._cached_clone_key != key:
+            self._cached_clone_id = clone_id(*key)
+            self._cached_clone_key = key
+        return self._cached_clone_id
 
     def flood_left(self) -> int | None:
         """Whole seconds until the remembered flood ends, or None once it has."""
@@ -315,6 +324,38 @@ class CloneState(CloneMeta):
     def discussion_dest_for(self, source_id: SourceCommentId) -> DestCommentId | None:
         return self.discussion_id_map.get(source_id)
 
+    def caption_rest_for(self, source_id: SourcePostId) -> DestPostId | None:
+        return self.caption_rest_map.get(source_id)
+
+    def discussion_caption_rest_for(
+        self, source_id: SourceCommentId
+    ) -> DestCommentId | None:
+        return self.discussion_caption_rest_map.get(source_id)
+
+    def delete_mapping(self, source_id: SourcePostId) -> None:
+        if source_id in self.id_map:
+            del self.id_map[source_id]
+            self._pending.append((MapTable.ID_MAP, source_id, None))
+        if source_id in self.caption_rest_map:
+            del self.caption_rest_map[source_id]
+            self._pending.append((MapTable.CAPTION_REST_MAP, source_id, None))
+        if source_id in self.edit_map:
+            del self.edit_map[source_id]
+            self._pending.append((MapTable.EDIT_MAP, source_id, None))
+
+    def delete_discussion_mapping(self, source_id: SourceCommentId) -> None:
+        if source_id in self.discussion_id_map:
+            del self.discussion_id_map[source_id]
+            self._pending.append((MapTable.DISCUSSION_ID_MAP, source_id, None))
+        if source_id in self.discussion_caption_rest_map:
+            del self.discussion_caption_rest_map[source_id]
+            self._pending.append(
+                (MapTable.DISCUSSION_CAPTION_REST_MAP, source_id, None)
+            )
+        if source_id in self.discussion_edit_map:
+            del self.discussion_edit_map[source_id]
+            self._pending.append((MapTable.DISCUSSION_EDIT_MAP, source_id, None))
+
     def clear_discussion_progress(self) -> None:
         """Drop phase-2 cursor/map so comments can degrade to unavailable."""
         self._pending.extend(
@@ -323,6 +364,7 @@ class CloneState(CloneMeta):
         )
         self.discussion_id_map.clear()
         self.discussion_cursor = 0
+        self.send_intents.pop("discussion", None)
 
     def remember_flood(self, seconds: int) -> None:
         self.retry_not_before = (_now() + timedelta(seconds=seconds)).isoformat()
@@ -396,23 +438,64 @@ def _check_meta(meta: CloneMeta) -> None:
             raise ValueError("invalid send intent")
         sources = intent.get("sources")
         random_ids = intent.get("random_ids")
-        allowed_keys = {"kind", "sources"} | (
-            {"random_ids"} if "random_ids" in intent else set()
-        )
+        edit_ts = intent.get("edit_ts")
+        rest_sources = intent.get("rest_sources")
+        rest_limits = intent.get("rest_limits")
+        topic_title = intent.get("title")
+        allowed_keys = {"kind", "sources"}
+        for opt in ("random_ids", "edit_ts", "rest_sources", "rest_limits", "title"):
+            if opt in intent:
+                allowed_keys.add(opt)
         if (
             leg not in ("posts", "discussion")
             or set(intent) != allowed_keys
-            or intent["kind"] not in ("batch", "rest", "edit")
+            or intent["kind"] not in ("batch", "rest", "pending_rest", "edit", "topic")
             or not isinstance(sources, list)
             or not sources
             or not all(type(item) is int and item > 0 for item in sources)
-            or (intent["kind"] in ("rest", "edit") and len(sources) != 1)
+            or (intent["kind"] in ("rest", "edit", "topic") and len(sources) != 1)
             or (
                 random_ids is not None
                 and (
                     not isinstance(random_ids, list)
                     or len(random_ids) != len(sources)
                     or not all(type(item) is int and item > 0 for item in random_ids)
+                )
+            )
+            or (
+                edit_ts is not None
+                and (
+                    intent["kind"] != "edit" or type(edit_ts) is not int or edit_ts < 0
+                )
+            )
+            or (
+                topic_title is not None
+                and (intent["kind"] != "topic" or not isinstance(topic_title, str))
+            )
+            or (
+                rest_sources is not None
+                and (
+                    intent["kind"] != "batch"
+                    or not isinstance(rest_sources, list)
+                    or not rest_sources
+                    or not all(
+                        type(item) is int and item in sources for item in rest_sources
+                    )
+                )
+            )
+            or (
+                rest_limits is not None
+                and (
+                    intent["kind"] not in ("batch", "rest", "pending_rest")
+                    or not isinstance(rest_limits, dict)
+                    or not all(
+                        isinstance(k, str)
+                        and k.isdigit()
+                        and int(k) in sources
+                        and type(v) is int
+                        and v > 0
+                        for k, v in rest_limits.items()
+                    )
                 )
             )
         ):
@@ -576,10 +659,12 @@ def writing(clone_id: str) -> Generator[None]:
 
 def save(state: CloneState) -> None:
     """Persist the meta row and every pending map write in one transaction."""
-    ensure_clones_dir()
+    db_path = path_for(state.clone_id)
+    if not statedb.has_writer(db_path):
+        ensure_clones_dir()
     meta = {name: getattr(state, name) for name in statedb.META_FIELDS}
     meta["send_intents"] = (
         json.dumps(state.send_intents, sort_keys=True) if state.send_intents else None
     )
-    statedb.persist(path_for(state.clone_id), meta, state._pending)
+    statedb.persist(db_path, meta, state._pending)
     state._pending.clear()
