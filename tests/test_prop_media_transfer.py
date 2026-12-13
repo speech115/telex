@@ -605,3 +605,58 @@ def test_an_upload_hands_telegram_every_part_of_the_file_once_or_fails(
     assert joined == content
     assert handle.parts == parts and handle.name == "file.bin"
     assert handle.md5_checksum == hashlib.md5(content).hexdigest()
+
+
+@settings(max_examples=50, derandomize=True, deadline=None)
+@given(
+    dims=st.lists(
+        st.tuples(
+            st.sampled_from(["normal", "cached", "progressive", "stripped"]),
+            st.integers(min_value=16, max_value=4096),
+            st.integers(min_value=16, max_value=4096),
+            st.integers(min_value=100, max_value=5_000_000),
+        ),
+        min_size=1,
+        max_size=8,
+    )
+)
+def test_best_photo_size_is_permutation_invariant_and_picks_max_resolution(dims):
+    """Covers #601/#605: highest-resolution PhotoSize wins regardless of order."""
+    from telethon.tl import types
+
+    from tgcli import media_extract
+
+    def _build(kind: str, w: int, h: int, sz: int):
+        if kind == "normal":
+            return types.PhotoSize(type="x", w=w, h=h, size=sz)
+        if kind == "cached":
+            return types.PhotoCachedSize(type="m", w=w, h=h, bytes=b"x" * min(sz, 32))
+        if kind == "progressive":
+            return types.PhotoSizeProgressive(
+                type="y", w=w, h=h, sizes=[max(1, sz // 2), sz]
+            )
+        return types.PhotoStrippedSize(type="i", bytes=b"\x01\x02")
+
+    sizes = [_build(*item) for item in dims]
+    photo_a = types.Photo(
+        id=1, access_hash=1, file_reference=b"", date=None, sizes=sizes, dc_id=2
+    )
+    photo_b = types.Photo(
+        id=1,
+        access_hash=1,
+        file_reference=b"",
+        date=None,
+        sizes=list(reversed(sizes)),
+        dc_id=2,
+    )
+    best_a = media_extract.best_photo_size(photo_a)
+    best_b = media_extract.best_photo_size(photo_b)
+    assert media_extract._photo_size_rank(best_a) == media_extract._photo_size_rank(
+        best_b
+    )
+    max_rank = max(media_extract._photo_size_rank(item) for item in sizes)
+    assert media_extract._photo_size_rank(best_a) == max_rank
+    reordered = transfer._photo_with_largest_size_last(
+        types.MessageMediaPhoto(photo=photo_a)
+    )
+    assert media_extract._photo_size_rank(reordered.photo.sizes[-1]) == max_rank
