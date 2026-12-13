@@ -483,3 +483,25 @@ def test_media_manifest_goes_through_the_keeper(env, monkeypatch, started, capsy
     assert payload["items"][0]["message_id"] == 10
     assert len(started) == 1
     assert client.connects == 1
+
+
+def test_keep_lazy_auto_update_runs_once_and_throttles(env, monkeypatch):
+    state = env / "state"
+    marker = env / "keep-updater.log"
+    updater = state / "auto-update"
+    updater.write_text(f"#!/bin/sh\necho ran >> {marker}\n")
+    updater.chmod(0o755)
+
+    monkeypatch.setenv("TGCLI_AUTO_UPDATE", "0")
+    keep._maybe_auto_update()
+    assert not (state / "auto-update.stamp").exists()
+
+    monkeypatch.delenv("TGCLI_AUTO_UPDATE")
+    keep._maybe_auto_update()
+    assert (state / "auto-update.stamp").exists()
+    keep._maybe_auto_update()
+
+    deadline = time.monotonic() + 3.0
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert marker.read_text().splitlines() == ["ran"]

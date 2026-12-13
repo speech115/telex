@@ -6,6 +6,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <math.h>
 #include <signal.h>
@@ -18,6 +19,8 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -834,14 +837,90 @@ fail_req:
     return -1;
 }
 
+static void maybe_auto_update(void) {
+    const char *enabled = getenv("TGCLI_AUTO_UPDATE");
+    if (enabled && strcmp(enabled, "0") == 0) {
+        return;
+    }
+    long interval = 600;
+    const char *raw_iv = getenv("TGCLI_AUTO_UPDATE_INTERVAL");
+    if (raw_iv && raw_iv[0] != '\0') {
+        char *end = NULL;
+        long parsed = strtol(raw_iv, &end, 10);
+        if (end && *end == '\0') {
+            interval = parsed;
+        }
+    }
+    if (interval <= 0) {
+        return;
+    }
+
+    char state_dir[PATH_MAX];
+    if (!resolve_state_dir(state_dir, sizeof(state_dir))) {
+        return;
+    }
+    char stamp[PATH_MAX];
+    int sn = snprintf(stamp, sizeof(stamp), "%s/auto-update.stamp", state_dir);
+    if (sn <= 0 || (size_t)sn >= sizeof(stamp)) {
+        return;
+    }
+    struct stat st;
+    if (stat(stamp, &st) == 0 && (time(NULL) - st.st_mtime) < interval) {
+        return;
+    }
+
+    char updater[PATH_MAX];
+    int un = snprintf(updater, sizeof(updater), "%s/auto-update", state_dir);
+    if (un <= 0 || (size_t)un >= sizeof(updater) || access(updater, X_OK) != 0) {
+        return;
+    }
+
+    int sfd = open(stamp, O_CREAT | O_WRONLY, 0600);
+    if (sfd >= 0) {
+        (void)futimens(sfd, NULL);
+        close(sfd);
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        return;
+    }
+    if (pid == 0) {
+        (void)setsid();
+        pid_t grand = fork();
+        if (grand != 0) {
+            _exit(0);
+        }
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            (void)dup2(devnull, STDIN_FILENO);
+            (void)dup2(devnull, STDOUT_FILENO);
+            (void)dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) {
+                close(devnull);
+            }
+        }
+        for (int fd = 3; fd < 64; fd++) {
+            close(fd);
+        }
+        execl(updater, updater, (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+}
+
 int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     ShimMeta meta;
     memset(&meta, 0, sizeof(meta));
     int code = try_fast_path(argc, argv, &meta);
     if (code >= 0) {
+        maybe_auto_update();
         return code;
     }
+    maybe_auto_update();
     if (meta.python[0] == '\0') {
         char state_dir[PATH_MAX];
         if (resolve_state_dir(state_dir, sizeof(state_dir))) {
