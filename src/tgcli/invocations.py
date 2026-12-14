@@ -1,6 +1,9 @@
 """Private metadata-only JSONL journal for completed CLI invocations."""
 
 import json
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 
 from tgcli.output import note
@@ -10,6 +13,24 @@ from tgcli.state_paths import (
     restrict_file,
     state_dir,
 )
+
+_ACTIVE_TRANSPORT: ContextVar[str | None] = ContextVar(
+    "tgcli_active_transport", default=None
+)
+
+
+@contextmanager
+def use_transport(transport: str | None) -> Generator[None]:
+    """Scope the active invocation transport (`shim` or `keeper`) for logging."""
+    token = _ACTIVE_TRANSPORT.set(transport)
+    try:
+        yield
+    finally:
+        _ACTIVE_TRANSPORT.reset(token)
+
+
+def active_transport() -> str | None:
+    return _ACTIVE_TRANSPORT.get()
 
 
 def log_invocation(
@@ -24,14 +45,18 @@ def log_invocation(
     role: str | None = None,
     retry_after: int | None = None,
     stop_reason: str | None = None,
+    source: str | None = None,
+    transport: str | None = None,
+    fallback_reason: str | None = None,
 ) -> None:
     """Append one completed invocation.
 
     ``retry_after`` is the wait a flood error asked for; ``stop_reason`` says
     why a run stopped normally before its work was done. ``error_site``
     (``module:function``) and ``error_type`` (an exception class name) tell
-    failures apart without their text. No message text, no chat refs, no
-    request parameters.
+    failures apart without their text. ``source``, ``transport``, and
+    ``fallback_reason`` record fast-path routing metadata without message
+    content, chat refs, or request parameters.
     """
     entry = {
         "timestamp": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -45,6 +70,9 @@ def log_invocation(
         "duration_ms": duration_ms,
         "retry_after": retry_after,
         "stop_reason": stop_reason,
+        "source": source,
+        "transport": transport,
+        "fallback_reason": fallback_reason,
     }
     path = state_dir() / "invocations.jsonl"
     try:

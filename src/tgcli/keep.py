@@ -68,6 +68,20 @@ RELEASE_QUIET_SECONDS = 1.0
 _VALUE_FLAGS = frozenset({"--account", "--session-role", "--timeout", "--max-runtime"})
 _STOP_TOKENS = frozenset({"-h", "--help", "--version"})
 SHARED_ENV = ("TGCLI_CONFIG", "TGCLI_STATE_DIR")
+_LAST_FALLBACK_REASON: str | None = None
+
+
+def consume_fallback_reason() -> str | None:
+    """Return and clear the most recent keeper fallback reason in this process."""
+    global _LAST_FALLBACK_REASON
+    reason = _LAST_FALLBACK_REASON
+    _LAST_FALLBACK_REASON = None
+    return reason
+
+
+def _record_fallback(reason: str) -> None:
+    global _LAST_FALLBACK_REASON
+    _LAST_FALLBACK_REASON = reason
 
 
 def idle_seconds() -> int:
@@ -116,6 +130,14 @@ def shim_meta_path() -> Path:
     from tgcli.state_paths import state_dir
 
     return state_dir() / "keep" / "shim.meta"
+
+
+def daemon_health_path(role: str | None = None) -> Path:
+    """Heartbeat metadata written atomically by `tg-serve --daemon`."""
+    from tgcli.state_paths import state_dir as _state_dir
+
+    name = "daemon" if role is None else f"daemon@{role.casefold()}"
+    return _state_dir() / "keep" / f"{name}.health.json"
 
 
 def fingerprint() -> str:
@@ -408,12 +430,15 @@ def try_kept(argv: list[str]) -> int | None:
     The command's `--timeout` covers the wait for the keeper too: past it,
     `tg` reports TIMEOUT itself and the keeper drops the request.
     """
+    global _LAST_FALLBACK_REASON
+    _LAST_FALLBACK_REASON = None
     started = time.monotonic()
-    idle = idle_seconds()
-    if idle <= 0:
-        return None
     found = target(argv)
     if found is None:
+        return None
+    idle = idle_seconds()
+    if idle <= 0:
+        _record_fallback("keeper:keep_disabled")
         return None
     from tgcli.config import load_config, resolve_account, validate_role_name
 
@@ -421,26 +446,31 @@ def try_kept(argv: list[str]) -> int | None:
     try:
         account = resolve_account(load_config(), found.account)
     except Exception as exc:
-        import logging
-
-        logging.getLogger(__name__).debug("keep config fallback: %s", exc)
+        _record_fallback(f"keeper:config:{type(exc).__name__}")
         return None
     try:
         if found.role is not None:
             validate_role_name(found.role)
         name = key(account.session, found.role)
-        payload = {"argv": argv, "env": tgcli_env(), "fingerprint": fingerprint()}
+        payload = {
+            "argv": argv,
+            "env": tgcli_env(),
+            "fingerprint": fingerprint(),
+            "transport": "keeper",
+        }
         reply = ask(name, payload, _left(deadline))
         if reply is None:
             reply = _start_and_ask(name, account, found.role, idle, payload, deadline)
     except ReplyTimeout:
         return _timed_out(argv, found, account.alias, started)
     except Exception as exc:
-        import logging
-
-        logging.getLogger(__name__).debug("keep transport fallback: %s", exc)
+        _record_fallback(f"keeper:{type(exc).__name__}")
         return None
-    if reply is None or "exit_code" not in reply:
+    if reply is None:
+        _record_fallback("keeper:no_reply")
+        return None
+    if "exit_code" not in reply:
+        _record_fallback("keeper:declined")
         return None
     return _emit(reply)
 

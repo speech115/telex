@@ -46,6 +46,7 @@ from tgcli import (
     atomic,
     cli,
     env as env_mod,
+    invocations,
     keep as keep_mod,
     loop,
     output,
@@ -1207,6 +1208,53 @@ def listen(
     return 0
 
 
+_DAEMON_ERRORS_LOCK = threading.Lock()
+_DAEMON_WORKER_ERRORS: dict[tuple[str | None, str], tuple[str, str]] = {}
+
+
+def _write_daemon_health(
+    role: str | None,
+    workers: dict[str, threading.Thread],
+    started_at: dict[str, str],
+    restarts: dict[str, int],
+) -> None:
+    from datetime import UTC, datetime
+
+    now_iso = datetime.now(UTC).isoformat(timespec="seconds")
+    with _DAEMON_ERRORS_LOCK:
+        errors = {
+            alias: val
+            for (err_role, alias), val in _DAEMON_WORKER_ERRORS.items()
+            if err_role == role
+        }
+    worker_state: dict[str, dict[str, Any]] = {}
+    for alias in sorted(set(workers) | set(errors)):
+        thread = workers.get(alias)
+        alive = thread is not None and thread.is_alive()
+        err = errors.get(alias)
+        worker_state[alias] = {
+            "alive": alive,
+            "started_at": started_at.get(alias),
+            "restarts": restarts.get(alias, 0),
+            "last_error": err[0] if err else None,
+            "stopped_at": err[1] if err else None,
+        }
+    payload = {
+        "pid": os.getpid(),
+        "role": role,
+        "updated_at": now_iso,
+        "workers": worker_state,
+    }
+    ensure_state_dir("keep")
+    with contextlib.suppress(OSError):
+        atomic.replace_text(
+            keep_mod.daemon_health_path(role),
+            json.dumps(payload, separators=(",", ":")) + "\n",
+            mode=0o600,
+            durable=False,
+        )
+
+
 def daemon(
     role: str | None = None,
     *,
@@ -1215,8 +1263,10 @@ def daemon(
     shutdown_event: threading.Event | None = None,
 ) -> int:
     """Hold every configured account in one process and one asyncio event loop."""
+    from datetime import UTC, datetime
+
     ensure_state_dir("keep")
-    lock_name = "daemon" if role is None else f"daemon@{role}"
+    lock_name = "daemon" if role is None else f"daemon@{role.casefold()}"
     with keep_mod.lock_path(lock_name).open("w") as owner:
         try:
             fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1229,10 +1279,15 @@ def daemon(
         mark = keep_mod.fingerprint()
         parser = build_parser()
         workers: dict[str, threading.Thread] = {}
+        worker_started: dict[str, str] = {}
+        worker_restarts: dict[str, int] = {}
         from tgcli import events as events_mod
 
         bus = events_mod.EventBus()
         last_shim_meta: str | None = None
+        with _DAEMON_ERRORS_LOCK:
+            for key_entry in [k for k in _DAEMON_WORKER_ERRORS if k[0] == role]:
+                _DAEMON_WORKER_ERRORS.pop(key_entry, None)
         with _own_loop("tg-daemon-loop"), output.thread_local_streams():
             loop.run(bus.start_unix())
             try:
@@ -1251,6 +1306,13 @@ def daemon(
                                 existing is not None and existing.is_alive()
                             ) or not session.session_path(account, role).is_file():
                                 continue
+                            if existing is not None:
+                                worker_restarts[account.alias] = (
+                                    worker_restarts.get(account.alias, 0) + 1
+                                )
+                            worker_started[account.alias] = datetime.now(UTC).isoformat(
+                                timespec="seconds"
+                            )
                             workers[account.alias] = thread = threading.Thread(
                                 target=_run_daemon_account,
                                 args=(account.alias, role),
@@ -1265,11 +1327,14 @@ def daemon(
                                 daemon=True,
                             )
                             thread.start()
+                    _write_daemon_health(role, workers, worker_started, worker_restarts)
                     stop.wait(DAEMON_SCAN_SECONDS)
                 stop.set()
                 for thread in workers.values():
                     thread.join(timeout=10)
             finally:
+                with contextlib.suppress(OSError):
+                    keep_mod.daemon_health_path(role).unlink(missing_ok=True)
                 loop.run(bus.close())
     return 0
 
@@ -1293,6 +1358,13 @@ def _run_daemon_account(
             shutdown_event=shutdown_event,
         )
     except Exception as exc:
+        from datetime import UTC, datetime
+
+        with _DAEMON_ERRORS_LOCK:
+            _DAEMON_WORKER_ERRORS[(role, alias)] = (
+                type(exc).__name__,
+                datetime.now(UTC).isoformat(timespec="seconds"),
+            )
         output.note(f"daemon({alias}): stopped with error: {exc}")
 
 
@@ -1391,7 +1463,8 @@ def answer(
         return _DECLINED, False
     limits = getattr(_KEEPER_LIMITS, "current", None)
     offline_slots, on_kept = limits if limits is not None else (None, None)
-    with env_mod.override(env):
+    transport = "shim" if request.get("transport") == "shim" else "keeper"
+    with env_mod.override(env), invocations.use_transport(transport):
         matched = _parse_kept(parser, argv, name)
         if matched is None:
             return _DECLINED, False

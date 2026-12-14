@@ -240,6 +240,42 @@ def _error_json_line(err: TgcliError) -> str:
     return output._json_line(payload)
 
 
+def _valid_shim_fallback(value: str | None) -> str | None:
+    if not value or len(value) > 32:
+        return None
+    if all(
+        ch.isascii() and (ch.islower() or ch.isdigit() or ch == "_") for ch in value
+    ):
+        return value
+    return None
+
+
+def _invocation_routing(
+    spec: registry.Command, result_data: dict | None
+) -> tuple[str, str, str | None]:
+    transport = invocations.active_transport() or "cold"
+    reasons: list[str] = []
+    if transport == "cold":
+        from tgcli import env as env_mod, keep as keep_mod
+
+        if shim_fb := _valid_shim_fallback(env_mod.get("TGCLI_SHIM_FALLBACK")):
+            reasons.append(f"shim:{shim_fb}")
+        if keeper_fb := keep_mod.consume_fallback_reason():
+            reasons.append(keeper_fb)
+    source = "local" if spec.needs != "network" else "live"
+    if spec.needs == "network":
+        fast_read = sys.modules.get("tgcli.archive.fast_read")
+        outcome = fast_read.consume_last_outcome() if fast_read is not None else None
+        if outcome is not None:
+            if hasattr(outcome, "data"):
+                source = "archive"
+            elif hasattr(outcome, "reason"):
+                reasons.append(f"fast_read:{outcome.reason}")
+        elif isinstance(result_data, dict) and result_data.get("source") == "archive":
+            source = "archive"
+    return source, transport, ";".join(reasons) if reasons else None
+
+
 def _run_command(
     args: argparse.Namespace,
     spec: registry.Command,
@@ -346,6 +382,7 @@ def _run_command(
         stop_reason = (
             result_data.get("stop_reason") if isinstance(result_data, dict) else None
         )
+        source, transport, fallback_reason = _invocation_routing(spec, result_data)
         invocations.log_invocation(
             command=command_path(parser, args),
             account=args.account,
@@ -357,6 +394,9 @@ def _run_command(
             duration_ms=duration_ms,
             retry_after=retry_after,
             stop_reason=stop_reason,
+            source=source,
+            transport=transport,
+            fallback_reason=fallback_reason,
         )
         if verbose_diagnostics:
             _restore_diagnostics(verbose_diagnostics)

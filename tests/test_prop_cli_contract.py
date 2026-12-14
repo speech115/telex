@@ -36,6 +36,9 @@ JOURNAL_KEYS = {
     "duration_ms",
     "retry_after",
     "stop_reason",
+    "source",
+    "transport",
+    "fallback_reason",
 }
 MARKER = "zqxjv"
 PHONE_CHARS = set("+0123456789 ()-.")
