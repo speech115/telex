@@ -81,7 +81,44 @@ RAW_SQLITE_ALLOWLIST = frozenset(
     }
 )
 
-_LOG_FUNCS = frozenset({"note", "debug", "info", "warning", "error", "exception"})
+_BROAD_EXCEPTIONS = frozenset({"Exception", "BaseException"})
+_LOGGER_METHODS = frozenset({"debug", "info", "warning", "error", "exception"})
+_LOGGER_RECEIVERS = frozenset({"logging", "log", "logger", "_log", "_logger"})
+_SQLITE_MODULES = frozenset({"sqlite3", "sqlite3.dbapi2"})
+_SQLITE_OPENERS = frozenset({"connect", "Connection"})
+
+
+class _FileImports:
+    def __init__(self, tree: ast.AST) -> None:
+        self.sqlite_modules: set[str] = {"sqlite3"}
+        self.sqlite_openers: set[str] = set()
+        self.contextlib_modules: set[str] = {"contextlib"}
+        self.suppress_names: set[str] = set()
+        self.importlib_modules: set[str] = {"importlib"}
+        self.import_module_names: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    bound = alias.asname or alias.name.split(".")[0]
+                    if alias.name in _SQLITE_MODULES:
+                        self.sqlite_modules.add(bound)
+                    elif alias.name == "contextlib":
+                        self.contextlib_modules.add(bound)
+                    elif alias.name == "importlib":
+                        self.importlib_modules.add(bound)
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                for alias in node.names:
+                    bound = alias.asname or alias.name
+                    if mod in _SQLITE_MODULES:
+                        if alias.name in _SQLITE_OPENERS:
+                            self.sqlite_openers.add(bound)
+                        elif alias.name == "dbapi2":
+                            self.sqlite_modules.add(bound)
+                    elif mod == "contextlib" and alias.name == "suppress":
+                        self.suppress_names.add(bound)
+                    elif mod == "importlib" and alias.name == "import_module":
+                        self.import_module_names.add(bound)
 
 
 def _contains_async(stmts: list[ast.stmt]) -> bool:
@@ -92,11 +129,9 @@ def _contains_async(stmts: list[ast.stmt]) -> bool:
     return False
 
 
-def _handler_names(handler: ast.ExceptHandler) -> set[str]:
-    if handler.type is None:
-        return {"BaseException"}
+def _expr_names(expr: ast.AST) -> set[str]:
     names: set[str] = set()
-    for node in ast.walk(handler.type):
+    for node in ast.walk(expr):
         if isinstance(node, ast.Name):
             names.add(node.id)
         elif isinstance(node, ast.Attribute):
@@ -104,22 +139,101 @@ def _handler_names(handler: ast.ExceptHandler) -> set[str]:
     return names
 
 
+def _handler_names(handler: ast.ExceptHandler) -> set[str]:
+    if handler.type is None:
+        return {"BaseException"}
+    return _expr_names(handler.type)
+
+
 def _always_reraises(handler: ast.ExceptHandler) -> bool:
     return bool(handler.body) and isinstance(handler.body[-1], ast.Raise)
+
+
+def _is_logger_call(func: ast.expr) -> bool:
+    if isinstance(func, ast.Name):
+        return func.id == "note"
+    if not isinstance(func, ast.Attribute):
+        return False
+    if func.attr == "note":
+        return isinstance(func.value, ast.Name) and func.value.id in {"output", "out"}
+    if func.attr not in _LOGGER_METHODS:
+        return False
+    receiver = func.value
+    if isinstance(receiver, ast.Name) and receiver.id in _LOGGER_RECEIVERS:
+        return True
+    if isinstance(receiver, ast.Call):
+        rf = receiver.func
+        if isinstance(rf, ast.Name) and rf.id == "getLogger":
+            return True
+        if isinstance(rf, ast.Attribute) and rf.attr == "getLogger":
+            return True
+    return False
 
 
 def _handler_observes_error(handler: ast.ExceptHandler) -> bool:
     bound = handler.name
     for stmt in handler.body:
         for node in ast.walk(stmt):
-            if bound is not None and isinstance(node, ast.Name) and node.id == bound:
+            if (
+                bound is not None
+                and isinstance(node, ast.Name)
+                and node.id == bound
+                and isinstance(node.ctx, ast.Load)
+            ):
                 return True
-            if isinstance(node, ast.Call):
-                func = node.func
-                if isinstance(func, ast.Name) and func.id in _LOG_FUNCS:
-                    return True
-                if isinstance(func, ast.Attribute) and func.attr in _LOG_FUNCS:
-                    return True
+            if isinstance(node, ast.Call) and _is_logger_call(node.func):
+                return True
+    return False
+
+
+def _is_sqlite_open_call(func: ast.expr, imports: _FileImports) -> bool:
+    if isinstance(func, ast.Name):
+        return func.id in imports.sqlite_openers
+    if isinstance(func, ast.Attribute) and func.attr in _SQLITE_OPENERS:
+        val = func.value
+        if isinstance(val, ast.Name) and val.id in imports.sqlite_modules:
+            return True
+        if (
+            isinstance(val, ast.Attribute)
+            and val.attr == "dbapi2"
+            and isinstance(val.value, ast.Name)
+            and val.value.id in imports.sqlite_modules
+        ):
+            return True
+    return False
+
+
+def _is_broad_suppress_call(node: ast.Call, imports: _FileImports) -> bool:
+    func = node.func
+    is_suppress = (
+        isinstance(func, ast.Name) and func.id in imports.suppress_names
+    ) or (
+        isinstance(func, ast.Attribute)
+        and func.attr == "suppress"
+        and isinstance(func.value, ast.Name)
+        and func.value.id in imports.contextlib_modules
+    )
+    if not is_suppress:
+        return False
+    return any(bool(_expr_names(arg) & _BROAD_EXCEPTIONS) for arg in node.args)
+
+
+def _dynamic_telethon_import(node: ast.Call, imports: _FileImports) -> bool:
+    func = node.func
+    is_dynamic = (
+        isinstance(func, ast.Name)
+        and (func.id == "__import__" or func.id in imports.import_module_names)
+    ) or (
+        isinstance(func, ast.Attribute)
+        and func.attr == "import_module"
+        and isinstance(func.value, ast.Name)
+        and func.value.id in imports.importlib_modules
+    )
+    if not is_dynamic or not node.args:
+        return False
+    first = node.args[0]
+    if isinstance(first, ast.Constant) and isinstance(first.value, str):
+        return first.value == "telethon" or first.value.startswith("telethon.")
     return False
 
 
@@ -127,6 +241,8 @@ def _check_call(
     node: ast.Call,
     relative: str,
     *,
+    imports: _FileImports,
+    is_mcp: bool,
     check_state_write: bool,
     check_raw_chatref: bool,
     check_stream_write: bool,
@@ -136,6 +252,21 @@ def _check_call(
     errors: list[str],
 ) -> None:
     func = node.func
+    if is_mcp and _dynamic_telethon_import(node, imports):
+        errors.append(
+            f"{relative}:{node.lineno} imports telethon inside telex_mcp; "
+            "route Telegram calls through tg / tg-serve"
+        )
+    if check_raw_sqlite and _is_sqlite_open_call(func, imports):
+        errors.append(
+            f"{relative}:{node.lineno} calls sqlite3.connect directly; "
+            "use tgcli.state_paths.connect_readonly_sqlite or the store opener"
+        )
+    if _is_broad_suppress_call(node, imports):
+        errors.append(
+            f"{relative}:{node.lineno} silently suppresses Exception/BaseException; "
+            "narrow the exception type or handle and log the error"
+        )
     if isinstance(func, ast.Attribute):
         attr = func.attr
         if check_state_write and attr in {"write_text", "write_bytes"}:
@@ -195,16 +326,6 @@ def _check_call(
                 f"{relative}:{node.lineno} constructs {attr} directly; "
                 "open sessions through tgcli.session or tgcli.authclient"
             )
-        if (
-            check_raw_sqlite
-            and attr == "connect"
-            and isinstance(func.value, ast.Name)
-            and func.value.id == "sqlite3"
-        ):
-            errors.append(
-                f"{relative}:{node.lineno} calls sqlite3.connect directly; "
-                "use tgcli.state_paths.connect_readonly_sqlite or the store opener"
-            )
     elif (
         check_raw_client
         and isinstance(func, ast.Name)
@@ -224,7 +345,7 @@ def _check_try(
     prior_names: set[str] = set()
     for handler in node.handlers:
         names = _handler_names(handler)
-        catches_broad = handler.type is None or "Exception" in names
+        catches_broad = handler.type is None or bool(names & _BROAD_EXCEPTIONS)
         if catches_broad and not _always_reraises(handler):
             if is_async and is_tgcli:
                 if check_abort_guard:
@@ -252,6 +373,7 @@ def _check_try(
 
 def _check_file(path: Path, relative: str) -> list[str]:
     tree = ast.parse(path.read_text(), filename=str(path))
+    imports = _FileImports(tree)
     check_state_write = relative != "src/tgcli/atomic.py"
     check_flood = relative != "src/tgcli/tg_errors.py"
     check_raw_chatref = relative != "src/tgcli/chatref.py"
@@ -267,6 +389,8 @@ def _check_file(path: Path, relative: str) -> list[str]:
             _check_call(
                 node,
                 relative,
+                imports=imports,
+                is_mcp=is_mcp,
                 check_state_write=check_state_write,
                 check_raw_chatref=check_raw_chatref,
                 check_stream_write=check_stream_write,

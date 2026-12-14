@@ -28,7 +28,6 @@ from typing import NamedTuple
 
 from tgcli import env
 from tgcli.config import Account, load_config, resolve_account, validate_role_name
-from tgcli.errors import TgcliError
 from tgcli.state_paths import ensure_state_dir, state_dir
 
 KEPT = frozenset(
@@ -338,7 +337,10 @@ def try_kept(argv: list[str]) -> int | None:
     deadline = None if found.timeout is None else started + found.timeout
     try:
         account = resolve_account(load_config(), found.account)
-    except TgcliError:
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).debug("keep config fallback: %s", exc)
         return None
     try:
         if found.role is not None:
@@ -350,7 +352,10 @@ def try_kept(argv: list[str]) -> int | None:
             reply = _start_and_ask(name, account, found.role, idle, payload, deadline)
     except ReplyTimeout:
         return _timed_out(argv, found, account.alias, started)
-    except (TgcliError, OSError, ValueError):
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).debug("keep transport fallback: %s", exc)
         return None
     if reply is None or "exit_code" not in reply:
         return None

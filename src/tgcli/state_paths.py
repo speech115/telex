@@ -82,7 +82,11 @@ def create_private(path: Path) -> None:
 
 def open_private_append(path: Path) -> IO[str]:
     """Open `path` for appending text, creating it at 0600 if it is missing."""
-    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a")
+    return os.fdopen(
+        os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600),
+        "a",
+        encoding="utf-8",
+    )
 
 
 def connect_readonly_sqlite(path: Path, *, timeout: float = 2.0) -> sqlite3.Connection:

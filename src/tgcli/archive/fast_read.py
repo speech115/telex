@@ -561,6 +561,9 @@ def try_command(
             )
     except PolicyError:
         raise
-    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).debug("fast_read fallback: %s", exc)
         return None
     return None

@@ -916,10 +916,16 @@ class Listener:
         if self.clone_sync:
             self.user_id = _account_user_id_from_archive(self.alias)
             if self.user_id is None:
-                with contextlib.suppress(Exception):
+                try:
                     me = loop.run(tg.get_me())
                     if me is not None and getattr(me, "id", None) is not None:
                         self.user_id = int(me.id)
+                except Exception as exc:
+                    import logging
+
+                    logging.getLogger(__name__).debug(
+                        "listener attach self id error: %s", exc
+                    )
             self.cloned_peers = _cloned_peers_for(self.user_id)
         tg.add_event_handler(self.on_update, events.Raw)
 

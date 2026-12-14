@@ -242,8 +242,12 @@ async def download_resumable(
                     media = await _refreshed(refresh_media, refreshes, expired)
                     refreshes += 1
         except BaseException:
-            with contextlib.suppress(Exception):
+            try:
                 record()
+            except Exception as exc:
+                import logging
+
+                logging.getLogger(__name__).debug("transfer checkpoint error: %s", exc)
             raise
         record()
         reports.flush()
@@ -308,8 +312,7 @@ async def _open_dc_sender(tg: Any, dc_id: int) -> Any:
             )
         )
     except BaseException:
-        with contextlib.suppress(Exception):
-            await sender.disconnect()
+        await _close_senders([sender])
         raise
     return sender
 
@@ -527,11 +530,15 @@ class _Window:
                     else:
                         outcome = await self.run_round(pool, outcome.pooled)
         except BaseException:
-            with contextlib.suppress(Exception):
+            try:
                 self.record()
+            except Exception as exc:
+                import logging
+
+                logging.getLogger(__name__).debug("transfer checkpoint error: %s", exc)
             raise
         finally:
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(OSError):
                 os.ftruncate(self.descriptor, self.prefix)
         self.record()
         return outcome

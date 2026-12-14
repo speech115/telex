@@ -344,7 +344,7 @@ def _meta_connection(db_path: Path) -> Generator[sqlite3.Connection]:
         conn.close()
 
 
-def connect_readonly(db_path: Path, *, timeout: float = 2.0) -> sqlite3.Connection:
+def connect_readonly(db_path: Path, *, timeout: float = 5.0) -> sqlite3.Connection:
     """Open an existing clone state DB read-only using a percent-encoded URI."""
     return connect_readonly_sqlite(db_path, timeout=timeout)
 
