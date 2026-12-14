@@ -777,6 +777,8 @@ async def _ask_member_action(
     if action == "add":
         if user is not None and users is not None:
             raise ToolError("members add accepts user or users, not both")
+        if fwd_limit is not None and (fwd_limit < 0 or fwd_limit > 2_147_483_647):
+            raise ToolError("members add fwd_limit must be between 0 and 2147483647")
         targets = (
             list(users) if users is not None else ([user] if user is not None else [])
         )
@@ -803,20 +805,20 @@ async def _ask_member_action(
         until,
         delete_messages,
     )
+    details: list[tuple[str, Any]] = []
+    if action == "add":
+        details.append(("Переслать сообщений", fwd_limit))
+    elif action == "admin-set":
+        details.extend([("Пресет", preset), ("Права", rights), ("Должность", title)])
+    elif action == "ban":
+        details.extend([("До", until), ("Удалить сообщения", delete_messages)])
     return await _elicit_action(
         ctx,
         key=key,
         title=f"Выполнить members {action}?",
         account=account,
         peers=peers,
-        details=[
-            ("Переслать сообщений", fwd_limit if action == "add" else None),
-            ("Пресет", preset),
-            ("Права", rights),
-            ("Должность", title),
-            ("До", until),
-            ("Удалить сообщения", delete_messages),
-        ],
+        details=details,
     )
 
 

@@ -454,3 +454,28 @@ def test_tg_member_action_add_elicitation_and_validation(monkeypatch):
     assert parsed.members_command == "add"
     assert parsed.chat == "3003"
     assert parsed.users == ["3003", "@bob"]
+
+    monkeypatch.setenv("TG_MCP_ELICITATION", "0")
+
+    async def exercise_no_elicit():
+        async with live().client("auto") as client:
+            reset_tg_calls()
+            res = await client.call_tool(
+                "tg_member_action",
+                {"action": "add", "chat": "Anna", "user": "@bob", "fwd_limit": 5},
+            )
+            assert not res.is_error, res.content
+            payload = json.loads(res.content[0].text)
+            reset_tg_calls()
+            bad = await client.call_tool(
+                "tg_member_action",
+                {"action": "add", "chat": "Anna", "user": ""},
+            )
+            assert bad.is_error
+            assert "cannot be empty" in bad.content[0].text
+            return payload["argv"]
+
+    no_elicit_argv = asyncio.run(exercise_no_elicit())
+    parsed2 = _parse_and_preflight(no_elicit_argv, monkeypatch)
+    assert parsed2.fwd_limit == 5
+    assert parsed2.users == ["@bob"]

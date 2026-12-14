@@ -331,3 +331,62 @@ def test_members_add_channel_basic_group_and_guards(config_env, monkeypatch, cap
     monkeypatch.setenv("TGCLI_READONLY", "1")
     assert main(["--json", "members", "add", "@chan", "@alice"]) == 2
     capsys.readouterr()
+
+
+def test_members_add_basic_group_mid_loop_hard_error_audits_and_exits_honestly(
+    config_env, monkeypatch, capsys
+):
+    from tgcli import safety
+
+    monkeypatch.setenv("TGCLI_READONLY", "0")
+    grp = types.Chat(
+        id=55,
+        title="Basic Group",
+        photo=types.ChatPhotoEmpty(),
+        participants_count=2,
+        date=datetime(2026, 12, 14, tzinfo=UTC),
+        version=1,
+    )
+    alice = types.User(id=10, access_hash=1, first_name="Alice", username="alice")
+    bob = types.User(id=20, access_hash=2, first_name="Bob", username="bob")
+    carl = types.User(id=30, access_hash=3, first_name="Carl", username="carl")
+    audit_events: list[tuple[str, dict]] = []
+    orig_audit = safety.append_audit
+
+    def spy_audit(event, account, payload):
+        audit_events.append((event, payload))
+        return orig_audit(event, account, payload)
+
+    monkeypatch.setattr(safety, "append_audit", spy_audit)
+
+    for mode, expected_exit in (("flood", 5), ("conn", 1)):
+        audit_events.clear()
+
+        def on_call(req, m=mode):
+            if isinstance(req, functions.messages.AddChatUserRequest):
+                if req.user_id.user_id == 20:
+                    if m == "flood":
+                        raise telethon_errors.FloodWaitError(request=req, capture=300)
+                    raise ConnectionError("socket reset")
+                return SimpleNamespace(missing_invitees=[])
+            return SimpleNamespace()
+
+        fake = _MembersFake(
+            handler=on_call,
+            entities={"@grp": grp, "@alice": alice, "@bob": bob, "@carl": carl},
+        )
+        make_session_fake(monkeypatch, fake)
+
+        assert (
+            main(["--json", "members", "add", "@grp", "@alice", "@bob", "@carl"])
+            == expected_exit
+        )
+        out = json.loads(capsys.readouterr().out)
+        assert out["status"] == "partial"
+        assert [u["username"] for u in out["added"]] == ["alice"]
+        assert [e["user"]["username"] for e in out["errors"]] == ["bob"]
+        assert [u["username"] for u in out["not_attempted"]] == ["carl"]
+        result_audits = [p for ev, p in audit_events if ev == "members-add-result"]
+        assert len(result_audits) == 1
+        assert result_audits[0]["status"] == "partial"
+        assert [u["username"] for u in result_audits[0]["added"]] == ["alice"]
