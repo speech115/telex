@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import sqlite3
 import time
 from contextvars import ContextVar
@@ -115,11 +116,12 @@ def _cursor_peer_ids(request: Any) -> frozenset[int]:
     items = list(request) if utils.is_list_like(request) else [request]
     ids: list[int] = []
     for item in items:
-        if isinstance(item, _OFFSET_PEER_REQUESTS) and item.offset_peer is not None:
-            if item.offset_peer is not getattr(
-                item, "parent_peer", None
-            ) and item.offset_peer is not getattr(item, "community", None):
-                ids.append(id(item.offset_peer))
+        if isinstance(item, _OFFSET_PEER_REQUESTS) and isinstance(
+            item.offset_peer, types.TLObject
+        ):
+            cloned = copy.copy(item.offset_peer)
+            item.offset_peer = cloned
+            ids.append(id(cloned))
     return frozenset(ids)
 
 
@@ -144,6 +146,13 @@ async def _super_call(
     except PolicyError as exc:
         if isinstance(request, functions.updates.GetChannelDifferenceRequest):
             raise telethon_errors.ChannelPrivateError(request=request) from exc
+        if utils.is_list_like(request):
+            for item in request:
+                if isinstance(item, functions.updates.GetChannelDifferenceRequest):
+                    try:
+                        _enforce_entity_allowed(item.channel)
+                    except PolicyError:
+                        raise telethon_errors.ChannelPrivateError(request=item) from exc
         raise
     finally:
         if token is not None:

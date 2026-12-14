@@ -425,15 +425,65 @@ def test_real_client_chokepoint_pagination_and_channel_diff(monkeypatch):
                 )
             )
 
-        with pytest.raises(telethon_errors.ChannelPrivateError):
-            await client(
-                functions.updates.GetChannelDifferenceRequest(
-                    channel=types.InputChannel(999888, 1),
-                    filter=types.ChannelMessagesFilterEmpty(),
-                    pts=1,
+        for batch in (
+            [
+                functions.messages.SearchGlobalRequest(
+                    q="x",
+                    filter=types.InputMessagesFilterEmpty(),
+                    min_date=None,
+                    max_date=None,
+                    offset_rate=0,
+                    offset_peer=denied_chan,
+                    offset_id=0,
                     limit=10,
-                )
-            )
+                ),
+                functions.messages.GetHistoryRequest(
+                    peer=denied_chan,
+                    offset_id=0,
+                    offset_date=None,
+                    add_offset=0,
+                    limit=10,
+                    max_id=0,
+                    min_id=0,
+                    hash=0,
+                ),
+            ],
+            [
+                functions.messages.GetHistoryRequest(
+                    peer=denied_chan,
+                    offset_id=0,
+                    offset_date=None,
+                    add_offset=0,
+                    limit=10,
+                    max_id=0,
+                    min_id=0,
+                    hash=0,
+                ),
+                functions.messages.SearchGlobalRequest(
+                    q="x",
+                    filter=types.InputMessagesFilterEmpty(),
+                    min_date=None,
+                    max_date=None,
+                    offset_rate=0,
+                    offset_peer=denied_chan,
+                    offset_id=0,
+                    limit=10,
+                ),
+            ],
+        ):
+            with pytest.raises(PolicyError):
+                await client(batch)
+
+        diff_req = functions.updates.GetChannelDifferenceRequest(
+            channel=types.InputChannel(999888, 1),
+            filter=types.ChannelMessagesFilterEmpty(),
+            pts=1,
+            limit=10,
+        )
+        with pytest.raises(telethon_errors.ChannelPrivateError):
+            await client(diff_req)
+        with pytest.raises(telethon_errors.ChannelPrivateError):
+            await client([diff_req])
 
     asyncio.run(_run())
 
