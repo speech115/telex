@@ -236,6 +236,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_read.add_argument("--until", help="ISO date/datetime upper bound")
     p_read.add_argument("--topic", type=int, help="forum topic id")
     p_read.add_argument(
+        "--comments-of",
+        type=int,
+        dest="comments_of",
+        help="channel post message id whose comments to read",
+    )
+    p_read.add_argument(
         "--live",
         action="store_true",
         help="bypass fresh local archive and fetch directly from Telegram",
@@ -356,10 +362,51 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_send.add_argument("--reply-to", type=int, dest="reply_to")
-    p_send.add_argument("--file")
+    p_send.add_argument(
+        "--file",
+        action="append",
+        help="file path to send (repeatable for albums, max 10)",
+    )
     p_send.add_argument("--caption")
     p_send.add_argument("--topic", type=int)
     p_send.add_argument("--silent", action="store_true")
+    p_send.add_argument(
+        "--schedule", help="ISO 8601 datetime to schedule message delivery"
+    )
+    p_send.add_argument(
+        "--comments-of",
+        type=int,
+        dest="comments_of",
+        help="post a comment under this channel message id",
+    )
+    p_send.add_argument("--poll", help="send a poll with this question")
+    p_send.add_argument(
+        "--option",
+        dest="poll_options",
+        action="append",
+        help="poll answer option (repeatable, 2..10 options)",
+    )
+    p_send.add_argument(
+        "--multiple",
+        dest="poll_multiple",
+        action="store_true",
+        help="allow multiple poll choices",
+    )
+    p_send.add_argument(
+        "--quiz", dest="poll_quiz", action="store_true", help="quiz-mode poll"
+    )
+    p_send.add_argument(
+        "--correct",
+        dest="poll_correct",
+        type=int,
+        help="0-based index of correct quiz option",
+    )
+    p_send.add_argument(
+        "--public",
+        dest="poll_public",
+        action="store_true",
+        help="show non-anonymous poll voters",
+    )
 
     p_edit = sub.add_parser("edit", help="Edit a message", parents=[global_flags])
     p_edit.add_argument("chat")
@@ -692,6 +739,133 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_mem_reject.add_argument("chat", help="@username, t.me link, or dialog id")
     p_mem_reject.add_argument("user", help="@username or user id")
+
+    p_dialog = sub.add_parser(
+        "dialog",
+        help="Update dialog state: read status, mute, pin, archive",
+        parents=[global_flags],
+    )
+    dialog_sub = p_dialog.add_subparsers(dest="dialog_command", required=True)
+    p_dlg_read = dialog_sub.add_parser(
+        "mark-read", help="Mark a dialog as read", parents=[global_flags]
+    )
+    p_dlg_read.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_dlg_read.add_argument(
+        "--max-id",
+        type=int,
+        default=0,
+        dest="max_id",
+        help="highest message id to mark read (default: latest)",
+    )
+    p_dlg_unread = dialog_sub.add_parser(
+        "mark-unread", help="Mark a dialog as unread", parents=[global_flags]
+    )
+    p_dlg_unread.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_dlg_mute = dialog_sub.add_parser(
+        "mute", help="Mute or unmute notifications for a dialog", parents=[global_flags]
+    )
+    p_dlg_mute.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_dlg_mute.add_argument("--until", help="ISO 8601 mute expiration datetime")
+    p_dlg_mute.add_argument(
+        "--forever", action="store_true", help="mute indefinitely (default)"
+    )
+    p_dlg_mute.add_argument(
+        "--unmute", action="store_true", help="unmute notifications"
+    )
+    p_dlg_pin = dialog_sub.add_parser(
+        "pin", help="Pin or unpin a dialog in the chat list", parents=[global_flags]
+    )
+    p_dlg_pin.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_dlg_pin.add_argument("--unpin", action="store_true", help="unpin the dialog")
+    p_dlg_arch = dialog_sub.add_parser(
+        "archive",
+        help="Move a dialog into or out of Telegram Archive folder",
+        parents=[global_flags],
+    )
+    p_dlg_arch.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_dlg_arch.add_argument(
+        "--unarchive", action="store_true", help="return dialog to main folder"
+    )
+
+    p_react = sub.add_parser(
+        "react",
+        help="Set or clear an emoji reaction on a message",
+        parents=[global_flags],
+    )
+    p_react.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_react.add_argument("message_id", type=int)
+    p_react.add_argument("emoji", nargs="?", help="reaction emoji (omit with --clear)")
+    p_react.add_argument(
+        "--big", action="store_true", help="send big reaction animation"
+    )
+    p_react.add_argument(
+        "--clear", action="store_true", help="remove your reaction from the message"
+    )
+
+    p_pin = sub.add_parser(
+        "pin", help="Pin or unpin a message in a chat", parents=[global_flags]
+    )
+    p_pin.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_pin.add_argument("message_id", type=int)
+    p_pin.add_argument("--unpin", action="store_true", help="unpin the message")
+    p_pin.add_argument("--silent", action="store_true", help="pin without notification")
+    p_pin.add_argument(
+        "--oneside",
+        action="store_true",
+        help="pin only for yourself in a private chat",
+    )
+
+    p_vote = sub.add_parser(
+        "vote", help="Vote in a Telegram poll", parents=[global_flags]
+    )
+    p_vote.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_vote.add_argument("message_id", type=int)
+    p_vote.add_argument(
+        "options", nargs="+", help="exact option text (or 0-based ASCII index)"
+    )
+    p_vote.add_argument(
+        "--by-index",
+        action="store_true",
+        dest="by_index",
+        help="interpret options strictly as 0-based indices",
+    )
+
+    p_bot = sub.add_parser(
+        "bot", help="Interact with Telegram bots", parents=[global_flags]
+    )
+    bot_sub = p_bot.add_subparsers(dest="bot_command", required=True)
+    p_bot_click = bot_sub.add_parser(
+        "click", help="Click an inline button on a message", parents=[global_flags]
+    )
+    p_bot_click.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_bot_click.add_argument("message_id", type=int)
+    p_bot_click.add_argument("--button", help="button text to match")
+    p_bot_click.add_argument("--index", type=int, help="0-based inline button index")
+    p_bot_click.add_argument("--data", help="raw UTF-8 callback data string")
+    p_bot_click.add_argument(
+        "--data-hex", dest="data_hex", help="raw hex-encoded callback data bytes"
+    )
+
+    p_profile = sub.add_parser(
+        "profile", help="Manage the active account's profile", parents=[global_flags]
+    )
+    profile_sub = p_profile.add_subparsers(dest="profile_command", required=True)
+    p_prof_set = profile_sub.add_parser(
+        "set",
+        help="Update profile name, bio, username, or photo",
+        parents=[global_flags],
+    )
+    p_prof_set.add_argument("--first-name", dest="first_name")
+    p_prof_set.add_argument("--last-name", dest="last_name")
+    p_prof_set.add_argument("--bio")
+    p_prof_set.add_argument("--username")
+    p_prof_set.add_argument(
+        "--clear-username",
+        dest="clear_username",
+        action="store_true",
+        help="remove the account's public username",
+    )
+    p_prof_set.add_argument("--photo", help="path to profile photo file")
     return parser
 
 

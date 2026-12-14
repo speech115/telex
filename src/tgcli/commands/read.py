@@ -1,8 +1,9 @@
 import asyncio
 
-from telethon import errors as telethon_errors
+from telethon import errors as telethon_errors, utils as telethon_utils
+from telethon.tl import functions
 
-from tgcli import chatref, pace
+from tgcli import chatref, pace, safety
 from tgcli.errors import NotFoundError
 from tgcli.messages import dialog_name, message_to_dict
 from tgcli.read_receipts import (
@@ -12,6 +13,49 @@ from tgcli.read_receipts import (
     fetch_peer_watermarks,
     is_broadcast_entity,
 )
+
+
+async def resolve_discussion_target(tg, peer, msg_id: int):
+    """Resolve the linked discussion chat and root message id for a channel post."""
+    try:
+        res = await tg(
+            functions.messages.GetDiscussionMessageRequest(peer=peer, msg_id=msg_id)
+        )
+    except (
+        telethon_errors.MsgIdInvalidError,
+        telethon_errors.ChannelPrivateError,
+        telethon_errors.PeerIdInvalidError,
+    ):
+        raise NotFoundError(
+            f"discussion thread not found for message: {msg_id}"
+        ) from None
+    messages = [
+        item
+        for item in (getattr(res, "messages", None) or ())
+        if isinstance(getattr(item, "id", None), int)
+    ]
+    if not messages:
+        raise NotFoundError(f"discussion thread not found for message: {msg_id}")
+    root = min(messages, key=lambda item: item.id)
+    root_peer = getattr(root, "peer_id", None)
+    raw_chat_id = (
+        telethon_utils.get_peer_id(root_peer, add_mark=False)
+        if root_peer is not None
+        else None
+    )
+    chats = list(getattr(res, "chats", None) or ())
+    discussion_chat = (
+        next(
+            (item for item in chats if getattr(item, "id", None) == raw_chat_id),
+            None,
+        )
+        if raw_chat_id is not None
+        else None
+    )
+    if discussion_chat is None:
+        raise NotFoundError(f"discussion chat not found for message: {msg_id}")
+    safety.enforce_peer_allowed(chatref.marked_peer_id(discussion_chat))
+    return discussion_chat, telethon_utils.get_input_peer(discussion_chat), root.id
 
 
 async def fetch_message(
@@ -102,18 +146,27 @@ async def fetch_messages(
     since=None,
     until=None,
     topic: int | None = None,
+    comments_of: int | None = None,
 ) -> dict:
     async def fetch(peer):
+        target_peer = peer
+        reply_to = topic
+        discussion_entity = None
+        if comments_of is not None:
+            discussion_entity, target_peer, reply_to = await resolve_discussion_target(
+                tg, peer, comments_of
+            )
+
         async def collect():
             found = []
             seen = None
             async for message in tg.iter_messages(
-                peer,
+                target_peer,
                 limit=limit,
                 offset_id=before_id or 0,
                 min_id=after_id or 0,
                 offset_date=until,
-                reply_to=topic,
+                reply_to=reply_to,
                 wait_time=pace.INTERACTIVE_PAGE_WAIT,
             ):
                 seen = seen or getattr(message, "chat", None)
@@ -126,31 +179,39 @@ async def fetch_messages(
                 found.append(message)
             return found, seen
 
-        if topic is None:
+        if topic is None and comments_of is None:
             (found, seen), watermarks = await asyncio.gather(
-                collect(), fetch_peer_watermarks(tg, peer)
+                collect(), fetch_peer_watermarks(tg, target_peer)
             )
         else:
             found, seen = await collect()
             watermarks = None
-        return (found, watermarks), seen
+        if comments_of is not None:
+            seen = None
+        return (found, watermarks, discussion_entity), seen
 
     try:
-        entity, (found, watermarks) = await chatref.resolve_with(tg, chat, fetch)
+        entity, (found, watermarks, discussion_entity) = await chatref.resolve_with(
+            tg, chat, fetch
+        )
     except (ValueError, telethon_errors.ChannelPrivateError):
         raise NotFoundError(f"dialog not found: {chat!r}") from None
 
-    broadcast = is_broadcast_entity(entity)
+    display_entity = discussion_entity or entity
+    broadcast = is_broadcast_entity(display_entity)
     messages = [
         annotate_message(
-            message_to_dict(message, entity), watermarks, is_broadcast=broadcast
+            message_to_dict(message, display_entity),
+            watermarks,
+            is_broadcast=broadcast,
         )
         for message in found
     ]
     ids = [message["id"] for message in messages]
-    return {
+    result = {
         "dialog": attach_dialog_watermarks(
-            {"id": entity.id, "name": dialog_name(entity, chat)}, watermarks
+            {"id": display_entity.id, "name": dialog_name(display_entity, chat)},
+            watermarks,
         ),
         "messages": messages,
         "page": {
@@ -158,3 +219,6 @@ async def fetch_messages(
             "newest_id": max(ids) if ids else None,
         },
     }
+    if comments_of is not None:
+        result["comments_of"] = comments_of
+    return result

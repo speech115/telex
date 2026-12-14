@@ -49,6 +49,7 @@ GATED_WRITES = {
     "archive sync": ["archive", "sync"],
     "archive transcribe": ["archive", "transcribe"],
     "archive prune-media": ["archive", "prune-media"],
+    "bot click": ["bot", "click", "@bot", "1", "--index", "0"],
     "chat create": ["chat", "create", "My Channel"],
     "chat edit": ["chat", "edit", "@chat", "--title", "New"],
     "chat join": ["chat", "join", "https://t.me/+abc1234567"],
@@ -56,6 +57,11 @@ GATED_WRITES = {
     "clone init": ["clone", "init", "@chat"],
     "clone sync": ["clone", "sync", "@chat"],
     "delete": ["delete", "@chat", "1"],
+    "dialog archive": ["dialog", "archive", "@chat"],
+    "dialog mark-read": ["dialog", "mark-read", "@chat"],
+    "dialog mark-unread": ["dialog", "mark-unread", "@chat"],
+    "dialog mute": ["dialog", "mute", "@chat"],
+    "dialog pin": ["dialog", "pin", "@chat"],
     "edit": ["edit", "@chat", "1", "hi"],
     "events dlq": ["events", "dlq", "--replay"],
     "events webhook": [
@@ -74,8 +80,12 @@ GATED_WRITES = {
     "members ban": ["members", "ban", "@chat", "@user"],
     "members reject": ["members", "reject", "@chat", "@user"],
     "members unban": ["members", "unban", "@chat", "@user"],
+    "pin": ["pin", "@chat", "1"],
+    "profile set": ["profile", "set", "--bio", "hi"],
+    "react": ["react", "@chat", "1", "👍"],
     "send": ["send", "@chat", "hi"],
     "setup": ["setup"],
+    "vote": ["vote", "@chat", "1", "0"],
 }
 
 

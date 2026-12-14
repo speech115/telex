@@ -582,7 +582,9 @@ def try_command_outcome(
         return FastReadMiss("unsupported_filter")
     if command == "dialogs" and bool(args.unread_only):
         return FastReadMiss("unsupported_filter")
-    if command == "read" and args.topic is not None:
+    if command == "read" and (
+        args.topic is not None or getattr(args, "comments_of", None) is not None
+    ):
         return FastReadMiss("unsupported_filter")
     if command == "search" and (args.chat is None or args.from_user is not None):
         return FastReadMiss("unsupported_filter")
