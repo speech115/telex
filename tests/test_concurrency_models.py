@@ -11,7 +11,9 @@ from __future__ import annotations
 import pytest
 
 from tests.models.concurrency_models import (
+    verify_daemon_worker_lifecycle,
     verify_login_promote,
+    verify_socket_publish,
 )
 from tgcli import login_state
 from tgcli.errors import ConfigError
@@ -68,3 +70,41 @@ def test_replay_pr516_promote_rollback_keeps_existing_session_on_disk(
         )
 
     assert destination.read_bytes() == b"p2-committed-session"
+
+
+def test_socket_publish_and_daemon_models_pass_all_interleavings():
+    sock_res = verify_socket_publish()
+    assert sock_res.violations == {}
+    assert sock_res.states_explored >= 5
+
+    daemon_res = verify_daemon_worker_lifecycle()
+    assert daemon_res.violations == {}
+    assert daemon_res.states_explored > 10
+
+
+@pytest.mark.parametrize(
+    ("model", "bug", "expected_invariant"),
+    [
+        (
+            verify_socket_publish,
+            "bind_directly_on_sock",
+            "NoEconnrefusedOnPublishedSock",
+        ),
+        (verify_socket_publish, "bind_directly_on_sock", "NoLooseModeOnPublishedSock"),
+        (verify_socket_publish, "shorter_staging_suffix", "PublishedSockReachable"),
+        (
+            verify_daemon_worker_lifecycle,
+            "spawn_without_stop_recheck",
+            "NoWorkerSpawnedAfterStop",
+        ),
+        (
+            verify_daemon_worker_lifecycle,
+            "silent_worker_exit",
+            "CrashedWorkerObservable",
+        ),
+    ],
+)
+def test_socket_and_daemon_models_catch_past_bugs(model, bug, expected_invariant):
+    result = model(bug=bug)
+    assert expected_invariant in result.violations
+    assert result.violations[expected_invariant]

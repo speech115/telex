@@ -34,7 +34,7 @@ from telethon import TelegramClient, utils
 from telethon.sessions import SQLiteSession
 from telethon.tl import functions, types
 
-from tgcli import cooldown, pace
+from tgcli import cooldown, pace, safety
 from tgcli.errors import RateLimitError
 from tgcli.state_paths import restrict_file
 from tgcli.tg_errors import FLOOD_ERRORS, unless_refused
@@ -97,6 +97,21 @@ def _bucket_for_cids(cids: list[int]) -> str | None:
         if cid in _READ_CIDS:
             return "read"
     return None
+
+
+def _enforce_entity_allowed(obj: Any) -> None:
+    if isinstance(obj, int) and not isinstance(obj, bool):
+        safety.enforce_peer_allowed(obj)
+        return
+    if isinstance(obj, types.InputPeerSelf):
+        return
+    if isinstance(obj, (list, tuple)):
+        for item in obj:
+            _enforce_entity_allowed(item)
+        return
+    if isinstance(obj, types.TLObject):
+        with contextlib.suppress(TypeError):
+            safety.enforce_peer_allowed(utils.get_peer_id(obj))
 
 
 class Client(TelegramClient):
@@ -202,19 +217,29 @@ class Client(TelegramClient):
             await self._updates_queue.get()
 
     async def get_entity(self, entity):
+        _enforce_entity_allowed(entity)
         if isinstance(entity, str):
             cached = await self._cached_username(entity)
             if cached is not None:
+                _enforce_entity_allowed(cached)
                 return cached
             if _is_display_name(entity):
-                return await self._by_display_name(entity)
-        return await super().get_entity(entity)
+                found = await self._by_display_name(entity)
+                _enforce_entity_allowed(found)
+                return found
+        result = await super().get_entity(entity)
+        _enforce_entity_allowed(result)
+        return result
 
     async def get_input_entity(self, peer):
+        _enforce_entity_allowed(peer)
         if isinstance(peer, str) and _is_display_name(peer):
             entity = await self._by_display_name(peer)
+            _enforce_entity_allowed(entity)
             return cast(types.TypeInputPeer, utils.get_input_peer(entity))
-        return await super().get_input_entity(peer)
+        result = await super().get_input_entity(peer)
+        _enforce_entity_allowed(result)
+        return result
 
     async def _by_display_name(self, name: str):
         for marked_id, access_hash in _rows_named(self.session, name):

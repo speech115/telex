@@ -334,3 +334,176 @@ def verify_mutation_safe_scope(
             ("NoCallCorruptionUnderLock", no_corruption),
         ],
     )
+
+
+@dataclass(frozen=True)
+class SocketPublishState:
+    keeper_pc: str = "init"
+    sock_exists: bool = False
+    sock_mode: int = 0
+    sock_listening: bool = False
+    sock_reachable: bool = True
+    client_saw_refused: bool = False
+    client_saw_loose_mode: bool = False
+    client_saw_unreachable: bool = False
+
+
+def verify_socket_publish(*, bug: str | None = None) -> ModelResult:
+    """Model keeper socket publication racing with a connecting client.
+
+    Past-bug toggles:
+      - "bind_directly_on_sock" (pre-#685): bind directly to `.sock` before
+        chmod+listen.
+      - "shorter_staging_suffix" (#685 Fable P2): `.s` staging path fits sun_path while
+        the published `.sock` path exceeds sun_path.
+    """
+    direct_bind = bug == "bind_directly_on_sock"
+    shorter_staging = bug == "shorter_staging_suffix"
+
+    def step(s: SocketPublishState) -> list[tuple[str, SocketPublishState]]:
+        out: list[tuple[str, SocketPublishState]] = []
+        if s.keeper_pc == "init":
+            if direct_bind:
+                out.append(
+                    (
+                        "K:bind_direct_sock",
+                        replace(
+                            s,
+                            keeper_pc="bound",
+                            sock_exists=True,
+                            sock_mode=0o644,
+                            sock_listening=False,
+                        ),
+                    )
+                )
+            elif shorter_staging:
+                out.append(("K:bind_short_staging_fits", replace(s, keeper_pc="bound")))
+            else:
+                out.append(("K:bind_staging_same_len", replace(s, keeper_pc="bound")))
+        elif s.keeper_pc == "bound":
+            if direct_bind:
+                out.append(
+                    ("K:chmod_sock", replace(s, keeper_pc="chmodded", sock_mode=0o600))
+                )
+            else:
+                out.append(("K:chmod_staging", replace(s, keeper_pc="chmodded")))
+        elif s.keeper_pc == "chmodded":
+            if direct_bind:
+                out.append(
+                    ("K:listen_sock", replace(s, keeper_pc="done", sock_listening=True))
+                )
+            else:
+                out.append(("K:listen_staging", replace(s, keeper_pc="listened")))
+        elif s.keeper_pc == "listened":
+            out.append(
+                (
+                    "K:replace_staging_to_sock",
+                    replace(
+                        s,
+                        keeper_pc="done",
+                        sock_exists=True,
+                        sock_mode=0o600,
+                        sock_listening=True,
+                        sock_reachable=not shorter_staging,
+                    ),
+                )
+            )
+
+        if s.sock_exists:
+            out.append(
+                (
+                    "C:connect",
+                    replace(
+                        s,
+                        client_saw_refused=s.client_saw_refused or not s.sock_listening,
+                        client_saw_loose_mode=s.client_saw_loose_mode
+                        or s.sock_mode != 0o600,
+                        client_saw_unreachable=s.client_saw_unreachable
+                        or not s.sock_reachable,
+                    ),
+                )
+            )
+        return out
+
+    return check_bfs(
+        SocketPublishState(),
+        step,
+        [
+            ("NoEconnrefusedOnPublishedSock", lambda s: not s.client_saw_refused),
+            ("NoLooseModeOnPublishedSock", lambda s: not s.client_saw_loose_mode),
+            ("PublishedSockReachable", lambda s: not s.client_saw_unreachable),
+        ],
+    )
+
+
+@dataclass(frozen=True)
+class DaemonLifecycleState:
+    stop_set: bool = False
+    scan_pc: str = "idle"
+    worker_state: str = "none"
+    spawned_count: int = 0
+    health_recorded_crash: bool = False
+    spawned_after_stop: bool = False
+
+
+def verify_daemon_worker_lifecycle(*, bug: str | None = None) -> ModelResult:
+    """Model daemon scan loop racing with shutdown and worker crash reporting.
+
+    Past-bug toggles:
+      - "spawn_without_stop_recheck" (#685): scan loop spawns worker after stop.set().
+      - "silent_worker_exit" (Dec 6): crashed worker exits without updating health.
+    """
+    recheck_stop = bug != "spawn_without_stop_recheck"
+    record_crash = bug != "silent_worker_exit"
+
+    def step(s: DaemonLifecycleState) -> list[tuple[str, DaemonLifecycleState]]:
+        out: list[tuple[str, DaemonLifecycleState]] = []
+        if not s.stop_set:
+            out.append(("SIG:stop_set", replace(s, stop_set=True)))
+        if s.scan_pc == "idle" and not s.stop_set:
+            out.append(("D:begin_scan", replace(s, scan_pc="scanning")))
+        elif s.scan_pc == "scanning":
+            if s.stop_set and recheck_stop:
+                out.append(("D:stop_seen_break", replace(s, scan_pc="stopped")))
+            elif s.worker_state != "alive" and s.spawned_count < 2:
+                out.append(
+                    (
+                        "D:spawn_worker",
+                        replace(
+                            s,
+                            scan_pc="idle",
+                            worker_state="alive",
+                            spawned_count=s.spawned_count + 1,
+                            health_recorded_crash=False,
+                            spawned_after_stop=s.spawned_after_stop or s.stop_set,
+                        ),
+                    )
+                )
+            else:
+                out.append(("D:scan_noop", replace(s, scan_pc="idle")))
+        if s.worker_state == "alive":
+            out.append(
+                (
+                    "W:crash",
+                    replace(
+                        s,
+                        worker_state="crashed",
+                        health_recorded_crash=record_crash,
+                    ),
+                )
+            )
+            if s.stop_set:
+                out.append(("W:clean_exit", replace(s, worker_state="stopped")))
+        return out
+
+    return check_bfs(
+        DaemonLifecycleState(),
+        step,
+        [
+            ("NoWorkerSpawnedAfterStop", lambda s: not s.spawned_after_stop),
+            (
+                "CrashedWorkerObservable",
+                lambda s: s.worker_state != "crashed" or s.health_recorded_crash,
+            ),
+        ],
+    )

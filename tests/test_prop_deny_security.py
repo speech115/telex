@@ -185,3 +185,125 @@ def test_mcp_confirm_binds_previewed_peer_ref_for_commit():
     mcp_confirm._cache_put(key, "summary", ("123456",))
     assert mcp_confirm.consume_bound_refs(key) == ("123456",)
     assert mcp_confirm.consume_bound_refs(key) is None
+
+
+def test_client_chokepoint_blocks_denied_peer_bypass():
+    from tgcli.client import _enforce_entity_allowed
+
+    prev = safety.denied_peers
+    safety.denied_peers = lambda *_a, **_k: frozenset({777000, 424242})
+    try:
+        for obj in (
+            777000,
+            424242,
+            types.User(id=777000, first_name="Telegram"),
+            types.InputPeerUser(user_id=424242, access_hash=1),
+            [types.User(id=1, first_name="Ok"), types.User(id=424242, first_name="No")],
+        ):
+            with pytest.raises(PolicyError):
+                _enforce_entity_allowed(obj)
+        _enforce_entity_allowed(types.InputPeerSelf())
+        _enforce_entity_allowed(types.User(id=1, first_name="Ok"))
+    finally:
+        safety.denied_peers = prev
+
+
+_PEER_TARGETED_READS: dict[str, list[str]] = {
+    "read": ["read", "{peer}", "--live"],
+    "search": ["search", "{peer}", "hello", "--live"],
+    "message": ["message", "{peer}", "1"],
+    "info": ["info", "{peer}"],
+    "resolve": ["resolve", "{peer}"],
+    "media manifest": ["media", "manifest", "{peer}"],
+    "media download": ["media", "download", "{peer}", "1"],
+    "clone verify": ["clone", "verify", "{peer}"],
+    "archive read": ["archive", "read", "{peer}"],
+    "archive search": ["archive", "search", "hello", "--chat", "{peer}"],
+}
+
+_PEER_TARGETED_WRITES = frozenset(
+    {
+        "send",
+        "edit",
+        "delete",
+        "forward",
+        "clone init",
+        "clone sync",
+        "archive add",
+        "archive remove",
+        "archive backfill",
+    }
+)
+
+_LISTING_COMMANDS = frozenset({"dialogs", "inbox", "archive list", "archive status"})
+
+_PEER_AGNOSTIC_COMMANDS = frozenset(
+    {
+        "accounts list",
+        "accounts show",
+        "accounts login",
+        "accounts remove",
+        "archive init",
+        "archive sync",
+        "archive transcribe",
+        "archive prune-media",
+        "clone status",
+        "doctor",
+        "status",
+        "events tail",
+        "events webhook",
+        "events dlq",
+        "events channel",
+        "setup",
+    }
+)
+
+
+def test_every_registry_command_is_classified_for_deny_policy_and_blocks_denied_reads(
+    tmp_path, monkeypatch, capsys
+):
+    from tests.conftest import FakeClient, make_session_fake, write_config
+    from tests.fakes.archive import seed_search_corpus
+    from tgcli.cli import main
+    from tgcli.registry import COMMANDS
+
+    covered = (
+        set(_PEER_TARGETED_READS)
+        | _PEER_TARGETED_WRITES
+        | _LISTING_COMMANDS
+        | _PEER_AGNOSTIC_COMMANDS
+    )
+    assert covered == set(COMMANDS)
+    assert len(_PEER_TARGETED_READS) + len(_PEER_TARGETED_WRITES) + len(
+        _LISTING_COMMANDS
+    ) + len(_PEER_AGNOSTIC_COMMANDS) == len(COMMANDS)
+
+    write_config(
+        tmp_path,
+        monkeypatch,
+        (
+            'default_account = "main"\n'
+            "[accounts.main]\napi_id = 12345\napi_hash = 'abcdef0123456789'\n"
+            'session = "main"\n[safety]\ndeny_chats = [424242]\n'
+        ),
+        state_dir=True,
+        session=True,
+    )
+    seed_search_corpus(monkeypatch)
+    capsys.readouterr()
+
+    denied_users = {
+        777000: types.User(id=777000, first_name="Telegram"),
+        424242: types.User(id=424242, first_name="Secret"),
+    }
+    make_session_fake(
+        monkeypatch,
+        FakeClient(me=types.User(id=1, first_name="Me"), entities=denied_users),
+    )
+
+    for cmd, template in _PEER_TARGETED_READS.items():
+        for peer in ("777000", "424242"):
+            argv = ["--json", *(tok.format(peer=peer) for tok in template)]
+            code = main(argv)
+            capsys.readouterr()
+            assert code == 2, f"{cmd} did not block denied peer {peer} (exit={code})"
