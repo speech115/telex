@@ -512,15 +512,18 @@ def keep(
             _listen_marker(name, listener is not None),
         ):
             path.unlink(missing_ok=True)
+            staging = path.with_suffix(".s")
+            staging.unlink(missing_ok=True)
             if listener is not None:
                 listener.attach(tg, parser)
             server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             try:
                 _write_shim_meta(config)
                 started = (time.time(), time.monotonic())
-                server.bind(str(path))
-                os.chmod(path, 0o600)
+                server.bind(str(staging))
+                os.chmod(staging, 0o600)
                 server.listen(16)
+                os.replace(staging, path)
                 _keep_loop(
                     server,
                     parser,
@@ -532,6 +535,7 @@ def keep(
                 )
             finally:
                 server.close()
+                staging.unlink(missing_ok=True)
                 path.unlink(missing_ok=True)
                 keep_mod.release_path(name).unlink(missing_ok=True)
     return 0
@@ -1212,6 +1216,8 @@ def daemon(
                     else:
                         last_shim_meta = _write_shim_meta(config, last_shim_meta)
                         for account in config.accounts.values():
+                            if stop.is_set():
+                                break
                             existing = workers.get(account.alias)
                             if (
                                 existing is not None and existing.is_alive()

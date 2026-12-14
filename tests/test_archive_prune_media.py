@@ -151,7 +151,7 @@ def test_prune_media_never_triggers_redownload_in_media_candidates(tmp_path: Pat
 
 def test_prune_media_respects_still_referenced_and_locks(tmp_path: Path):
     cfg, directory, conn = _setup_account(tmp_path)
-    now = datetime(2026, 12, 11, 12, 0, tzinfo=UTC)
+    now = datetime.now(UTC)
     old_iso = (now - timedelta(days=10)).isoformat()
     recent_iso = (now - timedelta(days=1)).isoformat()
 
