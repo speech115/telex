@@ -42,7 +42,7 @@ _ALLOWED_ADMIN_RIGHTS = frozenset(
 
 
 def _eq_opt(name: str, value: str | None) -> list[str]:
-    return [f"{name}={value}"] if value is not None else []
+    return [f"{name}={value}"] if value not in (None, "") else []
 
 
 def _register_read(server: MCPServer) -> None:
@@ -147,7 +147,7 @@ def _register_read(server: MCPServer) -> None:
             await tg(
                 "members",
                 "list",
-                *_eq_opt("--query", query or None),
+                *_eq_opt("--query", query),
                 flag("--admins", admins),
                 *opt("--limit", limit),
                 "--",

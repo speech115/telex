@@ -8,8 +8,17 @@ import json
 import pytest
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp_types import ElicitResult
 
 from telex_mcp import confirm, tools, untrusted
+from tgcli import cli, preflight, registry
+from tgcli.parser import build_parser
+
+from .harness import live, reset_tg_calls, stop_live, tg_calls
+
+
+def teardown_module():
+    stop_live()
 
 
 def test_extended_mcp_tools_registered_and_hide_approval():
@@ -184,3 +193,167 @@ def test_untrusted_fences_bot_and_member_fields():
     for key in ("button", "rank", "callback_message", "callback_url"):
         assert wrapped[key].startswith("⟦u:abcd1234⟧")
     assert wrapped["voted"][0].startswith("⟦u:abcd1234⟧")
+
+
+def _parse_and_preflight(argv: list[str], monkeypatch):
+    monkeypatch.delenv("TGCLI_READONLY", raising=False)
+    monkeypatch.delenv("TGCLI_NO_SEND", raising=False)
+    parser = build_parser()
+    parsed = parser.parse_args(argv)
+    cli._apply_global_defaults(parsed)
+    spec = registry.lookup(parsed)
+    preflight.prepare(parser, parsed, spec)
+    return parsed
+
+
+def test_elicitation_omits_empty_optional_strings_and_matches_card(monkeypatch):
+    monkeypatch.delenv("TG_MCP_ELICITATION", raising=False)
+    confirm._summary_cache.clear()
+
+    async def exercise():
+        asked = []
+
+        async def accept(_ctx, params):
+            asked.append(params.message)
+            return ElicitResult(action="accept", content={"confirm": True})
+
+        async with live().client("auto", elicitation_callback=accept) as client:
+            reset_tg_calls()
+            res = await client.call_tool(
+                "tg_profile_set",
+                {"first_name": "New", "last_name": "", "bio": "", "username": ""},
+            )
+            assert not res.is_error, res.content
+            profile_payload = json.loads(res.content[0].text)
+            profile_card = asked[-1]
+
+            reset_tg_calls()
+            res = await client.call_tool(
+                "tg_chat",
+                {"action": "edit", "chat": "Anna", "title": "New", "about": ""},
+            )
+            assert not res.is_error, res.content
+            chat_payload = json.loads(res.content[0].text)
+            chat_card = asked[-1]
+
+            reset_tg_calls()
+            res = await client.call_tool(
+                "tg_message_action",
+                {
+                    "action": "bot-click",
+                    "chat": "Anna",
+                    "message_id": 7,
+                    "button": "Pay",
+                    "data": "",
+                    "data_hex": "",
+                },
+            )
+            assert not res.is_error, res.content
+            bot_payload = json.loads(res.content[0].text)
+            bot_card = asked[-1]
+
+            reset_tg_calls()
+            res = await client.call_tool(
+                "tg_message_action",
+                {
+                    "action": "bot-click",
+                    "chat": "Anna",
+                    "message_id": 7,
+                    "button": "",
+                },
+            )
+            assert not res.is_error, res.content
+            empty_btn_payload = json.loads(res.content[0].text)
+
+        return (
+            (profile_card, profile_payload["argv"]),
+            (chat_card, chat_payload["argv"]),
+            (bot_card, bot_payload["argv"]),
+            empty_btn_payload["argv"],
+        )
+
+    (
+        (profile_card, profile_argv),
+        (chat_card, chat_argv),
+        (bot_card, bot_argv),
+        empty_btn_argv,
+    ) = asyncio.run(exercise())
+
+    assert "Имя: New" in profile_card
+    assert "Фамилия" not in profile_card
+    assert "Био" not in profile_card
+    assert "Username" not in profile_card
+    assert "--first-name=New" in profile_argv
+    assert all(
+        not tok.startswith(("--last-name", "--bio", "--username"))
+        for tok in profile_argv
+    )
+    parsed = _parse_and_preflight(profile_argv, monkeypatch)
+    assert parsed.first_name == "New"
+    assert parsed.last_name is None
+    assert parsed.bio is None
+    assert parsed.username is None
+
+    assert "Anna Smith" in chat_card
+    assert "Название: New" in chat_card
+    assert "Описание" not in chat_card
+    assert "--title=New" in chat_argv
+    assert all(not tok.startswith("--about") for tok in chat_argv)
+    parsed = _parse_and_preflight(chat_argv, monkeypatch)
+    assert parsed.title == "New"
+    assert parsed.about is None
+
+    assert "Anna Smith" in bot_card
+    assert "Кнопка: Pay" in bot_card
+    assert "Callback data" not in bot_card
+    assert "--button=Pay" in bot_argv
+    assert all(not tok.startswith(("--data", "--data-hex")) for tok in bot_argv)
+    parsed = _parse_and_preflight(bot_argv, monkeypatch)
+    assert parsed.button == "Pay"
+    assert parsed.data is None
+    assert parsed.data_hex is None
+
+    assert all(not tok.startswith("--button") for tok in empty_btn_argv)
+    with pytest.raises(SystemExit):
+        _parse_and_preflight(empty_btn_argv, monkeypatch)
+
+
+def test_elicitation_decline_blocks_extended_write_tools(monkeypatch):
+    monkeypatch.delenv("TG_MCP_ELICITATION", raising=False)
+    cases = [
+        ("tg_chat", {"action": "leave", "chat": "Anna"}, "chat"),
+        ("tg_invite", {"action": "create", "chat": "Anna"}, "invite"),
+        (
+            "tg_member_action",
+            {"action": "ban", "chat": "Anna", "user": "Anna"},
+            "members",
+        ),
+        ("tg_dialog", {"action": "pin", "chat": "Anna", "unpin": True}, "dialog"),
+        (
+            "tg_message_action",
+            {"action": "pin", "chat": "Anna", "message_id": 9, "unpin": True},
+            "pin",
+        ),
+        ("tg_profile_set", {"first_name": "Test"}, "profile"),
+        ("tg_clone", {"action": "sync", "source": "Anna"}, "clone"),
+    ]
+
+    async def exercise():
+        for tool_name, params, cli_cmd in cases:
+            reset_tg_calls()
+            confirm._summary_cache.clear()
+            asked = []
+
+            async def decline(_ctx, req, bag=asked):
+                bag.append(req.message)
+                return ElicitResult(action="decline", content=None)
+
+            async with live().client("auto", elicitation_callback=decline) as client:
+                res = await client.call_tool(tool_name, params)
+            assert res.is_error, f"{tool_name} should fail when declined"
+            assert "the owner declined" in res.content[0].text
+            assert len(asked) == 1
+            writes = [c for c in tg_calls() if f" {cli_cmd} " in f" {c} "]
+            assert writes == [], f"{tool_name} executed {writes} despite decline"
+
+    asyncio.run(exercise())
