@@ -366,6 +366,11 @@ COMMANDS: dict[str, Command] = {
         keep_mode="none",
         prepare=preflight.limit("members list"),
     ),
+    "members add": _write(
+        _handler("members_add"),
+        mutation_safe=_always,
+        prepare=preflight.prepare_members_add,
+    ),
     "members ban": _write(
         _handler("members_ban"),
         mutation_safe=_always,

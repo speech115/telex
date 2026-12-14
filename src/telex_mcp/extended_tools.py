@@ -332,10 +332,12 @@ def _register_member_tools(server: MCPServer) -> None:
     @server.tool(annotations=COMMIT, structured_output=False)
     async def tg_member_action(
         action: Literal[
-            "ban", "unban", "admin-set", "admin-revoke", "approve", "reject"
+            "add", "ban", "unban", "admin-set", "admin-revoke", "approve", "reject"
         ],
         chat: Chat,
-        user: str,
+        user: str | None = None,
+        users: list[str] | None = None,
+        fwd_limit: int | None = None,
         preset: Literal["mod", "full"] | None = None,
         title: str | None = None,
         rights: list[AdminRight] | None = None,
@@ -344,7 +346,7 @@ def _register_member_tools(server: MCPServer) -> None:
         account: AccountParam = None,
         approval: confirm.MemberActionApproval = _UNSET,
     ) -> str:
-        """Ban/unban, set/revoke admin rights, or approve/reject join requests."""
+        """Add, ban/unban, set/revoke admin rights, or approve/reject join requests."""
         for item in rights or ():
             if item not in _ALLOWED_ADMIN_RIGHTS:
                 raise ToolError(f"unsupported admin right: {item!r}")
@@ -357,6 +359,8 @@ def _register_member_tools(server: MCPServer) -> None:
                 action,
                 chat,
                 user,
+                users,
+                fwd_limit,
                 preset,
                 title,
                 rights,
@@ -364,6 +368,40 @@ def _register_member_tools(server: MCPServer) -> None:
                 delete_messages,
             )
         )
+        if action == "add":
+            if user is not None and users is not None:
+                raise ToolError("members add accepts user or users, not both")
+            targets = (
+                list(users)
+                if users is not None
+                else ([user] if user is not None else [])
+            )
+            if not targets:
+                raise ToolError("members add requires user or users")
+            if bound and len(bound) == 1 + len(targets):
+                ref = bound[0]
+                user_refs = list(bound[1:])
+            else:
+                ref, _ = await chat_ref(chat, strict=True, account=acct)
+                user_refs = [
+                    (await chat_ref(item, strict=True, account=acct))[0]
+                    for item in targets
+                ]
+            return out(
+                await tg(
+                    "members",
+                    "add",
+                    *opt("--fwd-limit", fwd_limit),
+                    "--",
+                    ref,
+                    *user_refs,
+                    account=acct,
+                )
+            )
+        if users is not None:
+            raise ToolError("users is only valid for action='add'")
+        if user is None:
+            raise ToolError(f"members {action} requires user")
         if bound and len(bound) == 2:
             ref, user_ref = bound
         else:

@@ -453,6 +453,18 @@ async def members_list(tg, args, account) -> dict:
     )
 
 
+async def members_add(tg, args, account) -> dict:
+    from tgcli.commands import members as members_cmd
+
+    return await members_cmd.add_members(
+        tg,
+        args.chat,
+        list(args.users),
+        account=account.alias,
+        fwd_limit=args.fwd_limit,
+    )
+
+
 async def members_ban(tg, args, account) -> dict:
     from tgcli.commands import members as members_cmd
 

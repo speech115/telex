@@ -673,6 +673,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_mem_list.add_argument("--limit", type=int, default=50)
 
+    p_mem_add = members_sub.add_parser(
+        "add",
+        help="Add one or more users to an existing channel or group",
+        parents=[global_flags],
+    )
+    p_mem_add.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_mem_add.add_argument(
+        "users", nargs="+", help="@username or user id (one or more)"
+    )
+    p_mem_add.add_argument(
+        "--fwd-limit",
+        dest="fwd_limit",
+        type=int,
+        default=0,
+        help="recent messages to forward to newly added users (basic groups only)",
+    )
+
     p_mem_ban = members_sub.add_parser(
         "ban", help="Ban or kick a user from a chat", parents=[global_flags]
     )

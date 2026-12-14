@@ -74,6 +74,7 @@ GATED_WRITES = {
     "forward": ["forward", "@chat", "1", "@other"],
     "invite create": ["invite", "create", "@chat"],
     "invite revoke": ["invite", "revoke", "@chat", "https://t.me/+abc"],
+    "members add": ["members", "add", "@chat", "@user"],
     "members admin-revoke": ["members", "admin-revoke", "@chat", "@user"],
     "members admin-set": ["members", "admin-set", "@chat", "@user", "--preset", "mod"],
     "members approve": ["members", "approve", "@chat", "@user"],

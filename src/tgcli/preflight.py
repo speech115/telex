@@ -273,6 +273,12 @@ _ADMIN_FLAG_DESTS = (
 )
 
 
+def prepare_members_add(parser: argparse.ArgumentParser, args) -> None:
+    fwd_limit = getattr(args, "fwd_limit", 0)
+    if fwd_limit is not None and (fwd_limit < 0 or fwd_limit > 2_147_483_647):
+        raise PolicyError("members add --fwd-limit must be between 0 and 2147483647")
+
+
 def prepare_members_admin_set(parser: argparse.ArgumentParser, args) -> None:
     has_flag = any(bool(getattr(args, dest, False)) for dest in _ADMIN_FLAG_DESTS)
     if getattr(args, "preset", None) is None and not has_flag:

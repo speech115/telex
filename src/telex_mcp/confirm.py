@@ -760,7 +760,9 @@ async def _ask_invite(
 async def _ask_member_action(
     action: str,
     chat: str,
-    user: str,
+    user: str | None = None,
+    users: list[str] | None = None,
+    fwd_limit: int | None = None,
     preset: str | None = None,
     title: str | None = None,
     rights: list[str] | None = None,
@@ -772,31 +774,51 @@ async def _ask_member_action(
     from . import tools
 
     acct = tools._resolve_account(account)
+    if action == "add":
+        if user is not None and users is not None:
+            raise ToolError("members add accepts user or users, not both")
+        if fwd_limit is not None and (fwd_limit < 0 or fwd_limit > 2_147_483_647):
+            raise ToolError("members add fwd_limit must be between 0 and 2147483647")
+        targets = (
+            list(users) if users is not None else ([user] if user is not None else [])
+        )
+        if not targets:
+            raise ToolError("members add requires user or users")
+        peers: list[tuple[str, str | None]] = [("Чат", chat)] + [
+            ("Пользователь", item) for item in targets
+        ]
+    else:
+        if users is not None:
+            raise ToolError("users is only valid for action='add'")
+        peers = [("Чат", chat), ("Пользователь", user)]
     key = action_key(
         "member",
         acct,
         action,
         chat,
         user,
+        users,
+        fwd_limit,
         preset,
         title,
         rights,
         until,
         delete_messages,
     )
+    details: list[tuple[str, Any]] = []
+    if action == "add":
+        details.append(("Переслать сообщений", fwd_limit))
+    elif action == "admin-set":
+        details.extend([("Пресет", preset), ("Права", rights), ("Должность", title)])
+    elif action == "ban":
+        details.extend([("До", until), ("Удалить сообщения", delete_messages)])
     return await _elicit_action(
         ctx,
         key=key,
         title=f"Выполнить members {action}?",
         account=account,
-        peers=[("Чат", chat), ("Пользователь", user)],
-        details=[
-            ("Пресет", preset),
-            ("Права", rights),
-            ("Должность", title),
-            ("До", until),
-            ("Удалить сообщения", delete_messages),
-        ],
+        peers=peers,
+        details=details,
     )
 
 

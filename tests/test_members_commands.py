@@ -236,3 +236,307 @@ def test_members_ban_unban_and_requests(config_env, monkeypatch, capsys):
     assert main(["--json", "members", "reject", "@evil", "@carl"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "rejected"
     assert fake.call_requests[-1].approved is False
+
+
+def test_members_add_channel_basic_group_and_guards(config_env, monkeypatch, capsys):
+    monkeypatch.setenv("TGCLI_READONLY", "0")
+    ch = _channel()
+    grp = types.Chat(
+        id=55,
+        title="Basic Group",
+        photo=types.ChatPhotoEmpty(),
+        participants_count=2,
+        date=datetime(2026, 12, 14, tzinfo=UTC),
+        version=1,
+    )
+    alice = types.User(id=10, access_hash=1, first_name="Alice", username="alice")
+    bob = types.User(id=20, access_hash=2, first_name="Bob", username="bob")
+    calls_seen = {"mode": "partial"}
+
+    def on_call(req):
+        bytes(req)
+        if isinstance(req, functions.channels.InviteToChannelRequest):
+            if calls_seen["mode"] == "partial":
+                return SimpleNamespace(
+                    missing_invitees=[
+                        types.MissingInvitee(
+                            user_id=20,
+                            premium_would_allow_invite=True,
+                            premium_required_for_pm=False,
+                        )
+                    ]
+                )
+            return SimpleNamespace(missing_invitees=[])
+        if isinstance(req, functions.messages.AddChatUserRequest):
+            if req.user_id.user_id == 20 and calls_seen["mode"] == "partial":
+                raise telethon_errors.UserPrivacyRestrictedError(request=req)
+            return SimpleNamespace(missing_invitees=[])
+        return SimpleNamespace()
+
+    fake = _MembersFake(
+        handler=on_call,
+        entities={"@chan": ch, "@grp": grp, "@alice": alice, "@bob": bob},
+    )
+    make_session_fake(monkeypatch, fake)
+
+    assert main(["--json", "members", "add", "@chan", "@alice", "@bob"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "partial"
+    assert [u["username"] for u in out["added"]] == ["alice"]
+    assert out["missing_invitees"] == [
+        {
+            "user_id": 20,
+            "premium_would_allow_invite": True,
+            "premium_required_for_pm": False,
+        }
+    ]
+
+    calls_seen["mode"] = "ok"
+    assert main(["--json", "members", "add", "@chan", "@alice", "@alice"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "added"
+    assert len(out["added"]) == 1
+    assert out["missing_invitees"] == []
+
+    assert (
+        main(["--json", "members", "add", "@chan", "@alice", "--fwd-limit", "5"]) == 2
+    )
+    capsys.readouterr()
+
+    assert (
+        main(
+            ["--json", "members", "add", "@grp", "@alice", "--fwd-limit", "2147483648"]
+        )
+        == 2
+    )
+    capsys.readouterr()
+
+    calls_seen["mode"] = "partial"
+    assert (
+        main(
+            [
+                "--json",
+                "members",
+                "add",
+                "@grp",
+                "@alice",
+                "@bob",
+                "--fwd-limit",
+                "10",
+            ]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "partial"
+    assert [u["username"] for u in out["added"]] == ["alice"]
+    assert len(out["errors"]) == 1
+    assert out["errors"][0]["user"]["username"] == "bob"
+
+    assert main(["--json", "members", "add", "@grp", "@bob"]) == 2
+    capsys.readouterr()
+
+    monkeypatch.setenv("TGCLI_READONLY", "1")
+    assert main(["--json", "members", "add", "@chan", "@alice"]) == 2
+    capsys.readouterr()
+
+
+def test_members_add_basic_group_mid_loop_hard_error_audits_and_exits_honestly(
+    config_env, monkeypatch, capsys
+):
+    from tgcli import safety
+
+    monkeypatch.setenv("TGCLI_READONLY", "0")
+    grp = types.Chat(
+        id=55,
+        title="Basic Group",
+        photo=types.ChatPhotoEmpty(),
+        participants_count=2,
+        date=datetime(2026, 12, 14, tzinfo=UTC),
+        version=1,
+    )
+    alice = types.User(id=10, access_hash=1, first_name="Alice", username="alice")
+    bob = types.User(id=20, access_hash=2, first_name="Bob", username="bob")
+    carl = types.User(id=30, access_hash=3, first_name="Carl", username="carl")
+    audit_events: list[tuple[str, dict]] = []
+    orig_audit = safety.append_audit
+
+    def spy_audit(event, account, payload):
+        audit_events.append((event, payload))
+        return orig_audit(event, account, payload)
+
+    monkeypatch.setattr(safety, "append_audit", spy_audit)
+
+    for mode, expected_exit in (("flood", 5), ("conn", 1)):
+        audit_events.clear()
+
+        def on_call(req, m=mode):
+            if isinstance(req, functions.messages.AddChatUserRequest):
+                if req.user_id.user_id == 20:
+                    if m == "flood":
+                        raise telethon_errors.FloodWaitError(request=req, capture=300)
+                    raise ConnectionError("socket reset")
+                return SimpleNamespace(missing_invitees=[])
+            return SimpleNamespace()
+
+        fake = _MembersFake(
+            handler=on_call,
+            entities={"@grp": grp, "@alice": alice, "@bob": bob, "@carl": carl},
+        )
+        make_session_fake(monkeypatch, fake)
+
+        assert (
+            main(["--json", "members", "add", "@grp", "@alice", "@bob", "@carl"])
+            == expected_exit
+        )
+        out = json.loads(capsys.readouterr().out)
+        assert out["status"] == "partial"
+        assert [u["username"] for u in out["added"]] == ["alice"]
+        assert [e["user"]["username"] for e in out["errors"]] == ["bob"]
+        assert [u["username"] for u in out["not_attempted"]] == ["carl"]
+        if mode == "flood":
+            assert out["cause"]["code"] == "FLOOD_WAIT"
+            assert out["cause"]["retry_after"] == 300
+        else:
+            assert out["cause"]["code"] == "RUNTIME"
+        result_audits = [p for ev, p in audit_events if ev == "members-add-result"]
+        assert len(result_audits) == 1
+        assert result_audits[0]["status"] == "partial"
+        assert [u["username"] for u in result_audits[0]["added"]] == ["alice"]
+
+
+def test_members_add_basic_group_mid_loop_timeout_audits_and_emits_partial(
+    config_env, monkeypatch, capsys
+):
+    import asyncio
+
+    from tgcli import deadline, safety
+
+    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setattr(deadline, "GRACE", 0.05)
+    grp = types.Chat(
+        id=55,
+        title="Basic Group",
+        photo=types.ChatPhotoEmpty(),
+        participants_count=2,
+        date=datetime(2026, 12, 14, tzinfo=UTC),
+        version=1,
+    )
+    alice = types.User(id=10, access_hash=1, first_name="Alice", username="alice")
+    bob = types.User(id=20, access_hash=2, first_name="Bob", username="bob")
+    carl = types.User(id=30, access_hash=3, first_name="Carl", username="carl")
+    audit_events: list[tuple[str, dict]] = []
+    orig_audit = safety.append_audit
+
+    def spy_audit(event, account, payload):
+        audit_events.append((event, payload))
+        return orig_audit(event, account, payload)
+
+    monkeypatch.setattr(safety, "append_audit", spy_audit)
+
+    class _SlowFake(_MembersFake):
+        async def __call__(self, req):
+            self.call_requests.append(req)
+            if (
+                isinstance(req, functions.messages.AddChatUserRequest)
+                and req.user_id.user_id == 20
+            ):
+                await asyncio.sleep(10)
+            return SimpleNamespace(missing_invitees=[])
+
+    fake = _SlowFake(
+        handler=lambda _req: SimpleNamespace(missing_invitees=[]),
+        entities={"@grp": grp, "@alice": alice, "@bob": bob, "@carl": carl},
+    )
+    make_session_fake(monkeypatch, fake)
+
+    code = main(
+        [
+            "--json",
+            "--timeout",
+            "0.3",
+            "members",
+            "add",
+            "@grp",
+            "@alice",
+            "@bob",
+            "@carl",
+        ]
+    )
+    assert code == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "partial"
+    assert out["cause"]["code"] == "TIMEOUT"
+    assert [u["username"] for u in out["added"]] == ["alice"]
+    assert [e["user"]["username"] for e in out["errors"]] == ["bob"]
+    assert [u["username"] for u in out["not_attempted"]] == ["carl"]
+    result_audits = [p for ev, p in audit_events if ev == "members-add-result"]
+    assert len(result_audits) == 1
+    assert result_audits[0]["status"] == "partial"
+    assert [u["username"] for u in result_audits[0]["added"]] == ["alice"]
+
+
+def test_members_add_basic_group_sigint_does_not_misreport_timeout(
+    config_env, monkeypatch, capsys, caplog
+):
+    import asyncio
+    import os
+    import signal
+    import threading
+
+    import pytest
+
+    from tgcli import safety
+
+    monkeypatch.setenv("TGCLI_READONLY", "0")
+    grp = types.Chat(
+        id=55,
+        title="Basic Group",
+        photo=types.ChatPhotoEmpty(),
+        participants_count=2,
+        date=datetime(2026, 12, 14, tzinfo=UTC),
+        version=1,
+    )
+    alice = types.User(id=10, access_hash=1, first_name="Alice", username="alice")
+    bob = types.User(id=20, access_hash=2, first_name="Bob", username="bob")
+    carl = types.User(id=30, access_hash=3, first_name="Carl", username="carl")
+    audit_events: list[tuple[str, dict]] = []
+    orig_audit = safety.append_audit
+
+    def spy_audit(event, account, payload):
+        audit_events.append((event, payload))
+        return orig_audit(event, account, payload)
+
+    monkeypatch.setattr(safety, "append_audit", spy_audit)
+
+    class _InterruptFake(_MembersFake):
+        async def __call__(self, req):
+            self.call_requests.append(req)
+            if (
+                isinstance(req, functions.messages.AddChatUserRequest)
+                and req.user_id.user_id == 20
+            ):
+                timer = threading.Timer(
+                    0.05, os.kill, args=(os.getpid(), signal.SIGINT)
+                )
+                timer.daemon = True
+                timer.start()
+                await asyncio.sleep(10)
+            return SimpleNamespace(missing_invitees=[])
+
+    fake = _InterruptFake(
+        handler=lambda _req: SimpleNamespace(missing_invitees=[]),
+        entities={"@grp": grp, "@alice": alice, "@bob": bob, "@carl": carl},
+    )
+    make_session_fake(monkeypatch, fake)
+
+    with pytest.raises(KeyboardInterrupt):
+        main(["--json", "members", "add", "@grp", "@alice", "@bob", "@carl"])
+    captured = capsys.readouterr()
+    assert "Task exception was never retrieved" not in captured.err
+    assert "Task exception was never retrieved" not in caplog.text
+    result_audits = [p for ev, p in audit_events if ev == "members-add-result"]
+    assert len(result_audits) == 1
+    assert result_audits[0]["cause"]["code"] == "INTERRUPTED"
+    assert [u["username"] for u in result_audits[0]["added"]] == ["alice"]
+    assert [u["username"] for u in result_audits[0]["not_attempted"]] == ["carl"]
