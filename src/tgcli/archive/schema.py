@@ -104,6 +104,10 @@ CREATE TABLE IF NOT EXISTS sync_state (
     chat_ref TEXT,
     channel_pts INTEGER
 );
+CREATE TABLE IF NOT EXISTS fts_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    aligned INTEGER NOT NULL
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     text,
     transcript,
@@ -126,6 +130,28 @@ _INDEX_SQL = tuple(
 )
 
 
+def fts_rowid_aligned(conn: sqlite3.Connection) -> bool:
+    """True when `fts_meta` confirms `messages_fts.rowid == messages.rowid`."""
+    try:
+        row = conn.execute("SELECT aligned FROM fts_meta WHERE id = 1").fetchone()
+    except sqlite3.OperationalError:
+        return False
+    if row is None or not row[0]:
+        return False
+    return (
+        conn.execute(
+            "SELECT 1 FROM messages_fts "
+            "WHERE rowid > COALESCE((SELECT MAX(rowid) FROM messages), 0) LIMIT 1"
+        ).fetchone()
+        is None
+    )
+
+
+def mark_fts_unaligned(conn: sqlite3.Connection) -> None:
+    with contextlib.suppress(sqlite3.OperationalError):
+        conn.execute("UPDATE fts_meta SET aligned = 0 WHERE id = 1")
+
+
 def _ensure_indexes(conn: sqlite3.Connection) -> None:
     existing = {
         row[0]
@@ -134,15 +160,21 @@ def _ensure_indexes(conn: sqlite3.Connection) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(sync_state)").fetchall()}
     need_indexes = not (_INDEXES.keys() <= existing)
     need_channel_pts = "channel_pts" not in cols
-    need_fts_align = (
-        conn.execute(
-            "SELECT 1 FROM messages_fts "
-            "WHERE rowid > COALESCE((SELECT MAX(rowid) FROM messages), 0) LIMIT 1"
-        ).fetchone()
-        is not None
-    )
-    if not need_indexes and not need_channel_pts and not need_fts_align:
+    need_fts_check = not fts_rowid_aligned(conn)
+    if not need_indexes and not need_channel_pts and not need_fts_check:
         return
+    need_fts_align = False
+    if need_fts_check:
+        need_fts_align = (
+            conn.execute(
+                "SELECT 1 FROM messages_fts AS f "
+                "LEFT JOIN messages AS m ON m.rowid = f.rowid "
+                "WHERE m.rowid IS NULL "
+                "OR m.peer_id != f.peer_id "
+                "OR m.message_id != f.message_id LIMIT 1"
+            ).fetchone()
+            is not None
+        )
     with conn:
         if need_channel_pts:
             conn.execute("ALTER TABLE sync_state ADD COLUMN channel_pts INTEGER")
@@ -164,6 +196,13 @@ def _ensure_indexes(conn: sqlite3.Connection) -> None:
                 "ON t.peer_id = m.peer_id AND t.message_id = m.message_id",
                 (NO_TRANSCRIPT_MARKER,),
             )
+        if need_fts_check:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS fts_meta ("
+                "id INTEGER PRIMARY KEY CHECK (id = 1), "
+                "aligned INTEGER NOT NULL)"
+            )
+            conn.execute("INSERT OR REPLACE INTO fts_meta(id, aligned) VALUES (1, 1)")
 
 
 def fold_yo(text: str) -> str:
@@ -210,6 +249,7 @@ def connect(path: Path, *, verify: bool = True) -> sqlite3.Connection:
             conn.executescript(_SCHEMA_SQL)
             for statement in _INDEX_SQL:
                 conn.execute(statement)
+            conn.execute("INSERT OR REPLACE INTO fts_meta(id, aligned) VALUES (1, 1)")
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             conn.commit()
         elif version != SCHEMA_VERSION:

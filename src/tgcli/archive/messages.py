@@ -9,7 +9,11 @@ from typing import Any
 
 from tgcli.archive import transcripts as transcripts_mod
 from tgcli.archive.peers import not_denied_clause
-from tgcli.archive.schema import TRANSCRIBABLE_MEDIA_KINDS, fold_yo
+from tgcli.archive.schema import (
+    TRANSCRIBABLE_MEDIA_KINDS,
+    fold_yo,
+    mark_fts_unaligned,
+)
 
 
 def _parse_utc(value: Any) -> datetime | None:
@@ -81,6 +85,7 @@ def upsert_message(
                 "VALUES (?, '', ?, ?)",
                 (fold_yo(text or ""), peer_id, message_id),
             )
+            mark_fts_unaligned(conn)
     if existing is None or existing["payload"] == body:
         if media_kind in TRANSCRIBABLE_MEDIA_KINDS:
             transcripts_mod.ensure_transcript_queue(

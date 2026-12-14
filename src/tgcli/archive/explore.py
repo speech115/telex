@@ -9,7 +9,12 @@ from typing import Any
 from urllib.parse import quote
 
 from tgcli import safety
-from tgcli.archive import limits, peers as peers_mod, search as search_mod
+from tgcli.archive import (
+    limits,
+    peers as peers_mod,
+    schema as schema_mod,
+    search as search_mod,
+)
 from tgcli.errors import PolicyError
 from tgcli.media_kinds import MEDIA_KINDS
 
@@ -164,22 +169,6 @@ def _resolve_allowed_peer(
     return peer_id
 
 
-def _safe_ascii_like(value: str) -> bool:
-    return bool(value) and all(
-        0x20 <= ord(ch) < 0x7F and ch not in '%_\\"' for ch in value
-    )
-
-
-def _fts_rowid_aligned(conn: sqlite3.Connection) -> bool:
-    return (
-        conn.execute(
-            "SELECT 1 FROM messages_fts "
-            "WHERE rowid > COALESCE((SELECT MAX(rowid) FROM messages), 0) LIMIT 1"
-        ).fetchone()
-        is None
-    )
-
-
 def _search_filters(
     conn: sqlite3.Connection,
     *,
@@ -209,33 +198,19 @@ def _search_filters(
             params.append(int(wanted.lstrip("@")))
         else:
             wanted = wanted.lstrip("@").casefold()
-            if _safe_ascii_like(wanted):
-                clauses.append(
-                    "m.payload LIKE ? "
-                    "AND (LOWER(json_extract(m.payload, '$.from.username')) = ? "
-                    "OR tgcli_casefold(json_extract(m.payload, '$.from.name')) = ?)"
-                )
-                params.extend((f"%{wanted}%", wanted, wanted))
-            else:
-                clauses.append(
-                    "(tgcli_casefold(json_extract(m.payload, '$.from.username')) = ? "
-                    "OR tgcli_casefold(json_extract(m.payload, '$.from.name')) = ?)"
-                )
-                params.extend((wanted, wanted))
+            clauses.append(
+                "(tgcli_casefold(json_extract(m.payload, '$.from.username')) = ? "
+                "OR tgcli_casefold(json_extract(m.payload, '$.from.name')) = ?)"
+            )
+            params.extend((wanted, wanted))
     date_sql, date_params = _date_parts(since, until)
     clauses.append(date_sql[5:] if date_sql else "1 = 1")
     params.extend(date_params)
     if kind == "text":
-        clauses.append(
-            "(m.payload NOT LIKE '%media_kind%' "
-            "OR COALESCE(json_extract(m.payload, '$.media_kind'), '') = '')"
-        )
+        clauses.append("COALESCE(json_extract(m.payload, '$.media_kind'), '') = ''")
     elif kind is not None:
-        clauses.append(
-            "m.payload LIKE '%media_kind%' AND m.payload LIKE ? "
-            "AND json_extract(m.payload, '$.media_kind') = ?"
-        )
-        params.extend((f"%{kind}%", kind))
+        clauses.append("json_extract(m.payload, '$.media_kind') = ?")
+        params.append(kind)
     if transcripts_only:
         clauses.append("t.text IS NOT NULL AND t.text != ''")
     return " AND ".join(clauses), params, peer_id
@@ -329,15 +304,19 @@ def search(
         if sort == "date"
         else "ORDER BY r.score ASC, r.date DESC, r.peer_id, r.message_id"
     )
-    aligned = _fts_rowid_aligned(conn)
+    aligned = schema_mod.fts_rowid_aligned(conn)
     inner_msg_join = (
-        "JOIN messages AS m ON m.rowid = messages_fts.rowid"
+        "JOIN messages AS m ON m.rowid = messages_fts.rowid "
+        "AND m.peer_id = messages_fts.peer_id "
+        "AND m.message_id = messages_fts.message_id"
         if aligned
         else "JOIN messages AS m ON m.peer_id = messages_fts.peer_id "
         "AND m.message_id = messages_fts.message_id"
     )
     outer_msg_join = (
-        "JOIN messages AS m ON m.rowid = r.fts_rowid"
+        "JOIN messages AS m ON m.rowid = r.fts_rowid "
+        "AND m.peer_id = r.peer_id "
+        "AND m.message_id = r.message_id"
         if aligned
         else "JOIN messages AS m ON m.peer_id = r.peer_id "
         "AND m.message_id = r.message_id"

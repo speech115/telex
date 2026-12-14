@@ -352,6 +352,12 @@ def test_explore_search_prefilters_date_rank_and_drifted_fts_fallback(tmp_path):
                 "text": "alpha cyrillic note",
                 "from": {"id": 13, "username": "ivan", "name": "Иван Петров"},
             },
+            {
+                "id": 4,
+                "date": "2026-01-04T10:00:00+00:00",
+                "text": "alpha unicode fold",
+                "from": {"id": 14, "username": "street", "name": "Straße"},
+            },
         ]
         for row in rows:
             store.upsert_message(conn, 10, row)
@@ -359,14 +365,14 @@ def test_explore_search_prefilters_date_rank_and_drifted_fts_fallback(tmp_path):
 
         by_rel = explore.search(conn, "alpha", sort="relevance", limit=10)["hits"]
         by_date = explore.search(conn, "alpha", sort="date", limit=10)["hits"]
-        assert [h["message_id"] for h in by_date] == [3, 2, 1]
+        assert [h["message_id"] for h in by_date] == [4, 3, 2, 1]
         ranks_by_id = {h["message_id"]: h["rank"] for h in by_rel}
         assert {h["message_id"]: h["rank"] for h in by_date} == ranks_by_id
 
         assert [
             h["message_id"]
             for h in explore.search(conn, "alpha", kind="text", limit=10)["hits"]
-        ] == [3, 1]
+        ] == [4, 3, 1]
         assert [
             h["message_id"]
             for h in explore.search(conn, "alpha", kind="voice", limit=10)["hits"]
@@ -387,16 +393,36 @@ def test_explore_search_prefilters_date_rank_and_drifted_fts_fallback(tmp_path):
                 "hits"
             ]
         ] == [3]
-
-        conn.execute("DELETE FROM messages_fts WHERE peer_id = 10 AND message_id = 2")
-        conn.execute(
-            "INSERT INTO messages_fts(rowid, text, transcript, peer_id, message_id) "
-            "VALUES (999, 'alpha voice note', '', 10, 2)"
-        )
-        conn.commit()
         assert [
             h["message_id"]
-            for h in explore.search(conn, "alpha", kind="voice", limit=10)["hits"]
-        ] == [2]
+            for h in explore.search(conn, "alpha", from_user="STRASSE", limit=10)[
+                "hits"
+            ]
+        ] == [4]
+
+        conn.execute("DROP TABLE fts_meta")
+        conn.execute(
+            "DELETE FROM messages_fts WHERE peer_id = 10 AND message_id IN (1, 2)"
+        )
+        conn.execute(
+            "INSERT INTO messages_fts(rowid, text, transcript, peer_id, message_id) "
+            "VALUES (2, 'alpha budget note', '', 10, 1), "
+            "(1, 'alpha voice note', '', 10, 2)"
+        )
+        conn.commit()
+        swapped = explore.search(conn, "budget", limit=10)["hits"]
+        assert [h["message_id"] for h in swapped] == [1]
+        assert swapped[0]["text"] == "alpha budget note"
     finally:
         conn.close()
+
+    from tgcli.archive import schema as schema_mod
+
+    reopened = store.connect(tmp_path / "archive.db")
+    try:
+        assert schema_mod.fts_rowid_aligned(reopened) is True
+        repaired = explore.search(reopened, "budget", limit=10)["hits"]
+        assert [h["message_id"] for h in repaired] == [1]
+        assert repaired[0]["text"] == "alpha budget note"
+    finally:
+        reopened.close()
