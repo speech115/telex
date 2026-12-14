@@ -205,3 +205,32 @@ def test_status_reads_meta_and_count_without_full_state_load(capsys, monkeypatch
     assert entry["copied"] == 3
     assert entry["cursor"] == 5
     assert entry["destination"]["title"] == "[Clone] Alpha"
+
+
+@pytest.mark.real_sqlite
+def test_status_reports_unreadable_when_auxiliary_map_table_is_corrupted(capsys):
+    import sqlite3
+
+    saved = _seed(100000001, 111, "Alpha", dest=222, mapped=[(1, 10)])
+    db_path = state.path_for(saved.clone_id)
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        page_size = int(conn.execute("PRAGMA page_size").fetchone()[0])
+        rootpage = int(
+            conn.execute(
+                "SELECT rootpage FROM sqlite_master "
+                "WHERE type = 'table' AND name = 'discussion_id_map'"
+            ).fetchone()[0]
+        )
+    finally:
+        conn.close()
+    raw = bytearray(db_path.read_bytes())
+    raw[(rootpage - 1) * page_size] = 0
+    db_path.write_bytes(bytes(raw))
+
+    code, out = _run(capsys, ["clone", "status", "--json"])
+    assert code == 0
+    (entry,) = json.loads(out)["clones"]
+    assert entry["unreadable"] is True
+    assert entry["integrity"] != "ok"
