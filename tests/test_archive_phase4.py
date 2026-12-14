@@ -325,3 +325,78 @@ def test_peers_resolve_prefers_explicit_scope_over_sync_state(tmp_path):
         assert "LEFT JOIN sync_state" in peers_mod.IDENTITY_JOINS
     finally:
         conn.close()
+
+
+def test_explore_search_prefilters_date_rank_and_drifted_fts_fallback(tmp_path):
+    from tgcli.archive import explore
+
+    conn = _connection(tmp_path)
+    try:
+        rows = [
+            {
+                "id": 1,
+                "date": "2026-01-01T10:00:00+00:00",
+                "text": "alpha budget note",
+                "from": {"id": 11, "username": "Alice", "name": "Alice Smith"},
+            },
+            {
+                "id": 2,
+                "date": "2026-01-02T10:00:00+00:00",
+                "text": "alpha voice note",
+                "media_kind": "voice",
+                "from": {"id": 12, "username": "bob_x", "name": 'Bob "Q"'},
+            },
+            {
+                "id": 3,
+                "date": "2026-01-03T10:00:00+00:00",
+                "text": "alpha cyrillic note",
+                "from": {"id": 13, "username": "ivan", "name": "Иван Петров"},
+            },
+        ]
+        for row in rows:
+            store.upsert_message(conn, 10, row)
+        conn.commit()
+
+        by_rel = explore.search(conn, "alpha", sort="relevance", limit=10)["hits"]
+        by_date = explore.search(conn, "alpha", sort="date", limit=10)["hits"]
+        assert [h["message_id"] for h in by_date] == [3, 2, 1]
+        ranks_by_id = {h["message_id"]: h["rank"] for h in by_rel}
+        assert {h["message_id"]: h["rank"] for h in by_date} == ranks_by_id
+
+        assert [
+            h["message_id"]
+            for h in explore.search(conn, "alpha", kind="text", limit=10)["hits"]
+        ] == [3, 1]
+        assert [
+            h["message_id"]
+            for h in explore.search(conn, "alpha", kind="voice", limit=10)["hits"]
+        ] == [2]
+        assert [
+            h["message_id"]
+            for h in explore.search(conn, "alpha", from_user="@ALICE", limit=10)["hits"]
+        ] == [1]
+        assert [
+            h["message_id"]
+            for h in explore.search(conn, "alpha", from_user='Bob "Q"', limit=10)[
+                "hits"
+            ]
+        ] == [2]
+        assert [
+            h["message_id"]
+            for h in explore.search(conn, "alpha", from_user="иван петров", limit=10)[
+                "hits"
+            ]
+        ] == [3]
+
+        conn.execute("DELETE FROM messages_fts WHERE peer_id = 10 AND message_id = 2")
+        conn.execute(
+            "INSERT INTO messages_fts(rowid, text, transcript, peer_id, message_id) "
+            "VALUES (999, 'alpha voice note', '', 10, 2)"
+        )
+        conn.commit()
+        assert [
+            h["message_id"]
+            for h in explore.search(conn, "alpha", kind="voice", limit=10)["hits"]
+        ] == [2]
+    finally:
+        conn.close()
