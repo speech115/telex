@@ -17,6 +17,7 @@ from telethon.tl import functions, types
 from tgcli.clone import attribution, discussion, quote_fallback, replies, transport
 from tgcli.clone.ids import DestCommentId, DestPostId, SourceCommentId, SourcePostId
 from tgcli.clone.legs import AnyLeg, DiscussionLeg
+from tgcli.errors import PolicyError
 from tgcli.tg_errors import TRANSIENT_ERRORS
 
 
@@ -61,7 +62,7 @@ async def _probe_reachable(ctx: ResolveContext, peer) -> tuple[bool, object | No
         entity = await ctx.tg.get_entity(peer)
         await ctx.tg.get_messages(entity, limit=1)
         reachable = True
-    except (ValueError, *FOREIGN_SEND_ERRORS):
+    except (ValueError, PolicyError, *FOREIGN_SEND_ERRORS):
         reachable = False
     ctx.peer_reachable[key] = reachable
     ctx.peer_entities[key] = entity

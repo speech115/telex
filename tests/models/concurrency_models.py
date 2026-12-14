@@ -334,3 +334,213 @@ def verify_mutation_safe_scope(
             ("NoCallCorruptionUnderLock", no_corruption),
         ],
     )
+
+
+@dataclass(frozen=True)
+class SocketPublishState:
+    keeper_pc: str = "init"
+    sock_len: int = 80
+    sock_exists: bool = False
+    sock_mode: int = 0
+    sock_listening: bool = False
+    client_saw_refused: bool = False
+    client_saw_loose_mode: bool = False
+    client_saw_unreachable: bool = False
+
+
+def verify_socket_publish(*, bug: str | None = None) -> ModelResult:
+    """Model keeper socket publication racing with a connecting client.
+
+    Past-bug toggles:
+      - "bind_directly_on_sock" (pre-#685): bind directly to `.sock` before
+        chmod+listen.
+      - "shorter_staging_suffix" (#685 Fable P2): `.s` staging path fits sun_path while
+        the published `.sock` path exceeds sun_path.
+    """
+    direct_bind = bug == "bind_directly_on_sock"
+    sun_path_max = 104
+    staging_suffix = ".s" if bug == "shorter_staging_suffix" else ".bind"
+    suffix_delta = len(staging_suffix) - len(".sock")
+
+    def step(s: SocketPublishState) -> list[tuple[str, SocketPublishState]]:
+        out: list[tuple[str, SocketPublishState]] = []
+        if s.keeper_pc == "init":
+            for sock_len in (80, 105):
+                if direct_bind:
+                    if sock_len <= sun_path_max:
+                        out.append(
+                            (
+                                f"K:bind_direct_{sock_len}",
+                                replace(
+                                    s,
+                                    keeper_pc="bound",
+                                    sock_len=sock_len,
+                                    sock_exists=True,
+                                    sock_mode=0o644,
+                                    sock_listening=False,
+                                ),
+                            )
+                        )
+                    else:
+                        out.append(
+                            (
+                                f"K:bind_direct_too_long_{sock_len}",
+                                replace(s, keeper_pc="failed", sock_len=sock_len),
+                            )
+                        )
+                else:
+                    staging_len = sock_len + suffix_delta
+                    if staging_len <= sun_path_max:
+                        out.append(
+                            (
+                                f"K:bind_staging_{sock_len}",
+                                replace(s, keeper_pc="bound", sock_len=sock_len),
+                            )
+                        )
+                    else:
+                        out.append(
+                            (
+                                f"K:bind_staging_too_long_{sock_len}",
+                                replace(s, keeper_pc="failed", sock_len=sock_len),
+                            )
+                        )
+        elif s.keeper_pc == "bound":
+            if direct_bind:
+                out.append(
+                    ("K:chmod_sock", replace(s, keeper_pc="chmodded", sock_mode=0o600))
+                )
+            else:
+                out.append(("K:chmod_staging", replace(s, keeper_pc="chmodded")))
+        elif s.keeper_pc == "chmodded":
+            if direct_bind:
+                out.append(
+                    ("K:listen_sock", replace(s, keeper_pc="done", sock_listening=True))
+                )
+            else:
+                out.append(("K:listen_staging", replace(s, keeper_pc="listened")))
+        elif s.keeper_pc == "listened":
+            out.append(
+                (
+                    "K:replace_staging_to_sock",
+                    replace(
+                        s,
+                        keeper_pc="done",
+                        sock_exists=True,
+                        sock_mode=0o600,
+                        sock_listening=True,
+                    ),
+                )
+            )
+
+        if s.sock_exists:
+            out.append(
+                (
+                    "C:connect",
+                    replace(
+                        s,
+                        client_saw_refused=s.client_saw_refused or not s.sock_listening,
+                        client_saw_loose_mode=s.client_saw_loose_mode
+                        or s.sock_mode != 0o600,
+                        client_saw_unreachable=s.client_saw_unreachable
+                        or s.sock_len > sun_path_max,
+                    ),
+                )
+            )
+        return out
+
+    return check_bfs(
+        SocketPublishState(),
+        step,
+        [
+            ("NoEconnrefusedOnPublishedSock", lambda s: not s.client_saw_refused),
+            ("NoLooseModeOnPublishedSock", lambda s: not s.client_saw_loose_mode),
+            ("PublishedSockReachable", lambda s: not s.client_saw_unreachable),
+        ],
+    )
+
+
+@dataclass(frozen=True)
+class DaemonLifecycleState:
+    stop_set: bool = False
+    scan_pc: str = "idle"
+    worker_state: str = "none"
+    spawned_count: int = 0
+    worker_crashes: int = 0
+    health_last_error: bool = False
+    health_restarts: int = 0
+    spawned_after_stop: bool = False
+
+
+def verify_daemon_worker_lifecycle(*, bug: str | None = None) -> ModelResult:
+    """Model daemon scan loop racing with shutdown and worker crash reporting.
+
+    Past-bug toggles:
+      - "spawn_without_stop_recheck" (#685): scan loop spawns worker after stop.set().
+      - "silent_worker_exit" (Dec 6): crashed worker exits without updating health.
+      - "crash_loop_clears_error" (#694): respawn clears last_error before health write.
+    """
+    recheck_stop = bug != "spawn_without_stop_recheck"
+    record_crash = bug != "silent_worker_exit"
+    clear_on_respawn = bug == "crash_loop_clears_error"
+
+    def step(s: DaemonLifecycleState) -> list[tuple[str, DaemonLifecycleState]]:
+        out: list[tuple[str, DaemonLifecycleState]] = []
+        if not s.stop_set:
+            out.append(("SIG:stop_set", replace(s, stop_set=True)))
+        if s.scan_pc == "idle" and not s.stop_set:
+            out.append(("D:begin_scan", replace(s, scan_pc="scanning")))
+        elif s.scan_pc == "scanning":
+            if s.stop_set and recheck_stop:
+                out.append(("D:stop_seen_break", replace(s, scan_pc="stopped")))
+            elif s.worker_state != "alive" and s.spawned_count < 2:
+                is_respawn = s.worker_crashes > 0
+                out.append(
+                    (
+                        "D:spawn_worker",
+                        replace(
+                            s,
+                            scan_pc="idle",
+                            worker_state="alive",
+                            spawned_count=s.spawned_count + 1,
+                            health_last_error=False
+                            if (is_respawn and clear_on_respawn)
+                            else s.health_last_error,
+                            health_restarts=s.health_restarts
+                            + (1 if (is_respawn and not clear_on_respawn) else 0),
+                            spawned_after_stop=s.spawned_after_stop or s.stop_set,
+                        ),
+                    )
+                )
+            else:
+                out.append(("D:scan_noop", replace(s, scan_pc="idle")))
+        if s.worker_state == "alive":
+            out.append(
+                (
+                    "W:crash",
+                    replace(
+                        s,
+                        worker_state="crashed",
+                        worker_crashes=s.worker_crashes + 1,
+                        health_last_error=True if record_crash else s.health_last_error,
+                    ),
+                )
+            )
+            if s.stop_set:
+                out.append(("W:clean_exit", replace(s, worker_state="stopped")))
+        return out
+
+    return check_bfs(
+        DaemonLifecycleState(),
+        step,
+        [
+            ("NoWorkerSpawnedAfterStop", lambda s: not s.spawned_after_stop),
+            (
+                "CrashedWorkerObservable",
+                lambda s: (
+                    s.worker_crashes == 0
+                    or s.health_last_error
+                    or s.health_restarts > 0
+                ),
+            ),
+        ],
+    )

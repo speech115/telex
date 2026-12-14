@@ -25,17 +25,19 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import sqlite3
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, cast
 
-from telethon import TelegramClient, utils
+from telethon import TelegramClient, errors as telethon_errors, utils
 from telethon.sessions import SQLiteSession
 from telethon.tl import functions, types
 
-from tgcli import cooldown, pace
-from tgcli.errors import RateLimitError
+from tgcli import cooldown, pace, safety
+from tgcli.errors import PolicyError, RateLimitError
 from tgcli.state_paths import restrict_file
 from tgcli.tg_errors import FLOOD_ERRORS, unless_refused
 
@@ -99,6 +101,79 @@ def _bucket_for_cids(cids: list[int]) -> str | None:
     return None
 
 
+_OFFSET_PEER_REQUESTS = (
+    functions.messages.GetDialogsRequest,
+    functions.messages.GetSavedDialogsRequest,
+    functions.messages.SearchGlobalRequest,
+    functions.channels.SearchPostsRequest,
+)
+_CURSOR_PEER_IDS: ContextVar[frozenset[int]] = ContextVar(
+    "tgcli_cursor_peer_ids", default=frozenset()
+)
+
+
+def _cursor_peer_ids(request: Any) -> frozenset[int]:
+    items = list(request) if utils.is_list_like(request) else [request]
+    ids: list[int] = []
+    for item in items:
+        if isinstance(item, _OFFSET_PEER_REQUESTS) and isinstance(
+            item.offset_peer, types.TLObject
+        ):
+            cloned = copy.copy(item.offset_peer)
+            item.offset_peer = cloned
+            ids.append(id(cloned))
+    return frozenset(ids)
+
+
+async def _super_call(
+    client: TelegramClient,
+    sender: Any,
+    request: Any,
+    *,
+    ordered: bool,
+    flood_sleep_threshold: Any,
+):
+    cursor_ids = _cursor_peer_ids(request)
+    token = _CURSOR_PEER_IDS.set(cursor_ids) if cursor_ids else None
+    try:
+        return await TelegramClient._call(
+            client,
+            sender,
+            request,
+            ordered=ordered,
+            flood_sleep_threshold=flood_sleep_threshold,
+        )
+    except PolicyError as exc:
+        if isinstance(request, functions.updates.GetChannelDifferenceRequest):
+            raise telethon_errors.ChannelPrivateError(request=request) from exc
+        if utils.is_list_like(request):
+            for item in request:
+                if isinstance(item, functions.updates.GetChannelDifferenceRequest):
+                    try:
+                        _enforce_entity_allowed(item.channel)
+                    except PolicyError:
+                        raise telethon_errors.ChannelPrivateError(request=item) from exc
+        raise
+    finally:
+        if token is not None:
+            _CURSOR_PEER_IDS.reset(token)
+
+
+def _enforce_entity_allowed(obj: Any) -> None:
+    if isinstance(obj, int) and not isinstance(obj, bool):
+        safety.enforce_peer_allowed(obj)
+        return
+    if isinstance(obj, types.InputPeerSelf):
+        return
+    if isinstance(obj, (list, tuple)):
+        for item in obj:
+            _enforce_entity_allowed(item)
+        return
+    if isinstance(obj, types.TLObject):
+        with contextlib.suppress(TypeError):
+            safety.enforce_peer_allowed(utils.get_peer_id(obj))
+
+
 class Client(TelegramClient):
     _cached_me: types.User | None = None
     _cooldown_path: Path | None = None
@@ -128,7 +203,8 @@ class Client(TelegramClient):
             before = {cid: self._flood_waited_requests.get(cid) for cid in tracked}
             started = time.time()
             try:
-                result = await super()._call(
+                result = await _super_call(
+                    self,
                     sender,
                     request,
                     ordered=ordered,
@@ -151,7 +227,8 @@ class Client(TelegramClient):
         )
         for attempt in range(pace.FLOOD_MAX_RETRIES + 1):
             try:
-                return await super()._call(
+                return await _super_call(
+                    self,
                     sender,
                     request,
                     ordered=ordered,
@@ -202,19 +279,33 @@ class Client(TelegramClient):
             await self._updates_queue.get()
 
     async def get_entity(self, entity):
+        _enforce_entity_allowed(entity)
         if isinstance(entity, str):
             cached = await self._cached_username(entity)
             if cached is not None:
+                _enforce_entity_allowed(cached)
                 return cached
             if _is_display_name(entity):
-                return await self._by_display_name(entity)
-        return await super().get_entity(entity)
+                found = await self._by_display_name(entity)
+                _enforce_entity_allowed(found)
+                return found
+        result = await super().get_entity(entity)
+        _enforce_entity_allowed(result)
+        return result
 
     async def get_input_entity(self, peer):
+        cursor_bypass = id(peer) in _CURSOR_PEER_IDS.get()
+        if not cursor_bypass:
+            _enforce_entity_allowed(peer)
         if isinstance(peer, str) and _is_display_name(peer):
             entity = await self._by_display_name(peer)
+            if not cursor_bypass:
+                _enforce_entity_allowed(entity)
             return cast(types.TypeInputPeer, utils.get_input_peer(entity))
-        return await super().get_input_entity(peer)
+        result = await super().get_input_entity(peer)
+        if not cursor_bypass:
+            _enforce_entity_allowed(result)
+        return result
 
     async def _by_display_name(self, name: str):
         for marked_id, access_hash in _rows_named(self.session, name):
