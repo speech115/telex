@@ -5,10 +5,44 @@ from typing import Any, Literal
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from . import confirm
+from . import confirm, tasks
 from .tools import AccountParam, Chat
 
 _UNSET: Any = ...
+_CLONE_SYNC_MAX_RUNTIME_S = 90
+
+AdminRight = Literal[
+    "change_info",
+    "post_messages",
+    "edit_messages",
+    "delete_messages",
+    "ban_users",
+    "invite_users",
+    "pin_messages",
+    "add_admins",
+    "anonymous",
+    "manage_call",
+    "manage_topics",
+]
+_ALLOWED_ADMIN_RIGHTS = frozenset(
+    {
+        "change_info",
+        "post_messages",
+        "edit_messages",
+        "delete_messages",
+        "ban_users",
+        "invite_users",
+        "pin_messages",
+        "add_admins",
+        "anonymous",
+        "manage_call",
+        "manage_topics",
+    }
+)
+
+
+def _eq_opt(name: str, value: str | None) -> list[str]:
+    return [f"{name}={value}"] if value is not None else []
 
 
 def _register_read(server: MCPServer) -> None:
@@ -45,7 +79,7 @@ def _register_read(server: MCPServer) -> None:
                 "archive",
                 "search",
                 *opt("--chat", ref),
-                *opt("--from", from_user),
+                *_eq_opt("--from", from_user),
                 *opt("--since", since),
                 *opt("--limit", limit),
                 "--",
@@ -113,7 +147,7 @@ def _register_read(server: MCPServer) -> None:
             await tg(
                 "members",
                 "list",
-                *opt("--query", query or None),
+                *_eq_opt("--query", query or None),
                 flag("--admins", admins),
                 *opt("--limit", limit),
                 "--",
@@ -146,14 +180,13 @@ def _register_read(server: MCPServer) -> None:
         )
 
 
-def _register_chat_and_members(server: MCPServer) -> None:
+def _register_chat_tools(server: MCPServer) -> None:
     from . import tools
 
     COMMIT = tools.COMMIT
     tg = tools.tg
     out = tools.out
     opt = tools.opt
-    opts = tools.opts
     flag = tools.flag
     chat_ref = tools.chat_ref
     _resolve_account = tools._resolve_account
@@ -173,6 +206,11 @@ def _register_chat_and_members(server: MCPServer) -> None:
         """Join, leave, create, or edit a Telegram chat or channel."""
         confirm.check(approval, f"chat {action}")
         acct = _resolve_account(account)
+        bound = confirm.consume_bound_refs(
+            confirm.action_key(
+                "chat", acct, action, chat, target, title, kind, about, users
+            )
+        )
         if action == "join":
             join_target = target or chat
             if not join_target:
@@ -181,19 +219,33 @@ def _register_chat_and_members(server: MCPServer) -> None:
         if action == "leave":
             if not chat:
                 raise ToolError("chat leave requires chat")
-            ref, _ = await chat_ref(chat, strict=True, account=acct)
+            ref = (
+                bound[0]
+                if bound
+                else (await chat_ref(chat, strict=True, account=acct))[0]
+            )
             return out(await tg("chat", "leave", "--", ref, account=acct))
         if action == "create":
             if not title:
                 raise ToolError("chat create requires title")
+            resolved_users: list[str] = []
+            if users:
+                if bound and len(bound) == len(users):
+                    resolved_users = list(bound)
+                else:
+                    for item in users:
+                        resolved_users.append(
+                            (await chat_ref(item, strict=True, account=acct))[0]
+                        )
+            user_flags = [f"--user={item}" for item in resolved_users]
             return out(
                 await tg(
                     "chat",
                     "create",
                     "--kind",
                     kind,
-                    *opt("--about", about),
-                    *opts("--user", users),
+                    *_eq_opt("--about", about),
+                    *user_flags,
                     "--",
                     title,
                     account=acct,
@@ -201,13 +253,15 @@ def _register_chat_and_members(server: MCPServer) -> None:
             )
         if not chat:
             raise ToolError("chat edit requires chat")
-        ref, _ = await chat_ref(chat, strict=True, account=acct)
+        ref = (
+            bound[0] if bound else (await chat_ref(chat, strict=True, account=acct))[0]
+        )
         return out(
             await tg(
                 "chat",
                 "edit",
-                *opt("--title", title),
-                *opt("--about", about),
+                *_eq_opt("--title", title),
+                *_eq_opt("--about", about),
                 "--",
                 ref,
                 account=acct,
@@ -229,7 +283,22 @@ def _register_chat_and_members(server: MCPServer) -> None:
         """Create or revoke a chat invite link."""
         confirm.check(approval, f"invite {action}")
         acct = _resolve_account(account)
-        ref, _ = await chat_ref(chat, strict=True, account=acct)
+        bound = confirm.consume_bound_refs(
+            confirm.action_key(
+                "invite",
+                acct,
+                action,
+                chat,
+                link,
+                title,
+                expire,
+                usage_limit,
+                request_needed,
+            )
+        )
+        ref = (
+            bound[0] if bound else (await chat_ref(chat, strict=True, account=acct))[0]
+        )
         if action == "revoke":
             if not link:
                 raise ToolError("invite revoke requires link")
@@ -238,7 +307,7 @@ def _register_chat_and_members(server: MCPServer) -> None:
             await tg(
                 "invite",
                 "create",
-                *opt("--title", title),
+                *_eq_opt("--title", title),
                 *opt("--expire", expire),
                 *opt("--usage-limit", usage_limit),
                 flag("--request-needed", request_needed),
@@ -247,6 +316,18 @@ def _register_chat_and_members(server: MCPServer) -> None:
                 account=acct,
             )
         )
+
+
+def _register_member_tools(server: MCPServer) -> None:
+    from . import tools
+
+    COMMIT = tools.COMMIT
+    tg = tools.tg
+    out = tools.out
+    opt = tools.opt
+    flag = tools.flag
+    chat_ref = tools.chat_ref
+    _resolve_account = tools._resolve_account
 
     @server.tool(annotations=COMMIT, structured_output=False)
     async def tg_member_action(
@@ -257,16 +338,37 @@ def _register_chat_and_members(server: MCPServer) -> None:
         user: str,
         preset: Literal["mod", "full"] | None = None,
         title: str | None = None,
-        rights: list[str] | None = None,
+        rights: list[AdminRight] | None = None,
         until: str | None = None,
         delete_messages: bool = False,
         account: AccountParam = None,
         approval: confirm.MemberActionApproval = _UNSET,
     ) -> str:
         """Ban/unban, set/revoke admin rights, or approve/reject join requests."""
+        for item in rights or ():
+            if item not in _ALLOWED_ADMIN_RIGHTS:
+                raise ToolError(f"unsupported admin right: {item!r}")
         confirm.check(approval, f"members {action}")
         acct = _resolve_account(account)
-        ref, _ = await chat_ref(chat, strict=True, account=acct)
+        bound = confirm.consume_bound_refs(
+            confirm.action_key(
+                "member",
+                acct,
+                action,
+                chat,
+                user,
+                preset,
+                title,
+                rights,
+                until,
+                delete_messages,
+            )
+        )
+        if bound and len(bound) == 2:
+            ref, user_ref = bound
+        else:
+            ref, _ = await chat_ref(chat, strict=True, account=acct)
+            user_ref, _ = await chat_ref(user, strict=True, account=acct)
         if action == "ban":
             return out(
                 await tg(
@@ -276,31 +378,29 @@ def _register_chat_and_members(server: MCPServer) -> None:
                     flag("--delete-messages", delete_messages),
                     "--",
                     ref,
-                    user,
+                    user_ref,
                     account=acct,
                 )
             )
         if action == "admin-set":
-            right_flags = [
-                f"--{r.replace('_', '-')}" for r in (rights or ()) if r.strip()
-            ]
+            right_flags = [f"--{r.replace('_', '-')}" for r in (rights or ())]
             return out(
                 await tg(
                     "members",
                     "admin-set",
                     *opt("--preset", preset),
-                    *opt("--title", title),
+                    *_eq_opt("--title", title),
                     *right_flags,
                     "--",
                     ref,
-                    user,
+                    user_ref,
                     account=acct,
                 )
             )
-        return out(await tg("members", action, "--", ref, user, account=acct))
+        return out(await tg("members", action, "--", ref, user_ref, account=acct))
 
 
-def _register_actions(server: MCPServer) -> None:
+def _register_dialog_and_message_tools(server: MCPServer) -> None:
     from . import tools
 
     COMMIT = tools.COMMIT
@@ -326,7 +426,14 @@ def _register_actions(server: MCPServer) -> None:
         """Update dialog state: mark-read, mark-unread, mute, pin, or archive."""
         confirm.check(approval, f"dialog {action}")
         acct = _resolve_account(account)
-        ref, _ = await chat_ref(chat, strict=True, account=acct)
+        bound = confirm.consume_bound_refs(
+            confirm.action_key(
+                "dialog", acct, action, chat, max_id, until, unmute, unpin, unarchive
+            )
+        )
+        ref = (
+            bound[0] if bound else (await chat_ref(chat, strict=True, account=acct))[0]
+        )
         extra: list[Any] = []
         if action == "mark-read":
             extra = opt("--max-id", max_id)
@@ -350,16 +457,41 @@ def _register_actions(server: MCPServer) -> None:
         silent: bool = False,
         oneside: bool = False,
         options: list[str] | None = None,
+        by_index: bool = False,
         button: str | None = None,
         index: int | None = None,
         data: str | None = None,
+        data_hex: str | None = None,
         account: AccountParam = None,
         approval: confirm.MessageActionApproval = _UNSET,
     ) -> str:
         """React to, pin/unpin, vote in a poll, or click an inline bot button."""
         confirm.check(approval, action)
         acct = _resolve_account(account)
-        ref, _ = await chat_ref(chat, strict=True, account=acct)
+        bound = confirm.consume_bound_refs(
+            confirm.action_key(
+                "msg",
+                acct,
+                action,
+                chat,
+                message_id,
+                emoji,
+                big,
+                clear,
+                unpin,
+                silent,
+                oneside,
+                options,
+                by_index,
+                button,
+                index,
+                data,
+                data_hex,
+            )
+        )
+        ref = (
+            bound[0] if bound else (await chat_ref(chat, strict=True, account=acct))[0]
+        )
         if action == "react":
             pos: list[Any] = [ref, message_id]
             if emoji and not clear:
@@ -389,15 +521,26 @@ def _register_actions(server: MCPServer) -> None:
             )
         if action == "vote":
             if not options:
-                raise ToolError("vote requires options (0-based indices or texts)")
-            return out(await tg("vote", "--", ref, message_id, *options, account=acct))
+                raise ToolError("vote requires options (texts or 0-based indices)")
+            return out(
+                await tg(
+                    "vote",
+                    flag("--by-index", by_index),
+                    "--",
+                    ref,
+                    message_id,
+                    *options,
+                    account=acct,
+                )
+            )
         return out(
             await tg(
                 "bot",
                 "click",
-                *opt("--button", button),
+                *_eq_opt("--button", button),
                 *opt("--index", index),
-                *opt("--data", data),
+                *_eq_opt("--data", data),
+                *_eq_opt("--data-hex", data_hex),
                 "--",
                 ref,
                 message_id,
@@ -405,26 +548,45 @@ def _register_actions(server: MCPServer) -> None:
             )
         )
 
+
+def _register_profile_and_clone_tools(server: MCPServer) -> None:
+    from . import tools
+
+    COMMIT = tools.COMMIT
+    tg = tools.tg
+    out = tools.out
+    opt = tools.opt
+    flag = tools.flag
+    chat_ref = tools.chat_ref
+    _resolve_account = tools._resolve_account
+
     @server.tool(annotations=COMMIT, structured_output=False)
     async def tg_profile_set(
         first_name: str | None = None,
         last_name: str | None = None,
         bio: str | None = None,
         username: str | None = None,
+        clear_username: bool = False,
         account: AccountParam = None,
         approval: confirm.ProfileApproval = _UNSET,
     ) -> str:
         """Update the active account's first name, last name, bio, or username."""
         confirm.check(approval, "profile set")
         acct = _resolve_account(account)
+        confirm.consume_bound_refs(
+            confirm.action_key(
+                "profile", acct, first_name, last_name, bio, username, clear_username
+            )
+        )
         return out(
             await tg(
                 "profile",
                 "set",
-                *opt("--first-name", first_name),
-                *opt("--last-name", last_name),
-                *opt("--bio", bio),
-                *opt("--username", username),
+                *_eq_opt("--first-name", first_name),
+                *_eq_opt("--last-name", last_name),
+                *_eq_opt("--bio", bio),
+                *_eq_opt("--username", username),
+                flag("--clear-username", clear_username),
                 account=acct,
             )
         )
@@ -440,38 +602,82 @@ def _register_actions(server: MCPServer) -> None:
         account: AccountParam = None,
         approval: confirm.CloneApproval = _UNSET,
     ) -> str:
-        """Initialize or sync a chat clone."""
+        """Initialize or sync a chat clone (offloaded with bounded runtime)."""
         confirm.check(approval, f"clone {action}")
         acct = _resolve_account(account)
+        bound = confirm.consume_bound_refs(
+            confirm.action_key(
+                "clone", acct, action, source, replace, no_comments, all, limit
+            )
+        )
         if action == "init":
             if not source:
                 raise ToolError("clone init requires source")
-            ref, _ = await chat_ref(source, strict=True, account=acct)
+            ref = (
+                bound[0]
+                if bound
+                else (await chat_ref(source, strict=True, account=acct))[0]
+            )
+
+            async def run_init() -> str:
+                return out(
+                    await tg(
+                        "clone",
+                        "init",
+                        flag("--replace", replace),
+                        flag("--no-comments", no_comments),
+                        "--",
+                        ref,
+                        account=acct,
+                    )
+                )
+
+            return await tasks.offload(run_init)
+        if all:
+
+            async def run_sync_all() -> str:
+                return out(
+                    await tg(
+                        "--max-runtime",
+                        str(_CLONE_SYNC_MAX_RUNTIME_S),
+                        "clone",
+                        "sync",
+                        "--all",
+                        *opt("--limit", limit),
+                        account=acct,
+                    )
+                )
+
+            return await tasks.offload(run_sync_all)
+        if not source:
+            raise ToolError("clone sync requires source or all=true")
+        ref = (
+            bound[0]
+            if bound
+            else (await chat_ref(source, strict=True, account=acct))[0]
+        )
+
+        async def run_sync_one() -> str:
             return out(
                 await tg(
+                    "--max-runtime",
+                    str(_CLONE_SYNC_MAX_RUNTIME_S),
                     "clone",
-                    "init",
-                    flag("--replace", replace),
-                    flag("--no-comments", no_comments),
+                    "sync",
+                    *opt("--limit", limit),
                     "--",
                     ref,
                     account=acct,
                 )
             )
-        if all:
-            return out(
-                await tg("clone", "sync", "--all", *opt("--limit", limit), account=acct)
-            )
-        if not source:
-            raise ToolError("clone sync requires source or all=true")
-        ref, _ = await chat_ref(source, strict=True, account=acct)
-        return out(
-            await tg("clone", "sync", *opt("--limit", limit), "--", ref, account=acct)
-        )
+
+        return await tasks.offload(run_sync_one)
 
 
 def register(server: MCPServer) -> None:
     """Register extended read and write tools backed by `tg` CLI commands."""
     _register_read(server)
-    _register_chat_and_members(server)
-    _register_actions(server)
+    _register_chat_tools(server)
+    _register_member_tools(server)
+    _register_dialog_and_message_tools(server)
+    _register_profile_and_clone_tools(server)

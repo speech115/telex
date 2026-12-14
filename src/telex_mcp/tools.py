@@ -1232,6 +1232,8 @@ def _register_write_tools(server: MCPServer) -> None:
             raise ToolError("give file_url or file_content, not both")
         if file_content is not None and not file_name:
             raise ToolError("file_content needs file_name, such as notes.md")
+        if poll is not None and (text or file_url or file_content is not None):
+            raise ToolError("poll cannot combine with text, file_url, or file_content")
         if not file_url and file_content is None and not text and not poll:
             raise ToolError(
                 "give text, a poll, or a file through file_url or file_content"
@@ -1249,6 +1251,14 @@ def _register_write_tools(server: MCPServer) -> None:
                 file_url,
                 file_content,
                 file_name,
+                schedule=schedule,
+                comments_of=comments_of,
+                poll=poll,
+                poll_options=poll_options,
+                poll_multiple=poll_multiple,
+                poll_quiz=poll_quiz,
+                poll_correct=poll_correct,
+                poll_public=poll_public,
             )
         )
         ref = (
@@ -1264,13 +1274,14 @@ def _register_write_tools(server: MCPServer) -> None:
             flag("--silent", silent),
         ]
         if poll is not None:
+            poll_args = [f"--poll={poll}"] + [
+                f"--option={item}" for item in (poll_options or ())
+            ]
             return out(
                 await tg(
                     "send",
                     *common,
-                    "--poll",
-                    poll,
-                    *opts("--option", poll_options),
+                    *poll_args,
                     flag("--multiple", poll_multiple),
                     flag("--quiz", poll_quiz),
                     *opt("--correct", poll_correct),

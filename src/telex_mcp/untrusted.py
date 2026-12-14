@@ -43,6 +43,11 @@ UNTRUSTED_KEYS = frozenset(
         "forwarded_from",
         "old_text",
         "last_message_preview",
+        "button",
+        "rank",
+        "voted",
+        "callback_message",
+        "callback_url",
     }
 )
 

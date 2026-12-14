@@ -73,12 +73,12 @@ pass `--live` to force Telegram. Every flag of a command is in
 | Media list / download | `tg --json media manifest CHAT --type photo` · `tg --json media download LINK_OR_CHAT [ID] [--album] [--message-ids 1,2] [--type video] [--output DIR]` (also story links and multi-file `RichMessage`) |
 | Send | `tg --json send CHAT "TEXT" [--reply-to ID] [--topic ID \| --comments-of POST_ID] [--schedule ISO] [--silent] [--file PATH ... --caption TEXT] [--poll Q --option A --option B] [--format html]` |
 | Edit / delete | `tg --json edit CHAT ID "TEXT" [--format html]` · `tg --json delete CHAT ID` |
-| React / pin / vote / bot | `tg --json react CHAT ID EMOJI [--big] \| --clear` · `tg --json pin CHAT ID [--unpin] [--silent] [--oneside]` · `tg --json vote CHAT ID OPT...` · `tg --json bot click CHAT ID (--button TEXT \| --index N \| --data RAW)` |
+| React / pin / vote / bot | `tg --json react CHAT ID EMOJI [--big] \| --clear` · `tg --json pin CHAT ID [--unpin] [--silent] [--oneside]` · `tg --json vote CHAT ID [--by-index] OPT...` · `tg --json bot click CHAT ID (--button TEXT \| --index N \| --data RAW \| --data-hex HEX)` |
 | Forward (a file, any message) | `tg --json forward FROM_CHAT ID TO_CHAT [--copy] [--silent]`; `--copy` drops the "Forwarded from" header |
 | Chat lifecycle & invites | `tg --json chat join TARGET` · `chat leave CHAT` · `chat create TITLE [--kind channel\|supergroup\|group] [--user U]` · `chat edit CHAT [--title/--about/--photo]` · `invite list/create/revoke CHAT` |
 | Members & moderation | `tg --json members list CHAT [--admins] [--query Q]` · `members admin-set CHAT USER --preset mod\|full` · `members admin-revoke CHAT USER` · `members ban/unban CHAT USER` · `members requests/approve/reject CHAT [USER]` |
 | Dialog state | `tg --json dialog mark-read/mark-unread/mute/pin/archive CHAT` |
-| Account profile | `tg --json profile set [--first-name/--last-name/--bio/--username/--photo]` |
+| Account profile | `tg --json profile set [--first-name/--last-name/--bio/--username/--clear-username/--photo]` |
 | Offline archive | `tg --json archive search QUERY [--chat CHAT] [--from SENDER] [--since ISO]` · `archive read CHAT [--around-id ID]` · `archive status` |
 | Archive upkeep | `archive init` · `archive add/remove/list CHAT` · `archive backfill CHAT… \| --private [--takeout]` · `archive sync` · `archive transcribe` |
 | Clone a chat | `tg --json clone init SOURCE [--no-comments] [--replace]`; copy with `tg --max-runtime 3600 --json clone sync SOURCE` or `--all`; `clone status` |
