@@ -2,11 +2,13 @@
 
 import stat
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import telethon
 
-from tgcli import safety, session, state_paths
+from tgcli import keep, safety, session, state_paths
+from tgcli.commands import status as status_cmd
 from tgcli.config import Config, default_config_path, resolve_account
 from tgcli.output import note
 
@@ -202,7 +204,25 @@ async def run(
         accounts = [resolve_account(config, alias)]
     else:
         accounts = list(config.accounts.values())
-    reports = [await check_account(account, connect=connect) for account in accounts]
+    now = datetime.now(UTC)
+    daemon_info = status_cmd._daemon_summary()
+    reports = []
+    for account in accounts:
+        report = await check_account(account, connect=connect)
+        listener_live = keep.listener_alive(keep.key(account.session, None))
+        archive = status_cmd._archive_summary(
+            account.alias, config, now, listener_live=listener_live
+        )
+        degraded = status_cmd.account_degraded(
+            account.alias,
+            archive,
+            config,
+            daemon_info,
+            listener_live=listener_live,
+            now=now,
+        )
+        report["degraded"] = degraded
+        reports.append(report)
     if not reports:
         note("no Telegram account is set up yet; run: tg setup")
     for report in reports:
@@ -211,8 +231,21 @@ async def run(
                 f"account {report['alias']!r} is not logged in; "
                 f"run: tg setup {report['alias']}"
             )
+        if report["degraded"]:
+            note(
+                f"warning: account {report['alias']!r} fast-path degraded: "
+                + ", ".join(report["degraded"])
+            )
+    runtime = _runtime_fingerprint()
+    top_degraded = sorted({reason for r in reports for reason in r["degraded"]})
+    if runtime["aes"] == "pyaes":
+        top_degraded.append("aes_slow:pyaes")
+    if not daemon_info["alive"] and daemon_info["health"] is not None:
+        top_degraded.append("daemon_stale_heartbeat")
     return {
-        "runtime": _runtime_fingerprint(),
+        "runtime": runtime,
+        "archive_mode": config.archive_mode,
         "accounts": reports,
+        "degraded": top_degraded,
         "ok": all(report["ok"] for report in reports),
     }

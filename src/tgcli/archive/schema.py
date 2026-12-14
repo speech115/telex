@@ -22,6 +22,8 @@ DB_NAME = "archive.db"
 TRANSCRIBABLE_MEDIA_KINDS = ("voice", "video_note")
 NO_TRANSCRIPT_MARKER = "no_transcript no transcript"
 BUSY_TIMEOUT_MS = 5_000
+ARCHIVE_FRESH_SECONDS = 120
+LISTENER_FRESH_SECONDS = 1020
 
 _FTS_TOKENIZER = 'tokenize = "unicode61 remove_diacritics 2"'
 

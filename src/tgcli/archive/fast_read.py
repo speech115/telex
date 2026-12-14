@@ -10,11 +10,12 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from tgcli import keep as keep_mod, safety, state_paths
 from tgcli.archive import (
     dialogs_cache as dialogs_cache_mod,
+    schema as schema_mod,
     search as archive_search_mod,
 )
 from tgcli.config import Account, Config, load_config
@@ -24,12 +25,33 @@ from tgcli.read_receipts import (
     is_broadcast_kind,
 )
 
-ARCHIVE_FRESH_SECONDS = 120
-LISTENER_FRESH_SECONDS = 1020
+ARCHIVE_FRESH_SECONDS = schema_mod.ARCHIVE_FRESH_SECONDS
+LISTENER_FRESH_SECONDS = schema_mod.LISTENER_FRESH_SECONDS
+
+
+class FastReadHit(NamedTuple):
+    data: dict[str, Any]
+
+
+class FastReadMiss(NamedTuple):
+    reason: str
+
+
+FastReadOutcome = FastReadHit | FastReadMiss
 
 _ACTIVE_CONFIG: ContextVar[Config | None] = ContextVar(
     "tgcli_fast_read_config", default=None
 )
+_LAST_OUTCOME: ContextVar[FastReadOutcome | None] = ContextVar(
+    "tgcli_fast_read_last_outcome", default=None
+)
+
+
+def consume_last_outcome() -> FastReadOutcome | None:
+    """Return and clear the most recent fast-read outcome on this context."""
+    outcome = _LAST_OUTCOME.get()
+    _LAST_OUTCOME.set(None)
+    return outcome
 
 
 @contextmanager
@@ -69,33 +91,65 @@ def _fresh(stamp: str | None, max_age: int) -> bool:
     return 0 <= (datetime.now(UTC) - stamped).total_seconds() <= max_age
 
 
-def _open_fresh(
+def _open_fresh_with_reason(
     alias: str, config: Config | None = None, *, listener_live: bool = False
-) -> sqlite3.Connection | None:
+) -> tuple[sqlite3.Connection | None, str | None]:
+    cfg = config if config is not None else _ACTIVE_CONFIG.get()
+    if cfg is not None and cfg.archive_mode == "off":
+        return None, "archive_disabled"
     db_path = _archive_db(alias, config)
     if not db_path.is_file():
-        return None
+        return None, "no_archive_db"
     try:
         conn = state_paths.connect_readonly_sqlite(db_path, timeout=2.0)
     except sqlite3.Error:
-        return None
+        return None, "db_open_error"
     try:
         row = conn.execute(
             "SELECT last_sync_at, gap_json, pending_catchups_json "
             "FROM account_sync WHERE id = 1"
         ).fetchone()
     except sqlite3.Error:
-        row = None
-    max_age = LISTENER_FRESH_SECONDS if listener_live else ARCHIVE_FRESH_SECONDS
-    if (
-        row is None
-        or row["gap_json"]
-        or (row["pending_catchups_json"] or "[]") not in ("[]", "null")
-        or not _fresh(row["last_sync_at"], max_age)
-    ):
         conn.close()
-        return None
+        return None, "no_sync_row"
+    max_age = LISTENER_FRESH_SECONDS if listener_live else ARCHIVE_FRESH_SECONDS
+    if row is None:
+        conn.close()
+        return None, "no_sync_row"
+    if row["gap_json"]:
+        conn.close()
+        return None, "sync_gap"
+    if (row["pending_catchups_json"] or "[]") not in ("[]", "null"):
+        conn.close()
+        return None, "pending_catchups"
+    if not _fresh(row["last_sync_at"], max_age):
+        conn.close()
+        return None, "archive_stale"
+    return conn, None
+
+
+def _open_fresh(
+    alias: str, config: Config | None = None, *, listener_live: bool = False
+) -> sqlite3.Connection | None:
+    conn, _ = _open_fresh_with_reason(alias, config, listener_live=listener_live)
     return conn
+
+
+def _from_archive_outcome(
+    alias: str,
+    config: Config | None,
+    listener_live: bool,
+    answer: Callable[[sqlite3.Connection], FastReadOutcome],
+) -> FastReadOutcome:
+    conn, reason = _open_fresh_with_reason(alias, config, listener_live=listener_live)
+    if conn is None:
+        return FastReadMiss(reason or "no_archive_db")
+    try:
+        return answer(conn)
+    except (sqlite3.Error, ValueError, KeyError) as exc:
+        return FastReadMiss(f"query_error:{type(exc).__name__}")
+    finally:
+        conn.close()
 
 
 def _from_archive(
@@ -207,8 +261,10 @@ def _read_page(
     until: datetime | None,
     listener_live: bool = False,
     deny_chats: frozenset[int] | None = None,
+    peer: sqlite3.Row | None = None,
 ) -> dict[str, Any] | None:
-    peer = _resolve_peer(conn, chat)
+    if peer is None:
+        peer = _resolve_peer(conn, chat)
     if peer is None:
         return None
     peer_id = int(peer["peer_id"])
@@ -339,8 +395,10 @@ def _search_chat(
     limit: int,
     since: datetime | None,
     deny_chats: frozenset[int] | None = None,
+    peer: sqlite3.Row | None = None,
 ) -> dict[str, Any] | None:
-    peer = _resolve_peer(conn, chat)
+    if peer is None:
+        peer = _resolve_peer(conn, chat)
     if peer is None or bool(peer["more"]):
         return None
     peer_id = int(peer["peer_id"])
@@ -509,61 +567,164 @@ def try_dialogs(
     )
 
 
-def try_command(
+def try_command_outcome(
     args: Any, account: Account, *, config: Config | None = None
-) -> dict[str, Any] | None:
-    """Attempt to answer `dialogs`, `read`, or `search` from a fresh local archive."""
-    if getattr(args, "live", False):
-        return None
+) -> FastReadOutcome | None:
+    """Attempt archive-first execution and return a typed hit or miss reason."""
     from tgcli.errors import PolicyError
 
     command = getattr(args, "command", None)
+    if command not in ("dialogs", "read", "search"):
+        return None
+    if getattr(args, "live", False):
+        return FastReadMiss("live_flag")
+    if command == "search" and getattr(args, "all", False):
+        return FastReadMiss("unsupported_filter")
+    if command == "dialogs" and bool(args.unread_only):
+        return FastReadMiss("unsupported_filter")
+    if command == "read" and args.topic is not None:
+        return FastReadMiss("unsupported_filter")
+    if command == "search" and (args.chat is None or args.from_user is not None):
+        return FastReadMiss("unsupported_filter")
+
     role = getattr(args, "session_role", None)
     listener_live = keep_mod.listener_alive(keep_mod.key(account.session, role)) or (
         role is not None
         and keep_mod.listener_alive(keep_mod.key(account.session, None))
     )
+    deny = _deny_chats(config)
     try:
         if command == "dialogs":
-            return try_dialogs(
+            return _from_archive_outcome(
                 account.alias,
-                limit=args.limit,
-                unread_only=bool(args.unread_only),
-                unanswered_only=bool(getattr(args, "unanswered_only", False)),
-                kind=args.kind,
-                exclude_kinds=getattr(args, "exclude_kinds", None),
-                config=config,
-                listener_live=listener_live,
+                config,
+                listener_live,
+                lambda conn: _dialogs_outcome(
+                    conn,
+                    limit=args.limit,
+                    kind=args.kind,
+                    unanswered_only=bool(getattr(args, "unanswered_only", False)),
+                    exclude_kinds=getattr(args, "exclude_kinds", None),
+                    config=config,
+                    listener_live=listener_live,
+                ),
             )
         if command == "read":
-            return try_read(
+            return _from_archive_outcome(
                 account.alias,
-                args.chat,
-                limit=args.limit,
-                before_id=args.before_id,
-                after_id=args.after_id,
-                since=args.since,
-                until=args.until,
-                topic=args.topic,
-                config=config,
-                listener_live=listener_live,
+                config,
+                listener_live,
+                lambda conn: _read_outcome(
+                    conn,
+                    args.chat,
+                    limit=args.limit,
+                    before_id=args.before_id,
+                    after_id=args.after_id,
+                    since=args.since,
+                    until=args.until,
+                    listener_live=listener_live,
+                    deny_chats=deny,
+                ),
             )
-        if command == "search" and not getattr(args, "all", False):
-            return try_search(
-                account.alias,
+        return _from_archive_outcome(
+            account.alias,
+            config,
+            listener_live,
+            lambda conn: _search_outcome(
+                conn,
                 args.chat,
                 args.query,
                 limit=args.limit,
-                from_user=args.from_user,
                 since=args.since,
-                config=config,
-                listener_live=listener_live,
-            )
+                deny_chats=deny,
+            ),
+        )
     except PolicyError:
         raise
     except Exception as exc:
-        import logging
+        return FastReadMiss(f"query_error:{type(exc).__name__}")
 
-        logging.getLogger(__name__).debug("fast_read fallback: %s", exc)
-        return None
-    return None
+
+def _dialogs_outcome(
+    conn: sqlite3.Connection,
+    *,
+    limit: int,
+    kind: str | None,
+    unanswered_only: bool,
+    exclude_kinds: list[str] | None,
+    config: Config | None,
+    listener_live: bool,
+) -> FastReadOutcome:
+    data = _cached_dialogs(
+        conn,
+        limit=limit,
+        kind=kind,
+        unanswered_only=unanswered_only,
+        exclude_kinds=exclude_kinds,
+        config=config,
+        listener_live=listener_live,
+    )
+    return FastReadHit(data) if data is not None else FastReadMiss("dialogs_cache_miss")
+
+
+def _read_outcome(
+    conn: sqlite3.Connection,
+    chat: str,
+    *,
+    limit: int,
+    before_id: int | None,
+    after_id: int | None,
+    since: datetime | None,
+    until: datetime | None,
+    listener_live: bool,
+    deny_chats: frozenset[int] | None,
+) -> FastReadOutcome:
+    peer = _resolve_peer(conn, chat)
+    if peer is None:
+        return FastReadMiss("peer_unresolved")
+    data = _read_page(
+        conn,
+        chat,
+        limit=limit,
+        before_id=before_id,
+        after_id=after_id,
+        since=since,
+        until=until,
+        listener_live=listener_live,
+        deny_chats=deny_chats,
+        peer=peer,
+    )
+    if data is not None:
+        return FastReadHit(data)
+    return FastReadMiss("incomplete_coverage")
+
+
+def _search_outcome(
+    conn: sqlite3.Connection,
+    chat: str,
+    query: str,
+    *,
+    limit: int,
+    since: datetime | None,
+    deny_chats: frozenset[int] | None,
+) -> FastReadOutcome:
+    peer = _resolve_peer(conn, chat)
+    if peer is None:
+        return FastReadMiss("peer_unresolved")
+    if bool(peer["more"]):
+        return FastReadMiss("incomplete_coverage")
+    data = _search_chat(
+        conn, chat, query, limit=limit, since=since, deny_chats=deny_chats, peer=peer
+    )
+    if data is not None:
+        return FastReadHit(data)
+    return FastReadMiss("incomplete_coverage")
+
+
+def try_command(
+    args: Any, account: Account, *, config: Config | None = None
+) -> dict[str, Any] | None:
+    """Attempt to answer `dialogs`, `read`, or `search` from a fresh local archive."""
+    outcome = try_command_outcome(args, account, config=config)
+    _LAST_OUTCOME.set(outcome)
+    return outcome.data if isinstance(outcome, FastReadHit) else None

@@ -1,7 +1,7 @@
 import re
 import tomllib
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 from tgcli import env
 from tgcli.errors import ConfigError
@@ -9,6 +9,8 @@ from tgcli.state_paths import restrict_file
 
 _ALIAS_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 RESERVED_ROLE = "primary"
+ArchiveMode = Literal["auto", "local", "off"]
+_ARCHIVE_MODES = frozenset({"auto", "local", "off"})
 
 
 def default_config_path() -> Path:
@@ -27,6 +29,7 @@ class Config(NamedTuple):
     accounts: dict[str, Account]
     archive_root: Path | None = None
     deny_chats: frozenset[int] = frozenset()
+    archive_mode: ArchiveMode = "auto"
 
 
 def validate_alias(alias: str) -> str:
@@ -152,13 +155,14 @@ def load_config(path: Path | None = None) -> Config:
         except (TypeError, ValueError) as exc:
             raise ConfigError(f"account {alias!r}: invalid value: {exc}") from exc
     _reject_colliding_sessions(accounts)
-    archive_root = _parse_archive_root(raw.get("archive"))
+    archive_root, archive_mode = _parse_archive(raw.get("archive"))
     deny_chats = _parse_deny_chats(raw.get("safety"))
     config = Config(
         default_account=raw.get("default_account"),
         accounts=accounts,
         archive_root=archive_root,
         deny_chats=deny_chats,
+        archive_mode=archive_mode,
     )
     if len(_CONFIG_CACHE) >= 64:
         _CONFIG_CACHE.clear()
@@ -186,17 +190,22 @@ def _parse_deny_chats(raw_safety: object) -> frozenset[int]:
     return frozenset(denied)
 
 
-def _parse_archive_root(raw_archive: object) -> Path | None:
+def _parse_archive(raw_archive: object) -> tuple[Path | None, ArchiveMode]:
     if raw_archive is None:
-        return None
+        return None, "auto"
     if not isinstance(raw_archive, dict):
         raise ConfigError("archive must be an [archive] table")
-    if "root" not in raw_archive:
-        return None
-    root = raw_archive["root"]
-    if not isinstance(root, str) or not root.strip():
-        raise ConfigError("archive.root must be a non-empty path string")
-    return Path(root).expanduser()
+    root_path: Path | None = None
+    if "root" in raw_archive:
+        root = raw_archive["root"]
+        if not isinstance(root, str) or not root.strip():
+            raise ConfigError("archive.root must be a non-empty path string")
+        root_path = Path(root).expanduser()
+    raw_mode = raw_archive.get("mode", "auto")
+    if not isinstance(raw_mode, str) or raw_mode not in _ARCHIVE_MODES:
+        raise ConfigError("archive.mode must be one of 'auto', 'local', 'off'")
+    mode: ArchiveMode = raw_mode  # type: ignore[assignment]
+    return root_path, mode
 
 
 def _reject_colliding_sessions(accounts: dict[str, Account]) -> None:
