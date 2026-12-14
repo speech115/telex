@@ -121,6 +121,7 @@ _BOUND_FLAGS = {
     "since": "--since",
     "until": "--until",
     "around_date": "--around-date",
+    "expire": "--expire",
 }
 
 
@@ -178,3 +179,29 @@ def prepare_login(parser: argparse.ArgumentParser, args) -> None:
     login_role = getattr(args, "login_role", None)
     if login_role is not None:
         validate_role_name(login_role)
+
+
+def prepare_chat_create(parser: argparse.ArgumentParser, args) -> None:
+    if not isinstance(args.title, str) or not args.title.strip():
+        raise PolicyError("chat create requires a non-empty TITLE")
+    args.title = args.title.strip()
+    if args.kind == "group" and not getattr(args, "users", None):
+        parser.error("chat create --kind group requires at least one --user")
+
+
+def prepare_chat_edit(parser: argparse.ArgumentParser, args) -> None:
+    if args.title is None and args.about is None and args.photo is None:
+        parser.error("chat edit requires at least one of --title, --about, or --photo")
+    if args.title is not None and not args.title.strip():
+        raise PolicyError("chat edit --title must be non-empty")
+
+
+def prepare_invite_create(parser: argparse.ArgumentParser, args) -> None:
+    bounds("expire")(parser, args)
+    usage_limit = getattr(args, "usage_limit", None)
+    if usage_limit is not None and usage_limit < 1:
+        raise PolicyError("invite create --usage-limit must be positive")
+    if usage_limit is not None and getattr(args, "request_needed", False):
+        raise PolicyError(
+            "invite create cannot combine --usage-limit with --request-needed"
+        )
