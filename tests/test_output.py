@@ -38,3 +38,23 @@ def test_note_masks_phones_and_strips_controls_while_keeping_newlines(capsys):
     assert "\x1b" not in err
     assert "\r" not in err
     assert "boom\nline2\n" in err
+
+
+def test_control_escaping_and_sanitization_cover_all_c0_c1_codepoints(capsys):
+    all_bytes = "".join(chr(c) for c in range(0x00, 0x100))
+    expected_sanitized = "".join(
+        chr(c) for c in range(0x00, 0x100) if 0x20 <= c < 0x7F or c >= 0xA0
+    )
+    assert output.sanitize(all_bytes) == expected_sanitized
+
+    output.note(all_bytes)
+    expected_note = "".join(
+        chr(c) for c in range(0x00, 0x100) if c == 0x0A or 0x20 <= c < 0x7F or c >= 0xA0
+    )
+    assert capsys.readouterr().err == expected_note + "\n"
+
+    line = output._json_line({"s": all_bytes})
+    assert not any(0x7F <= ord(ch) <= 0x9F for ch in line)
+    for code in range(0x7F, 0xA0):
+        assert f"\\u{code:04x}" in line
+    assert json.loads(line) == {"s": all_bytes}
