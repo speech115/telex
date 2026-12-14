@@ -339,6 +339,44 @@ def _meta_connection(db_path: Path) -> Generator[sqlite3.Connection]:
         conn.close()
 
 
+@contextmanager
+def _readonly_or_migrate(db_path: Path) -> Generator[sqlite3.Connection]:
+    """Open a current-schema clone DB read-only; migrate older schemas RW."""
+    if not db_path.exists():
+        raise PolicyError(f"clone state {db_path.name} is missing")
+    if db_path.stat().st_size == 0:
+        raise PolicyError(
+            f"clone state {db_path.name} is empty; it holds no clone state"
+        )
+    try:
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error as exc:
+        raise PolicyError(
+            f"clone state {db_path.name} is corrupted; manual repair is required"
+        ) from exc
+    conn.row_factory = sqlite3.Row
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+    except sqlite3.Error as exc:
+        conn.close()
+        raise PolicyError(
+            f"clone state {db_path.name} is corrupted; manual repair is required"
+        ) from exc
+    if version != SCHEMA_VERSION:
+        conn.close()
+        with _meta_connection(db_path) as rw_conn:
+            yield rw_conn
+        return
+    try:
+        yield conn
+    except sqlite3.Error as exc:
+        raise PolicyError(
+            f"clone state {db_path.name} is corrupted; manual repair is required"
+        ) from exc
+    finally:
+        conn.close()
+
+
 def _read_meta(conn: sqlite3.Connection) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM meta WHERE id = 1").fetchone()
     if row is None:
@@ -348,8 +386,16 @@ def _read_meta(conn: sqlite3.Connection) -> dict[str, Any]:
 
 def load_meta(db_path: Path) -> dict[str, Any]:
     """Read only the `meta` row without scanning mapping tables or B-trees."""
-    with _meta_connection(db_path) as conn:
+    with _readonly_or_migrate(db_path) as conn:
         return _read_meta(conn)
+
+
+def load_status_summary(db_path: Path) -> tuple[dict[str, Any], int]:
+    """Read the `meta` row and `id_map` count without loading map tables."""
+    with _readonly_or_migrate(db_path) as conn:
+        meta = _read_meta(conn)
+        copied = int(conn.execute("SELECT COUNT(*) FROM id_map").fetchone()[0])
+        return meta, copied
 
 
 def update_idle_sync(db_path: Path, last_synced_at: str) -> None:

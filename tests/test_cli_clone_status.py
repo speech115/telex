@@ -181,3 +181,27 @@ def test_status_probes_a_pre_adr_0103_slot_under_its_own_file_name(capsys):
     assert entry["clone_id"] == legacy_id
     assert entry["integrity"] == "ok"
     assert entry["schema_version"] == state.statedb.SCHEMA_VERSION
+
+
+def test_status_reads_meta_and_count_without_full_state_load(capsys, monkeypatch):
+    _seed(
+        100000001,
+        111,
+        "Alpha",
+        dest=222,
+        dest_title="[Clone] Alpha",
+        cursor=5,
+        mapped=[(1, 10), (2, 20), (5, 50)],
+    )
+
+    def forbid_full_load(*args, **kwargs):
+        raise AssertionError("clone status should not call full state.load")
+
+    monkeypatch.setattr(state, "load", forbid_full_load)
+
+    code, out = _run(capsys, ["clone", "status", "--json"])
+    assert code == 0
+    (entry,) = json.loads(out)["clones"]
+    assert entry["copied"] == 3
+    assert entry["cursor"] == 5
+    assert entry["destination"]["title"] == "[Clone] Alpha"
