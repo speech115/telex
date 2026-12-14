@@ -10,7 +10,7 @@ import signal
 import threading
 
 from tgcli import output
-from tgcli.errors import CommandTimeoutError
+from tgcli.errors import CommandTimeoutError, PartialFailure
 
 GRACE = 1.0
 DRAIN_TIMEOUT = 5.0
@@ -85,6 +85,10 @@ def run(coro, timeout):
             output.note(
                 f"deadline: cancelled task did not exit within {DRAIN_TIMEOUT:g}s"
             )
+        elif not task.cancelled():
+            exc = task.exception()
+            if isinstance(exc, PartialFailure):
+                raise exc
         raise _Expired
 
     try:
