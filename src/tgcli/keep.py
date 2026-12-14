@@ -15,20 +15,17 @@ only read, so a request whose answer was lost is simply run again here.
 
 from __future__ import annotations
 
-import contextlib
-import fcntl
-import json
-import math
 import os
-import socket
 import sys
 import time
-from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING
 
 from tgcli import env
-from tgcli.config import Account, load_config, resolve_account, validate_role_name
-from tgcli.state_paths import ensure_state_dir, state_dir
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from tgcli.config import Account
 
 KEPT = frozenset(
     {
@@ -42,6 +39,20 @@ KEPT = frozenset(
         "media manifest",
     }
 )
+WARM_OFFLINE = frozenset(
+    {
+        "status",
+        "accounts list",
+        "accounts show",
+        "clone status",
+        "archive status",
+        "archive search",
+        "archive read",
+        "archive changes",
+        "archive scope",
+    }
+)
+SERVED_READS = KEPT | WARM_OFFLINE
 _KEPT_GROUPS = frozenset(cmd.split()[0] for cmd in KEPT if " " in cmd)
 _NO_DEFAULT_TIMEOUT = frozenset({"media manifest"})
 
@@ -77,34 +88,45 @@ def key(session: str, role: str | None) -> str:
 
 
 def socket_path(name: str) -> Path:
+    from tgcli.state_paths import state_dir
+
     return state_dir() / "keep" / f"{name}.sock"
 
 
 def lock_path(name: str) -> Path:
+    from tgcli.state_paths import state_dir
+
     return state_dir() / "keep" / f"{name}.lock"
 
 
 def listen_lock_path(name: str) -> Path:
+    from tgcli.state_paths import state_dir
+
     return state_dir() / "keep" / f"{name}.listen"
 
 
 def release_path(name: str) -> Path:
     """A file whose presence tells the keeper to go; it looks once a second."""
+    from tgcli.state_paths import state_dir
+
     return state_dir() / "keep" / f"{name}.release"
 
 
 def shim_meta_path() -> Path:
     """Routing metadata written by `tg-serve` for the native C shim."""
+    from tgcli.state_paths import state_dir
+
     return state_dir() / "keep" / "shim.meta"
 
 
 def fingerprint() -> str:
     """Identifies the installed code, so an updated `tg` retires an old keeper."""
-    root = Path(__file__).parent
+    root = os.path.dirname(__file__)
     marks = []
-    for path in (root, root / "__init__.py", root / "cli.py"):
+    for rel in ("", "__init__.py", "cli.py"):
+        path = os.path.join(root, rel) if rel else root
         try:
-            info = path.stat()
+            info = os.stat(path)
         except OSError:
             continue
         marks.append(f"{info.st_ino}:{info.st_mtime_ns}:{info.st_size}")
@@ -116,6 +138,8 @@ def tgcli_env() -> dict[str, str]:
 
 
 def _flock_held(path: Path) -> bool:
+    import fcntl
+
     if not path.is_file():
         return False
     try:
@@ -144,6 +168,8 @@ def listener_alive(name: str) -> bool:
 
 def _session_busy(session: str, role: str | None) -> bool:
     """True while some process holds the session lock a new keeper would need."""
+    from tgcli.state_paths import state_dir
+
     stem = session if role is None else f"{session}@{role}"
     return _flock_held(state_dir() / "sessions" / f"{stem}.lock")
 
@@ -162,6 +188,9 @@ def ask(
     took the request and stays silent past `wait` raises `ReplyTimeout`;
     closing the connection then tells it to stop the request.
     """
+    import json
+    import socket
+
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     conn.settimeout(
         REPLY_WAIT_SECONDS if wait is None else min(wait, REPLY_WAIT_SECONDS)
@@ -200,6 +229,8 @@ def release(session_file: Path) -> bool:
 
 
 def _dismiss(name: str) -> None:
+    import contextlib
+
     try:
         if ask(name, {"release": True}, wait=RELEASE_ASK_SECONDS) is not None:
             return
@@ -209,13 +240,38 @@ def _dismiss(name: str) -> None:
         release_path(name).touch()
 
 
-class Target(NamedTuple):
+class Target:
     """What `tg` needs from argv before it hands a kept command over."""
 
-    account: str | None
-    role: str | None
-    timeout: float | None
-    json: bool
+    __slots__ = ("account", "role", "timeout", "json")
+
+    def __init__(
+        self,
+        account: str | None,
+        role: str | None,
+        timeout: float | None,
+        as_json: bool,
+    ) -> None:
+        self.account = account
+        self.role = role
+        self.timeout = timeout
+        self.json = as_json
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, Target):
+            return (self.account, self.role, self.timeout, self.json) == (
+                other.account,
+                other.role,
+                other.timeout,
+                other.json,
+            )
+        return NotImplemented
+
+    def __repr__(self) -> str:
+        return (
+            f"Target(account={self.account!r}, role={self.role!r}, "
+            f"timeout={self.timeout!r}, json={self.json!r})"
+        )
 
 
 def target(argv: list[str]) -> Target | None:
@@ -252,6 +308,8 @@ def target(argv: list[str]) -> Target | None:
     if "--timeout" not in chosen and matched in _NO_DEFAULT_TIMEOUT:
         timeout: float | None = None
     else:
+        import math
+
         try:
             timeout = float(chosen.get("--timeout", DEFAULT_TIMEOUT_SECONDS))
         except ValueError:
@@ -265,6 +323,8 @@ def target(argv: list[str]) -> Target | None:
 
 def _spawn(alias: str, role: str | None, idle: int):
     import subprocess
+
+    from tgcli.state_paths import state_dir
 
     command = [sys.executable, "-m", "tgcli.serve", "--account", alias]
     if role is not None:
@@ -289,6 +349,8 @@ def _start_and_ask(
     deadline: float | None,
 ) -> dict | None:
     """Ask again under the start guard, starting a keeper when none is alive."""
+    from tgcli.state_paths import ensure_state_dir, state_dir
+
     ensure_state_dir("keep")
     with (state_dir() / "keep" / f"{name}.spawn").open("w") as guard:
         _lock_until(guard, deadline)
@@ -314,6 +376,8 @@ def _start_and_ask(
 
 
 def _lock_until(guard, deadline: float | None) -> None:
+    import fcntl
+
     while True:
         try:
             fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -343,6 +407,8 @@ def try_kept(argv: list[str]) -> int | None:
     found = target(argv)
     if found is None:
         return None
+    from tgcli.config import load_config, resolve_account, validate_role_name
+
     deadline = None if found.timeout is None else started + found.timeout
     try:
         account = resolve_account(load_config(), found.account)
@@ -393,6 +459,8 @@ def _timed_out(argv: list[str], found: Target, alias: str, started: float) -> in
 
 
 def _emit(reply: dict) -> int:
+    import contextlib
+
     sys.stderr.write(reply.get("stderr", ""))
     sys.stderr.flush()
     try:
@@ -410,6 +478,10 @@ def _emit(reply: dict) -> int:
 AUTO_UPDATE_INTERVAL_SECONDS = 600
 
 
+def _state_dir_str() -> str:
+    return os.path.expanduser(env.get("TGCLI_STATE_DIR") or "~/.local/state/tgcli")
+
+
 def _maybe_auto_update() -> None:
     if os.environ.get("TGCLI_AUTO_UPDATE") == "0":
         return
@@ -422,15 +494,15 @@ def _maybe_auto_update() -> None:
             pass
     if interval <= 0:
         return
-    root = state_dir()
-    stamp = root / "auto-update.stamp"
+    root = _state_dir_str()
+    stamp = os.path.join(root, "auto-update.stamp")
     try:
-        if time.time() - stamp.stat().st_mtime < interval:
+        if time.time() - os.stat(stamp).st_mtime < interval:
             return
     except OSError:
         pass
-    updater = root / "auto-update"
-    if not (updater.is_file() and os.access(updater, os.X_OK)):
+    updater = os.path.join(root, "auto-update")
+    if not (os.path.isfile(updater) and os.access(updater, os.X_OK)):
         return
     try:
         fd = os.open(stamp, os.O_CREAT | os.O_WRONLY, 0o600)
@@ -442,7 +514,7 @@ def _maybe_auto_update() -> None:
         import subprocess
 
         subprocess.Popen(
-            [str(updater)],
+            [updater],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

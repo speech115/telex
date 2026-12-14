@@ -9,17 +9,19 @@ the gate when a parser leaf has no entry or an entry has no leaf.
 
 from __future__ import annotations
 
-import argparse
 import importlib
-from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING
 
 from tgcli import preflight
 from tgcli.parser import command_key
 
-Predicate = Callable[[argparse.Namespace], bool]
-Hook = Callable[[argparse.ArgumentParser, argparse.Namespace], None]
+if TYPE_CHECKING:
+    import argparse
+    from collections.abc import Callable
+    from typing import Literal
+
+    Predicate = Callable[[argparse.Namespace], bool]
+    Hook = Callable[[argparse.ArgumentParser, argparse.Namespace], None]
 
 
 def _lazy_args_hook(module: str, attr: str) -> Hook:
@@ -37,7 +39,6 @@ def _never(args: argparse.Namespace) -> bool:
     return False
 
 
-@dataclass(frozen=True)
 class Command:
     """What one command needs from the lifecycle.
 
@@ -57,16 +58,43 @@ class Command:
       command owns stdout).
     """
 
-    kind: Literal["read", "local-read", "write"]
-    needs: Literal["none", "config", "network"]
-    run: Callable
-    gate: Literal["none", "telegram", "local", "handler"] = "none"
-    gated: Predicate = _always
-    deadline: float | None | Callable[[argparse.Namespace], float | None] = 60.0
-    mutation_safe: Predicate = _never
-    prepare: Hook | None = None
-    emit: Literal["data", "none"] = "data"
-    keep_mode: Literal["none", "kept"] = "none"
+    __slots__ = (
+        "kind",
+        "needs",
+        "run",
+        "gate",
+        "gated",
+        "deadline",
+        "mutation_safe",
+        "prepare",
+        "emit",
+        "keep_mode",
+    )
+
+    def __init__(
+        self,
+        *,
+        kind: Literal["read", "local-read", "write"],
+        needs: Literal["none", "config", "network"],
+        run: Callable,
+        gate: Literal["none", "telegram", "local", "handler"] = "none",
+        gated: Predicate = _always,
+        deadline: float | None | Callable[[argparse.Namespace], float | None] = 60.0,
+        mutation_safe: Predicate = _never,
+        prepare: Hook | None = None,
+        emit: Literal["data", "none"] = "data",
+        keep_mode: Literal["none", "kept"] = "none",
+    ) -> None:
+        self.kind = kind
+        self.needs = needs
+        self.run = run
+        self.gate = gate
+        self.gated = gated
+        self.deadline = deadline
+        self.mutation_safe = mutation_safe
+        self.prepare = prepare
+        self.emit = emit
+        self.keep_mode = keep_mode
 
     def default_timeout(self, args: argparse.Namespace) -> float | None:
         deadline = self.deadline

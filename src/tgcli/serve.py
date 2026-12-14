@@ -183,7 +183,7 @@ def _fast_invoke_kept_json(
         except SystemExit:
             return None
     if (
-        command_path(parser, parsed) not in keep_mod.KEPT
+        command_path(parser, parsed) not in keep_mod.SERVED_READS
         or not getattr(parsed, "json", False)
         or getattr(parsed, "verbose", False)
     ):
@@ -325,7 +325,7 @@ def _parse_for_serve(
         parsed = _quiet_parse(parser, argv)
     except (SystemExit, TgcliError):
         return None, False
-    return parsed, command_path(parser, parsed) in keep_mod.KEPT
+    return parsed, command_path(parser, parsed) in keep_mod.SERVED_READS
 
 
 def serve(
@@ -1379,13 +1379,18 @@ def _parse_kept(
 ) -> tuple[argparse.Namespace, Config] | None:
     try:
         args = _quiet_parse(parser, argv)
-        if command_path(parser, args) not in keep_mod.KEPT:
+        cmd = command_path(parser, args)
+        if cmd not in keep_mod.SERVED_READS:
             return None
         config = load_config()
-        account = resolve_account(config, getattr(args, "account", None))
+        if cmd in keep_mod.KEPT:
+            account = resolve_account(config, getattr(args, "account", None))
+            if (
+                keep_mod.key(account.session, getattr(args, "session_role", None))
+                != name
+            ):
+                return None
     except (SystemExit, TgcliError):
-        return None
-    if keep_mod.key(account.session, getattr(args, "session_role", None)) != name:
         return None
     return args, config
 

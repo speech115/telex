@@ -368,3 +368,62 @@ def test_native_shim_lazy_auto_update_detaches_throttles_and_honors_disable(
     while not marker.exists() and time.monotonic() < deadline:
         time.sleep(0.02)
     assert marker.read_text().splitlines() == ["ran"]
+
+
+def test_native_shim_serves_warm_offline_reads_without_spawning(
+    shim_bin: Path, env: Path, monkeypatch
+):
+    client = ConnectingClient(dialogs=[_dialog("Alice", 101)])
+    install(monkeypatch, client)
+    stub = _make_fallback_stub(env)
+    proc_env = {
+        **os.environ,
+        "TGCLI_CONFIG": str(env / "config.toml"),
+        "TGCLI_STATE_DIR": str(env / "state"),
+        "TGCLI_PY_BIN": str(stub),
+        "TGCLI_AUTO_UPDATE": "0",
+    }
+    proc_env.pop("TGCLI_ACCOUNT", None)
+    proc_env.pop("TGCLI_KEEP", None)
+
+    cold = subprocess.run(
+        [str(shim_bin), "--json", "accounts", "list"],
+        capture_output=True,
+        text=True,
+        env=proc_env,
+        check=False,
+    )
+    assert cold.returncode == 42
+
+    keeper = _Keeper("main").start()
+    try:
+        for argv, expected_key in [
+            (["--json", "accounts", "list"], "accounts"),
+            (["--json", "status"], "accounts"),
+            (["--json", "clone", "status"], "clones"),
+        ]:
+            hit = subprocess.run(
+                [str(shim_bin), *argv],
+                capture_output=True,
+                text=True,
+                env=proc_env,
+                check=False,
+            )
+            assert hit.returncode == 0, (argv, hit.stderr)
+            assert expected_key in json.loads(hit.stdout), argv
+
+        for write_argv in [
+            ["--json", "send", "@alice", "hi", "--preview"],
+            ["--json", "archive", "sync"],
+            ["--json", "clone", "sync", "@alice"],
+        ]:
+            miss = subprocess.run(
+                [str(shim_bin), *write_argv],
+                capture_output=True,
+                text=True,
+                env=proc_env,
+                check=False,
+            )
+            assert miss.returncode == 42, write_argv
+    finally:
+        keeper.stop()

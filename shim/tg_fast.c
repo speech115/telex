@@ -173,6 +173,28 @@ static bool is_kept_single(const char *cmd) {
            strcmp(cmd, "resolve") == 0;
 }
 
+static bool is_subcommand_group(const char *cmd) {
+    return strcmp(cmd, "media") == 0 || strcmp(cmd, "accounts") == 0 ||
+           strcmp(cmd, "clone") == 0 || strcmp(cmd, "archive") == 0;
+}
+
+static bool is_warm_offline(const char *cmd, const char *sub) {
+    if (strcmp(cmd, "status") == 0) return true;
+    if (!sub) return false;
+    if (strcmp(cmd, "accounts") == 0) {
+        return strcmp(sub, "list") == 0 || strcmp(sub, "show") == 0;
+    }
+    if (strcmp(cmd, "clone") == 0) {
+        return strcmp(sub, "status") == 0;
+    }
+    if (strcmp(cmd, "archive") == 0) {
+        return strcmp(sub, "status") == 0 || strcmp(sub, "search") == 0 ||
+               strcmp(sub, "read") == 0 || strcmp(sub, "changes") == 0 ||
+               strcmp(sub, "scope") == 0;
+    }
+    return false;
+}
+
 static bool is_value_flag(const char *flag) {
     return strcmp(flag, "--account") == 0 ||
            strcmp(flag, "--session-role") == 0 ||
@@ -230,7 +252,7 @@ static Target parse_target(int argc, char **argv) {
         } else if (arg[0] != '-') {
             if (!command) {
                 command = arg;
-            } else if (strcmp(command, "media") == 0 && !subcommand) {
+            } else if (is_subcommand_group(command) && !subcommand) {
                 subcommand = arg;
             }
         }
@@ -239,7 +261,9 @@ static Target parse_target(int argc, char **argv) {
     bool is_media_manifest =
         command && strcmp(command, "media") == 0 && subcommand &&
         strcmp(subcommand, "manifest") == 0;
-    if (!command || (!is_kept_single(command) && !is_media_manifest)) {
+    bool warm_offline = command && is_warm_offline(command, subcommand);
+    if (!command ||
+        (!is_kept_single(command) && !is_media_manifest && !warm_offline)) {
         return t;
     }
 
