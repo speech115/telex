@@ -357,6 +357,32 @@ COMMANDS: dict[str, Command] = {
         prepare=preflight.prepare_invite_create,
     ),
     "invite revoke": _write(_handler("invite_revoke"), mutation_safe=_always),
+    "members list": _read(
+        _handler("members_list"),
+        keep_mode="none",
+        prepare=preflight.limit("members list"),
+    ),
+    "members ban": _write(
+        _handler("members_ban"),
+        mutation_safe=_always,
+        prepare=preflight.bounds("until"),
+    ),
+    "members unban": _write(_handler("members_unban"), mutation_safe=_always),
+    "members admin-set": _write(
+        _handler("members_admin_set"),
+        mutation_safe=_always,
+        prepare=preflight.prepare_members_admin_set,
+    ),
+    "members admin-revoke": _write(
+        _handler("members_admin_revoke"), mutation_safe=_always
+    ),
+    "members requests": _read(
+        _handler("members_requests"),
+        keep_mode="none",
+        prepare=preflight.limit("members requests"),
+    ),
+    "members approve": _write(_handler("members_approve"), mutation_safe=_always),
+    "members reject": _write(_handler("members_reject"), mutation_safe=_always),
 }
 
 
