@@ -334,6 +334,29 @@ COMMANDS: dict[str, Command] = {
     "edit": _write(_handler("edit")),
     "delete": _write(_handler("delete")),
     "forward": _write(_handler("forward")),
+    "chat join": _write(_handler("chat_join"), mutation_safe=_always),
+    "chat leave": _write(_handler("chat_leave"), mutation_safe=_always),
+    "chat create": _write(
+        _handler("chat_create"),
+        mutation_safe=_always,
+        prepare=preflight.prepare_chat_create,
+    ),
+    "chat edit": _write(
+        _handler("chat_edit"),
+        mutation_safe=_always,
+        prepare=preflight.prepare_chat_edit,
+    ),
+    "invite list": _read(
+        _handler("invite_list"),
+        keep_mode="none",
+        prepare=preflight.limit("invite list"),
+    ),
+    "invite create": _write(
+        _handler("invite_create"),
+        mutation_safe=_always,
+        prepare=preflight.prepare_invite_create,
+    ),
+    "invite revoke": _write(_handler("invite_revoke"), mutation_safe=_always),
 }
 
 

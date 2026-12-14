@@ -530,6 +530,85 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[global_flags],
     )
     _add_event_filters(p_ev_chan)
+
+    p_chat = sub.add_parser(
+        "chat", help="Join, leave, create, or edit chats", parents=[global_flags]
+    )
+    chat_sub = p_chat.add_subparsers(dest="chat_command", required=True)
+    p_chat_join = chat_sub.add_parser(
+        "join",
+        help="Join a chat or channel by invite link or handle",
+        parents=[global_flags],
+    )
+    p_chat_join.add_argument(
+        "target", help="t.me/+hash invite link, @username, or channel reference"
+    )
+    p_chat_leave = chat_sub.add_parser(
+        "leave", help="Leave a channel or group", parents=[global_flags]
+    )
+    p_chat_leave.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_chat_create = chat_sub.add_parser(
+        "create", help="Create a channel, supergroup, or group", parents=[global_flags]
+    )
+    p_chat_create.add_argument("title", help="chat or channel title")
+    p_chat_create.add_argument(
+        "--kind",
+        choices=["channel", "supergroup", "group"],
+        default="channel",
+        help="chat type to create (default: channel)",
+    )
+    p_chat_create.add_argument("--about", default="", help="channel/supergroup bio")
+    p_chat_create.add_argument(
+        "--user",
+        dest="users",
+        action="append",
+        help="initial member to invite (repeatable; required for --kind group)",
+    )
+    p_chat_edit = chat_sub.add_parser(
+        "edit",
+        help="Update a channel or group title, description, or photo",
+        parents=[global_flags],
+    )
+    p_chat_edit.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_chat_edit.add_argument("--title", help="new chat title")
+    p_chat_edit.add_argument("--about", help="new chat description")
+    p_chat_edit.add_argument("--photo", help="path to new chat photo file")
+
+    p_invite = sub.add_parser(
+        "invite", help="Manage chat invite links", parents=[global_flags]
+    )
+    invite_sub = p_invite.add_subparsers(dest="invite_command", required=True)
+    p_inv_list = invite_sub.add_parser(
+        "list", help="List exported invite links", parents=[global_flags]
+    )
+    p_inv_list.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_inv_list.add_argument(
+        "--revoked", action="store_true", help="list revoked invites instead of active"
+    )
+    p_inv_list.add_argument("--limit", type=int, default=50)
+    p_inv_create = invite_sub.add_parser(
+        "create", help="Create a new invite link", parents=[global_flags]
+    )
+    p_inv_create.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_inv_create.add_argument("--title", help="optional label for the invite")
+    p_inv_create.add_argument("--expire", help="ISO 8601 expiration datetime")
+    p_inv_create.add_argument(
+        "--usage-limit",
+        type=int,
+        dest="usage_limit",
+        help="maximum number of uses (cannot combine with --request-needed)",
+    )
+    p_inv_create.add_argument(
+        "--request-needed",
+        action="store_true",
+        dest="request_needed",
+        help="require admin approval for join requests",
+    )
+    p_inv_revoke = invite_sub.add_parser(
+        "revoke", help="Revoke an exported invite link", parents=[global_flags]
+    )
+    p_inv_revoke.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_inv_revoke.add_argument("link", help="invite link URL to revoke")
     return parser
 
 

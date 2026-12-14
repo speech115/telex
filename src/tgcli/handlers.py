@@ -364,3 +364,69 @@ async def media_download(tg, args, account) -> dict:
         codec=args.codec,
         progress=progress,
     )
+
+
+async def chat_join(tg, args, account) -> dict:
+    from tgcli.commands import chat as chat_cmd
+
+    return await chat_cmd.join_chat(tg, args.target, account=account.alias)
+
+
+async def chat_leave(tg, args, account) -> dict:
+    from tgcli.commands import chat as chat_cmd
+
+    return await chat_cmd.leave_chat(tg, args.chat, account=account.alias)
+
+
+async def chat_create(tg, args, account) -> dict:
+    from tgcli.commands import chat as chat_cmd
+
+    return await chat_cmd.create_chat(
+        tg,
+        args.title,
+        account=account.alias,
+        kind=args.kind,
+        about=args.about,
+        users=getattr(args, "users", None),
+    )
+
+
+async def chat_edit(tg, args, account) -> dict:
+    from tgcli.commands import chat as chat_cmd
+
+    return await chat_cmd.edit_chat(
+        tg,
+        args.chat,
+        account=account.alias,
+        title=args.title,
+        about=args.about,
+        photo=args.photo,
+    )
+
+
+async def invite_list(tg, args, account) -> dict:
+    from tgcli.commands import chat as chat_cmd
+
+    return await chat_cmd.list_invites(
+        tg, args.chat, revoked=bool(args.revoked), limit=args.limit
+    )
+
+
+async def invite_create(tg, args, account) -> dict:
+    from tgcli.commands import chat as chat_cmd
+
+    return await chat_cmd.create_invite(
+        tg,
+        args.chat,
+        account=account.alias,
+        title=args.title,
+        expire_date=args.expire,
+        usage_limit=args.usage_limit,
+        request_needed=bool(args.request_needed),
+    )
+
+
+async def invite_revoke(tg, args, account) -> dict:
+    from tgcli.commands import chat as chat_cmd
+
+    return await chat_cmd.revoke_invite(tg, args.chat, args.link, account=account.alias)
