@@ -367,16 +367,18 @@ def test_atomic_replace_text_and_outbox_utf8_under_non_utf8_locale(tmp_path):
         "from telex_mcp import outbox\n"
         f"outbox.OUTBOX = Path({str(outbox_dir)!r})\n"
         f"p = Path({str(out_file)!r})\n"
-        "atomic.replace_text(p, 'привет\\n')\n"
-        "assert p.read_text(encoding='utf-8') == 'привет\\n'\n"
-        "staged = outbox.from_text('привет мир', 'note.txt')\n"
-        "assert staged.read_text(encoding='utf-8') == 'привет мир'\n"
+        "text = '\\u043f\\u0440\\u0438\\u0432\\u0435\\u0442'\n"
+        "atomic.replace_text(p, text + '\\n')\n"
+        "assert p.read_text(encoding='utf-8') == text + '\\n'\n"
+        "staged = outbox.from_text(text + '!', 'note.txt')\n"
+        "assert staged.read_text(encoding='utf-8') == text + '!'\n"
     )
     env = {
         "PATH": "/usr/bin:/bin",
         "LC_ALL": "C",
         "LANG": "C",
         "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
         "TGCLI_STATE_DIR": str(tmp_path / "state"),
     }
     proc = subprocess.run(
