@@ -131,12 +131,40 @@ def test_members_admin_set_and_revoke(config_env, monkeypatch, capsys):
     assert isinstance(fake.call_requests[-1], functions.channels.EditAdminRequest)
 
     assert (
+        main(["--json", "members", "admin-set", "@evil", "@bob", "--preset", "full"])
+        == 0
+    )
+    full_res = json.loads(capsys.readouterr().out)
+    assert "post_messages" not in full_res["rights"]
+    assert "edit_messages" not in full_res["rights"]
+
+    assert (
         main(["--json", "members", "admin-set", "-2002", "@bob", "--preset", "mod"])
         == 0
     )
+    basic_admin = json.loads(capsys.readouterr().out)
+    assert "rights" not in basic_admin
     assert isinstance(fake.call_requests[-1], functions.messages.EditChatAdminRequest)
     assert fake.call_requests[-1].is_admin is True
+
+    assert (
+        main(
+            [
+                "--json",
+                "members",
+                "ban",
+                "-2002",
+                "@bob",
+                "--until",
+                "2027-01-01T00:00:00Z",
+            ]
+        )
+        == 2
+    )
     capsys.readouterr()
+
+    assert main(["--json", "members", "ban", "-2002", "@bob"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "kicked"
 
     assert main(["--json", "members", "admin-set", "@evil", "@bob"]) == 1
     capsys.readouterr()

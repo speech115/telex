@@ -113,13 +113,21 @@ def _participant_role(participant: Any) -> tuple[str, str | None]:
     return "member", None
 
 
+_MEGAGROUP_FORBIDDEN_PRESET_RIGHTS = frozenset({"post_messages", "edit_messages"})
+
+
 def resolve_admin_rights(
-    *, preset: str | None = None, flags: dict[str, bool] | None = None
+    *,
+    preset: str | None = None,
+    flags: dict[str, bool] | None = None,
+    megagroup: bool = False,
 ) -> dict[str, bool]:
     """Compute explicit ChatAdminRights kwargs from an optional preset and flags."""
     rights: dict[str, bool] = {}
     if preset is not None:
         for field in ADMIN_PRESETS[preset]:
+            if megagroup and field in _MEGAGROUP_FORBIDDEN_PRESET_RIGHTS:
+                continue
             rights[field] = True
     for field, enabled in (flags or {}).items():
         if enabled and field in ADMIN_RIGHT_FIELDS:
@@ -173,6 +181,10 @@ async def ban_member(
 ) -> dict[str, Any]:
     """Ban or kick a user from a channel or group."""
     chat_entity, chat_peer = await _resolve_chat(tg, chat)
+    if isinstance(chat_peer, types.InputPeerChat) and until is not None:
+        raise PolicyError(
+            "members ban --until applies to channels and supergroups only"
+        )
     user_entity, user_peer, input_user = await _resolve_user(tg, user)
     chat_summary = _chat_summary(chat_entity)
     user_summary = _user_summary(user_entity)
@@ -186,6 +198,7 @@ async def ban_member(
             "delete_messages": delete_messages,
         },
     )
+    status = "banned"
     try:
         if isinstance(chat_peer, types.InputPeerChannel):
             channel = types.InputChannel(chat_peer.channel_id, chat_peer.access_hash)
@@ -199,12 +212,16 @@ async def ban_member(
                 )
             )
             if delete_messages:
-                await tg(
-                    functions.channels.DeleteParticipantHistoryRequest(
-                        channel=channel, participant=user_peer
+                for _ in range(50):
+                    del_res = await tg(
+                        functions.channels.DeleteParticipantHistoryRequest(
+                            channel=channel, participant=user_peer
+                        )
                     )
-                )
+                    if not getattr(del_res, "offset", 0):
+                        break
         else:
+            status = "kicked"
             await tg(
                 functions.messages.DeleteChatUserRequest(
                     chat_id=chat_peer.chat_id,
@@ -217,9 +234,9 @@ async def ban_member(
     safety.append_audit(
         "members-ban-result",
         account,
-        {"chat": chat_summary, "user": user_summary, "status": "banned"},
+        {"chat": chat_summary, "user": user_summary, "status": status},
     )
-    return {"chat": chat_summary, "user": user_summary, "status": "banned"}
+    return {"chat": chat_summary, "user": user_summary, "status": status}
 
 
 async def unban_member(
@@ -266,21 +283,19 @@ async def set_admin(
     """Grant administrator rights to a user in a channel or group."""
     chat_entity, chat_peer = await _resolve_chat(tg, chat)
     user_entity, _, input_user = await _resolve_user(tg, user)
-    rights = resolve_admin_rights(preset=preset, flags=flags)
+    is_channel = isinstance(chat_peer, types.InputPeerChannel)
+    is_megagroup = bool(getattr(chat_entity, "megagroup", False))
+    rights = resolve_admin_rights(preset=preset, flags=flags, megagroup=is_megagroup)
     chat_summary = _chat_summary(chat_entity)
     user_summary = _user_summary(user_entity)
+    audit_extra = {"rights": sorted(rights), "title": title} if is_channel else {}
     safety.append_audit(
         "members-admin-set",
         account,
-        {
-            "chat": chat_summary,
-            "user": user_summary,
-            "rights": sorted(rights),
-            "title": title,
-        },
+        {"chat": chat_summary, "user": user_summary, **audit_extra},
     )
     try:
-        if isinstance(chat_peer, types.InputPeerChannel):
+        if is_channel:
             await tg(
                 functions.channels.EditAdminRequest(
                     channel=types.InputChannel(
@@ -304,13 +319,15 @@ async def set_admin(
         account,
         {"chat": chat_summary, "user": user_summary, "status": "admin"},
     )
-    return {
+    result: dict[str, Any] = {
         "chat": chat_summary,
         "user": user_summary,
         "status": "admin",
-        "rights": sorted(rights),
-        "title": title,
     }
+    if is_channel:
+        result["rights"] = sorted(rights)
+        result["title"] = title
+    return result
 
 
 async def revoke_admin(
