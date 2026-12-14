@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import re
 import sys
 import threading
 from collections.abc import Generator
@@ -88,25 +89,24 @@ def redirect_stdin(stream: IO[str]) -> contextlib.AbstractContextManager[None]:
     return _redirect("stdin", stream)
 
 
-_CONTROLS = dict.fromkeys(
-    [*range(0x00, 0x20), 0x7F, *range(0x80, 0xA0)],
-    None,
-)
-
-_NOTE_CONTROLS = {k: v for k, v in _CONTROLS.items() if k != 0x0A}
+_CONTROLS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_NOTE_CONTROLS_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
+_JSON_CONTROLS_RE = re.compile(r"[\x7f-\x9f]")
+_JSON_CONTROL_ESCAPES = {chr(code): f"\\u{code:04x}" for code in range(0x7F, 0xA0)}
 
 
-_JSON_CONTROL_ESCAPES = {code: f"\\u{code:04x}" for code in range(0x7F, 0xA0)}
+def _escape_json_control(match: re.Match[str]) -> str:
+    return _JSON_CONTROL_ESCAPES[match.group(0)]
 
 
 def _json_line(data) -> str:
     text = json.dumps(data, ensure_ascii=False, default=str, separators=(",", ":"))
-    return text.translate(_JSON_CONTROL_ESCAPES) + "\n"
+    return _JSON_CONTROLS_RE.sub(_escape_json_control, text) + "\n"
 
 
 def sanitize(text: str) -> str:
     """Drop C0/C1 control characters from Telegram-controlled text."""
-    return text.translate(_CONTROLS)
+    return _CONTROLS_RE.sub("", text)
 
 
 def emit_json(data) -> None:
@@ -117,12 +117,12 @@ def emit_json(data) -> None:
 def emit_readable(data) -> None:
     """The same document as `--json`, indented for a person to read."""
     text = json.dumps(data, ensure_ascii=False, default=str, indent=2)
-    sys.stdout.write(text.translate(_JSON_CONTROL_ESCAPES) + "\n")
+    sys.stdout.write(_JSON_CONTROLS_RE.sub(_escape_json_control, text) + "\n")
     sys.stdout.flush()
 
 
 def note(message: str) -> None:
-    cleaned = mask_phones_in_text(message).translate(_NOTE_CONTROLS)
+    cleaned = _NOTE_CONTROLS_RE.sub("", mask_phones_in_text(message))
     sys.stderr.write(cleaned + "\n")
 
 
