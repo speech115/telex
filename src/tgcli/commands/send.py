@@ -281,6 +281,7 @@ async def send_message(
             "file_names": [p.name for p in paths],
         }
         if schedule is not None:
+            result["scheduled"] = True
             result["schedule_date"] = schedule.isoformat()
         return result
 
@@ -349,6 +350,7 @@ async def send_message(
     if paths:
         result["file_name"] = paths[0].name
     if schedule is not None:
+        result["scheduled"] = True
         result["schedule_date"] = schedule.isoformat()
     if poll is not None:
         result["poll"] = poll

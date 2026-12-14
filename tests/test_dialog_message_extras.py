@@ -171,12 +171,16 @@ def test_react_pin_vote_and_bot_click(config_env, monkeypatch, capsys):
     assert main(["--json", "bot", "click", "@chan", "11", "--button", "Pay now"]) == 0
     clicked = json.loads(capsys.readouterr().out)
     assert clicked["status"] == "ok"
-    assert clicked["message"] == "Paid"
+    assert clicked["callback_message"] == "Paid"
 
     assert main(["--json", "bot", "click", "@chan", "11", "--index", "1"]) == 0
     url_btn = json.loads(capsys.readouterr().out)
     assert url_btn["kind"] == "url"
-    assert url_btn["url"] == "https://example.com"
+    assert url_btn["callback_url"] == "https://example.com"
+
+    assert main(["--json", "bot", "click", "@chan", "11", "--data-hex", "706179"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "ok"
+    assert fake.call_requests[-1].data == b"pay"
 
     assert main(["--json", "bot", "click", "@chan", "11", "--data", "slow"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "timeout"
@@ -285,6 +289,7 @@ def test_send_album_schedule_poll_and_comments_and_profile(
     album = json.loads(capsys.readouterr().out)
     assert album["message_ids"] == [100, 101]
     assert album["file_names"] == ["a.jpg", "b.jpg"]
+    assert album["scheduled"] is True
     assert album["schedule_date"].startswith("2027-01-01T10:00:00")
 
     assert (
@@ -340,3 +345,21 @@ def test_send_album_schedule_poll_and_comments_and_profile(
     )
     prof = json.loads(capsys.readouterr().out)
     assert prof["updated"] == ["first_name", "bio", "username", "photo"]
+
+    assert main(["--json", "profile", "set", "--username", ""]) == 2
+    capsys.readouterr()
+
+    assert (
+        main(
+            [
+                "--json",
+                "send",
+                "@chan",
+                "past",
+                "--schedule",
+                "2020-01-01T00:00:00Z",
+            ]
+        )
+        == 2
+    )
+    capsys.readouterr()

@@ -596,7 +596,12 @@ async def vote(tg, args, account) -> dict:
     from tgcli.commands import mutate as mutate_cmd
 
     return await mutate_cmd.vote_poll(
-        tg, args.chat, args.message_id, args.options, account=account.alias
+        tg,
+        args.chat,
+        args.message_id,
+        args.options,
+        account=account.alias,
+        by_index=bool(getattr(args, "by_index", False)),
     )
 
 
@@ -611,6 +616,7 @@ async def bot_click(tg, args, account) -> dict:
         button_text=args.button,
         index=args.index,
         raw_data=args.data,
+        data_hex=getattr(args, "data_hex", None),
     )
 
 
@@ -624,5 +630,6 @@ async def profile_set(tg, args, account) -> dict:
         last_name=args.last_name,
         bio=args.bio,
         username=args.username,
+        clear_username=bool(getattr(args, "clear_username", False)),
         photo=args.photo,
     )

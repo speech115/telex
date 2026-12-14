@@ -29,10 +29,14 @@ async def resolve_discussion_target(tg, peer, msg_id: int):
         raise NotFoundError(
             f"discussion thread not found for message: {msg_id}"
         ) from None
-    messages = list(getattr(res, "messages", None) or ())
+    messages = [
+        item
+        for item in (getattr(res, "messages", None) or ())
+        if isinstance(getattr(item, "id", None), int)
+    ]
     if not messages:
         raise NotFoundError(f"discussion thread not found for message: {msg_id}")
-    root = messages[0]
+    root = min(messages, key=lambda item: item.id)
     root_peer = getattr(root, "peer_id", None)
     raw_chat_id = (
         telethon_utils.get_peer_id(root_peer, add_mark=False)
@@ -40,9 +44,13 @@ async def resolve_discussion_target(tg, peer, msg_id: int):
         else None
     )
     chats = list(getattr(res, "chats", None) or ())
-    discussion_chat = next(
-        (item for item in chats if getattr(item, "id", None) == raw_chat_id),
-        chats[0] if chats else None,
+    discussion_chat = (
+        next(
+            (item for item in chats if getattr(item, "id", None) == raw_chat_id),
+            None,
+        )
+        if raw_chat_id is not None
+        else None
     )
     if discussion_chat is None:
         raise NotFoundError(f"discussion chat not found for message: {msg_id}")
@@ -178,6 +186,8 @@ async def fetch_messages(
         else:
             found, seen = await collect()
             watermarks = None
+        if comments_of is not None:
+            seen = None
         return (found, watermarks, discussion_entity), seen
 
     try:

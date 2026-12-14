@@ -821,7 +821,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_vote.add_argument("chat", help="@username, t.me link, or dialog id")
     p_vote.add_argument("message_id", type=int)
     p_vote.add_argument(
-        "options", nargs="+", help="0-based option index or exact option text"
+        "options", nargs="+", help="exact option text (or 0-based ASCII index)"
+    )
+    p_vote.add_argument(
+        "--by-index",
+        action="store_true",
+        dest="by_index",
+        help="interpret options strictly as 0-based indices",
     )
 
     p_bot = sub.add_parser(
@@ -836,6 +842,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_bot_click.add_argument("--button", help="button text to match")
     p_bot_click.add_argument("--index", type=int, help="0-based inline button index")
     p_bot_click.add_argument("--data", help="raw UTF-8 callback data string")
+    p_bot_click.add_argument(
+        "--data-hex", dest="data_hex", help="raw hex-encoded callback data bytes"
+    )
 
     p_profile = sub.add_parser(
         "profile", help="Manage the active account's profile", parents=[global_flags]
@@ -850,6 +859,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_prof_set.add_argument("--last-name", dest="last_name")
     p_prof_set.add_argument("--bio")
     p_prof_set.add_argument("--username")
+    p_prof_set.add_argument(
+        "--clear-username",
+        dest="clear_username",
+        action="store_true",
+        help="remove the account's public username",
+    )
     p_prof_set.add_argument("--photo", help="path to profile photo file")
     return parser
 

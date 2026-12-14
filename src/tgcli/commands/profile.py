@@ -20,6 +20,7 @@ async def set_profile(
     last_name: str | None = None,
     bio: str | None = None,
     username: str | None = None,
+    clear_username: bool = False,
     photo: str | None = None,
 ) -> dict[str, Any]:
     """Update the active Telegram account's name, bio, username, or photo."""
@@ -37,6 +38,7 @@ async def set_profile(
             ("last_name", last_name),
             ("bio", bio),
             ("username", username),
+            ("clear_username", clear_username or None),
             ("photo", photo),
         )
         if value is not None
@@ -58,8 +60,8 @@ async def set_profile(
             if value is not None:
                 updated.append(name)
 
-    if username is not None:
-        cleaned = username.strip().lstrip("@")
+    if username is not None or clear_username:
+        cleaned = "" if clear_username else (username or "").strip().lstrip("@")
         try:
             await tg(functions.account.UpdateUsernameRequest(username=cleaned))
             updated.append("username")

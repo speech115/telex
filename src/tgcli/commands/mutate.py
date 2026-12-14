@@ -157,8 +157,9 @@ async def vote_poll(
     options: list[str],
     *,
     account: str,
+    by_index: bool = False,
 ) -> dict[str, Any]:
-    """Vote in a poll by 0-based answer index or exact option text."""
+    """Vote in a poll by exact option text (or 0-based ASCII index)."""
     peer = await _input_peer(tg, chat)
     message = await tg.get_messages(peer, ids=message_id)
     if message is None:
@@ -176,16 +177,16 @@ async def vote_poll(
     chosen_labels: list[str] = []
     for raw_choice in options:
         matched = None
-        if raw_choice.isdigit():
-            idx = int(raw_choice)
-            if 0 <= idx < len(answers):
-                matched = answers[idx]
-        if matched is None:
+        if not by_index:
             needle = raw_choice.strip().casefold()
             for answer in answers:
                 if _answer_text(answer).strip().casefold() == needle:
                     matched = answer
                     break
+        if matched is None and raw_choice.isascii() and raw_choice.isdigit():
+            idx = int(raw_choice)
+            if 0 <= idx < len(answers):
+                matched = answers[idx]
         if matched is None:
             raise NotFoundError(f"poll option not found: {raw_choice!r}")
         if matched.option not in chosen_bytes:
@@ -224,13 +225,19 @@ async def click_bot_button(
     button_text: str | None = None,
     index: int | None = None,
     raw_data: str | None = None,
+    data_hex: str | None = None,
 ) -> dict[str, Any]:
     """Click an inline callback button on a message."""
     peer = await _input_peer(tg, chat)
     selected_text: str | None = None
     callback_data: bytes | None = None
 
-    if raw_data is not None:
+    if data_hex is not None:
+        try:
+            callback_data = bytes.fromhex(data_hex)
+        except ValueError:
+            raise PolicyError("bot click --data-hex must be valid hex") from None
+    elif raw_data is not None:
         callback_data = raw_data.encode("utf-8")
     else:
         message = await tg.get_messages(peer, ids=message_id)
@@ -277,8 +284,14 @@ async def click_bot_button(
                 "message_id": message_id,
                 "button": selected_text,
                 "kind": "url",
-                "url": btn_url,
+                "callback_url": btn_url,
             }
+        if getattr(chosen, "requires_password", False) or getattr(
+            btn_type, "requires_password", False
+        ):
+            raise PolicyError(
+                f"button {selected_text!r} requires 2FA password confirmation"
+            )
         data = getattr(chosen, "data", None)
         if not isinstance(data, bytes):
             data = getattr(btn_type, "data", None)
@@ -315,9 +328,9 @@ async def click_bot_button(
         "message_id": message_id,
         "button": selected_text,
         "status": "ok",
-        "message": getattr(answer, "message", None),
+        "callback_message": getattr(answer, "message", None),
         "alert": bool(getattr(answer, "alert", False)),
-        "url": getattr(answer, "url", None),
+        "callback_url": getattr(answer, "url", None),
     }
     safety.append_audit(
         "bot-click-result",

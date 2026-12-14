@@ -62,15 +62,25 @@ def prepare_send(parser: argparse.ArgumentParser, args) -> None:
         parser.error("send requires TEXT, --file PATH, or --poll QUESTION")
     if getattr(args, "schedule", None) is not None:
         bounds("schedule")(parser, args)
+        if args.schedule is not None and args.schedule <= datetime.now(UTC):
+            raise PolicyError("send --schedule must be in the future")
     if getattr(args, "comments_of", None) is not None:
         if getattr(args, "topic", None) is not None:
             parser.error("send cannot combine --comments-of with --topic")
         if getattr(args, "reply_to", None) is not None:
             parser.error("send cannot combine --comments-of with --reply-to")
     if poll is not None:
-        options = getattr(args, "poll_options", None) or []
+        if not isinstance(poll, str) or not poll.strip():
+            raise PolicyError("send --poll question must be non-empty")
+        raw_options = getattr(args, "poll_options", None) or []
+        options = [item.strip() for item in raw_options]
         if len(options) < 2 or len(options) > 10:
             parser.error("send --poll requires between 2 and 10 --option values")
+        if any(not item for item in options):
+            raise PolicyError("send --option values must be non-empty")
+        if len({item.casefold() for item in options}) != len(options):
+            raise PolicyError("send --option values must be unique")
+        args.poll_options = options
         if getattr(args, "poll_quiz", False) and getattr(args, "poll_multiple", False):
             parser.error("send --poll cannot combine --quiz with --multiple")
         correct = getattr(args, "poll_correct", None)
@@ -293,19 +303,31 @@ def prepare_react(parser: argparse.ArgumentParser, args) -> None:
 
 
 def prepare_bot_click(parser: argparse.ArgumentParser, args) -> None:
-    selected = sum(x is not None for x in (args.button, args.index, args.data))
+    selected = sum(
+        x is not None for x in (args.button, args.index, args.data, args.data_hex)
+    )
     if selected != 1:
-        parser.error("bot click requires exactly one of --button, --index, or --data")
+        parser.error(
+            "bot click requires exactly one of --button, --index, --data, or --data-hex"
+        )
     if args.index is not None and args.index < 0:
         raise PolicyError("bot click --index must not be negative")
 
 
 def prepare_profile_set(parser: argparse.ArgumentParser, args) -> None:
-    if all(
+    clear_username = bool(getattr(args, "clear_username", False))
+    username = getattr(args, "username", None)
+    if clear_username and username is not None:
+        parser.error("profile set cannot combine --username with --clear-username")
+    if username is not None and not username.strip().lstrip("@"):
+        raise PolicyError(
+            "profile set --username must be non-empty; pass --clear-username to remove"
+        )
+    if not clear_username and all(
         getattr(args, field, None) is None
         for field in ("first_name", "last_name", "bio", "username", "photo")
     ):
         parser.error(
             "profile set requires at least one of --first-name, --last-name, "
-            "--bio, --username, or --photo"
+            "--bio, --username, --clear-username, or --photo"
         )
