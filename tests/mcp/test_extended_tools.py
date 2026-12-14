@@ -305,7 +305,8 @@ def test_elicitation_omits_empty_optional_strings_and_matches_card(monkeypatch):
 
     assert "Anna Smith" in bot_card
     assert "Кнопка: Pay" in bot_card
-    assert "Callback data" not in bot_card
+    assert "Данные" not in bot_card
+    assert "Данные (hex)" not in bot_card
     assert "--button=Pay" in bot_argv
     assert all(not tok.startswith(("--data", "--data-hex")) for tok in bot_argv)
     parsed = _parse_and_preflight(bot_argv, monkeypatch)
@@ -355,5 +356,43 @@ def test_elicitation_decline_blocks_extended_write_tools(monkeypatch):
             assert len(asked) == 1
             writes = [c for c in tg_calls() if f" {cli_cmd} " in f" {c} "]
             assert writes == [], f"{tool_name} executed {writes} despite decline"
+
+    asyncio.run(exercise())
+
+
+def test_empty_peer_is_rejected_with_and_without_elicitation(monkeypatch):
+    monkeypatch.delenv("TG_MCP_ELICITATION", raising=False)
+    cases = [
+        ("tg_member_action", {"action": "ban", "chat": "Anna", "user": ""}),
+        ("tg_dialog", {"action": "archive", "chat": ""}),
+        ("tg_message_action", {"action": "pin", "chat": "", "message_id": 9}),
+        ("tg_invite", {"action": "create", "chat": ""}),
+        ("tg_chat", {"action": "create", "title": "Group", "users": ["Anna", ""]}),
+        ("tg_chat", {"action": "leave", "chat": "   "}),
+        ("tg_clone", {"action": "sync", "source": "@"}),
+    ]
+
+    async def exercise():
+        for bad in ("", "   ", "@"):
+            reset_tg_calls()
+            assert tools.match_dialogs(bad) == []
+            with pytest.raises(ToolError, match="cannot be empty"):
+                await tools.chat_ref(bad, strict=True)
+
+        for tool_name, params in cases:
+            reset_tg_calls()
+            confirm._summary_cache.clear()
+            asked = []
+
+            async def accept(_ctx, req, bag=asked):
+                bag.append(req.message)
+                return ElicitResult(action="accept", content={"confirm": True})
+
+            async with live().client("auto", elicitation_callback=accept) as client:
+                res = await client.call_tool(tool_name, params)
+            assert res.is_error, f"{tool_name}({params}) must fail on empty peer"
+            assert "cannot be empty" in res.content[0].text
+            assert asked == [], f"{tool_name} elicited card for empty peer: {asked}"
+            assert tg_calls() == [], f"{tool_name} ran tg_calls: {tg_calls()}"
 
     asyncio.run(exercise())

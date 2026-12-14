@@ -648,6 +648,9 @@ async def _elicit_action(
     peers: list[tuple[str, str | None]] | None = None,
     details: list[tuple[str, Any]] | None = None,
 ) -> Elicit[Approval] | None:
+    for label, peer_query in peers or ():
+        if not peer_query or not peer_query.strip().lstrip("@"):
+            raise ToolError(f"{label}: chat reference cannot be empty")
     if not asks(ctx):
         return None
     from . import tools
@@ -660,10 +663,8 @@ async def _elicit_action(
             lines.append(f"Аккаунт: {_inline(acct, 64)}")
         refs: list[str] = []
         for label, peer_query in peers or ():
-            if not peer_query:
-                continue
             resolved_label, ref = await tools.describe_chat(
-                peer_query, strict=True, account=acct
+                str(peer_query), strict=True, account=acct
             )
             lines.append(f"{label}: {_inline(resolved_label)}")
             if ref is not None:
@@ -702,7 +703,7 @@ async def _ask_chat(
     acct = tools._resolve_account(account)
     key = action_key("chat", acct, action, chat, target, title, kind, about, users)
     peers: list[tuple[str, str | None]] = []
-    if action in ("leave", "edit") and chat:
+    if action in ("leave", "edit"):
         peers.append(("Чат", chat))
     if action == "create" and users:
         for u in users:
@@ -953,7 +954,9 @@ async def _ask_clone(
 
     acct = tools._resolve_account(account)
     key = action_key("clone", acct, action, source, replace, no_comments, all, limit)
-    peers: list[tuple[str, str | None]] = [("Источник", source)] if source else []
+    peers: list[tuple[str, str | None]] = (
+        [("Источник", source)] if (action == "init" or not all) else []
+    )
     return await _elicit_action(
         ctx,
         key=key,

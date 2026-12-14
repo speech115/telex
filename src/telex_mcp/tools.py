@@ -338,10 +338,13 @@ async def chat_ref(
     Returns the ref and, when the name matched several dialogs, a note. Reads take
     the most recent match; strict callers (sending) get an error listing candidates."""
     acct = _resolve_account(account)
-    if chat.strip().casefold() in SELF:
+    stripped = chat.strip()
+    if not stripped or not stripped.lstrip("@"):
+        raise ToolError("chat reference cannot be empty")
+    if stripped.casefold() in SELF:
         return "me", None
-    if REF.match(chat.strip()):
-        return chat.strip(), None
+    if REF.match(stripped):
+        return stripped, None
     cached_at, _ = _dialogs_cache(acct)
     if time.time() - cached_at > DIALOG_CACHE_S:
         await refresh_dialogs(account=acct, min_age=DIALOG_CACHE_S)
@@ -412,6 +415,8 @@ async def warm_up() -> None:
 def match_dialogs(chat: str, *, account: str | None = None) -> list[dict]:
     """Match dialogs by exact name/username, then word prefix, else substring."""
     wanted = _norm(chat).lstrip("@")
+    if not wanted:
+        return []
     _, rows = _dialogs_cache(account)
     names = [
         (d, _norm(d.get("name") or ""), _norm(d.get("username") or "")) for d in rows
@@ -470,6 +475,8 @@ async def describe_chat(
     """Resolve a chat reference to display name and tgcli ref for confirmation."""
     acct = _resolve_account(account)
     stripped = chat.strip()
+    if not stripped or not stripped.lstrip("@"):
+        return stripped, None
     if stripped.casefold() in SELF:
         return "Избранное", "me"
     if REF.match(stripped):
