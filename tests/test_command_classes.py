@@ -140,3 +140,19 @@ def test_kept_commands_match_registry_keep_mode_and_native_shim():
         group, sub = cmd.split()
         assert f'strcmp(command, "{group}")' in shim_src
         assert f'strcmp(subcommand, "{sub}")' in shim_src
+
+    assert keep.WARM_OFFLINE <= set(COMMANDS)
+    assert all(COMMANDS[key].kind == "local-read" for key in keep.WARM_OFFLINE)
+    warm_body = _c_body("is_warm_offline(")
+    c_warm: set[str] = set()
+    for m in re.finditer(
+        r'if\s*\(strcmp\(cmd,\s*"([^"]+)"\)\s*==\s*0\)\s*return true;', warm_body
+    ):
+        c_warm.add(m.group(1))
+    for m in re.finditer(
+        r'if\s*\(strcmp\(cmd,\s*"([^"]+)"\)\s*==\s*0\)\s*\{([^}]+)\}', warm_body
+    ):
+        group, block = m.group(1), m.group(2)
+        for sub in re.findall(r'strcmp\(sub,\s*"([^"]+)"\)', block):
+            c_warm.add(f"{group} {sub}")
+    assert c_warm == set(keep.WARM_OFFLINE)

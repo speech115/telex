@@ -33,7 +33,7 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -183,7 +183,7 @@ def _fast_invoke_kept_json(
         except SystemExit:
             return None
     if (
-        command_path(parser, parsed) not in keep_mod.KEPT
+        command_path(parser, parsed) not in keep_mod.SERVED_READS
         or not getattr(parsed, "json", False)
         or getattr(parsed, "verbose", False)
     ):
@@ -325,7 +325,7 @@ def _parse_for_serve(
         parsed = _quiet_parse(parser, argv)
     except (SystemExit, TgcliError):
         return None, False
-    return parsed, command_path(parser, parsed) in keep_mod.KEPT
+    return parsed, command_path(parser, parsed) in keep_mod.SERVED_READS
 
 
 def serve(
@@ -418,10 +418,25 @@ def _wait_pending(pending: set[Any], lock: threading.Lock) -> None:
 
 KEEP_BUSY = 75
 KEEP_MAX_WORKERS = 4
+WARM_OFFLINE_MAX_WORKERS = 2
 SLEEP_SKEW_SECONDS = 5.0
 REQUEST_WAIT_SECONDS = 5.0
 RELEASE_POLL_SECONDS = 1.0
 _DECLINED = {"declined": True}
+_KEEPER_LIMITS: threading.local = threading.local()
+
+
+@contextlib.contextmanager
+def _keeper_limits(
+    offline_slots: threading.Semaphore | None,
+    on_kept: Callable[[], None] | None,
+) -> Generator[None]:
+    prev = getattr(_KEEPER_LIMITS, "current", None)
+    _KEEPER_LIMITS.current = (offline_slots, on_kept)
+    try:
+        yield
+    finally:
+        _KEEPER_LIMITS.current = prev
 
 
 def _shim_meta_text(config: Config) -> str:
@@ -585,7 +600,9 @@ class _Keeper:
         self.mark = keep_mod.fingerprint()
         self.lock = threading.Lock()
         self.wall, self.mono = started or (time.time(), time.monotonic())
+        self.idle_mono = self.mono
         self.in_flight = 0
+        self.offline_slots = threading.BoundedSemaphore(WARM_OFFLINE_MAX_WORKERS)
         self.stopping = threading.Event()
         self.wake_r, self.wake_w = os.pipe()
         self.tick_thread: threading.Thread | None = None
@@ -620,12 +637,17 @@ class _Keeper:
         with self.lock:
             self.wall, self.mono = time.time(), time.monotonic()
 
+    def _touch_kept(self) -> None:
+        now_wall, now_mono = time.time(), time.monotonic()
+        with self.lock:
+            self.wall, self.mono, self.idle_mono = now_wall, now_mono, now_mono
+
     def _poll_timeout(self, idle: float) -> float | None:
         """How long to wait for a caller, or None when the keeper must go."""
         with self.lock:
             busy = self.in_flight > 0
-            wall, mono = self.wall, self.mono
-        left = idle - (time.monotonic() - mono)
+            wall, mono, idle_mono = self.wall, self.mono, self.idle_mono
+        left = idle - (time.monotonic() - idle_mono)
         if (not busy and left <= 0) or keep_mod.release_path(self.name).exists():
             return None
         if self.listener is not None and not self._listen_step(
@@ -701,7 +723,11 @@ class _Keeper:
 
     def _answer(self, conn: socket.socket, request: object) -> tuple[dict | None, bool]:
         try:
-            with loop.cancellable() as token, _cancel_on_hangup(conn, token):
+            with (
+                loop.cancellable() as token,
+                _cancel_on_hangup(conn, token),
+                _keeper_limits(self.offline_slots, self._touch_kept),
+            ):
                 return answer(request, self.parser, self.name, self.mark)
         except KeyboardInterrupt:
             return None, False
@@ -1343,8 +1369,8 @@ def answer(
     """The reply to one keeper request, and whether the keeper must exit.
 
     A request is declined, for the caller to run itself, unless it is a
-    `keep.KEPT` command for the held session from the same installed code and
-    the same config and state directory.
+    `keep.SERVED_READS` command from the same installed code and the same
+    config and state directory (`keep.KEPT` must also match the held session).
     """
     if not isinstance(request, dict):
         return _DECLINED, False
@@ -1363,31 +1389,57 @@ def answer(
         return _DECLINED, False
     if any(env.get(n) != os.environ.get(n) for n in keep_mod.SHARED_ENV):
         return _DECLINED, False
+    limits = getattr(_KEEPER_LIMITS, "current", None)
+    offline_slots, on_kept = limits if limits is not None else (None, None)
     with env_mod.override(env):
         matched = _parse_kept(parser, argv, name)
         if matched is None:
             return _DECLINED, False
-        parsed, config = matched
-        fast = _fast_invoke_kept_json(argv, parser, parsed=parsed, config=config)
-        if fast is not None:
-            return fast, False
-        return invoke(argv, parser), False
+        parsed, config, cmd = matched
+        if cmd in keep_mod.WARM_OFFLINE:
+            if offline_slots is not None and not offline_slots.acquire(blocking=False):
+                return _DECLINED, False
+            try:
+                fast = _fast_invoke_kept_json(
+                    argv, parser, parsed=parsed, config=config
+                )
+                if fast is not None:
+                    return fast, False
+                return invoke(argv, parser), False
+            finally:
+                if offline_slots is not None:
+                    offline_slots.release()
+        if on_kept is not None:
+            on_kept()
+        try:
+            fast = _fast_invoke_kept_json(argv, parser, parsed=parsed, config=config)
+            if fast is not None:
+                return fast, False
+            return invoke(argv, parser), False
+        finally:
+            if on_kept is not None:
+                on_kept()
 
 
 def _parse_kept(
     parser: argparse.ArgumentParser, argv: list[str], name: str
-) -> tuple[argparse.Namespace, Config] | None:
+) -> tuple[argparse.Namespace, Config, str] | None:
     try:
         args = _quiet_parse(parser, argv)
-        if command_path(parser, args) not in keep_mod.KEPT:
+        cmd = command_path(parser, args)
+        if cmd not in keep_mod.SERVED_READS:
             return None
         config = load_config()
-        account = resolve_account(config, getattr(args, "account", None))
+        if cmd in keep_mod.KEPT:
+            account = resolve_account(config, getattr(args, "account", None))
+            if (
+                keep_mod.key(account.session, getattr(args, "session_role", None))
+                != name
+            ):
+                return None
     except (SystemExit, TgcliError):
         return None
-    if keep_mod.key(account.session, getattr(args, "session_role", None)) != name:
-        return None
-    return args, config
+    return args, config, cmd
 
 
 def _reply(replies: IO[str], payload: dict) -> None:

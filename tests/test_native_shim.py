@@ -368,3 +368,205 @@ def test_native_shim_lazy_auto_update_detaches_throttles_and_honors_disable(
     while not marker.exists() and time.monotonic() < deadline:
         time.sleep(0.02)
     assert marker.read_text().splitlines() == ["ran"]
+
+
+def test_native_shim_serves_warm_offline_reads_without_spawning(
+    shim_bin: Path, env: Path, monkeypatch
+):
+    client = ConnectingClient(dialogs=[_dialog("Alice", 101)])
+    install(monkeypatch, client)
+    stub = _make_fallback_stub(env)
+    proc_env = {
+        **os.environ,
+        "TGCLI_CONFIG": str(env / "config.toml"),
+        "TGCLI_STATE_DIR": str(env / "state"),
+        "TGCLI_PY_BIN": str(stub),
+        "TGCLI_AUTO_UPDATE": "0",
+    }
+    proc_env.pop("TGCLI_ACCOUNT", None)
+    proc_env.pop("TGCLI_KEEP", None)
+
+    cold = subprocess.run(
+        [str(shim_bin), "--json", "accounts", "list"],
+        capture_output=True,
+        text=True,
+        env=proc_env,
+        check=False,
+    )
+    assert cold.returncode == 42
+
+    keeper = _Keeper("main").start()
+    try:
+        for argv, expected_key in [
+            (["--json", "accounts", "list"], "accounts"),
+            (["--json", "status"], "accounts"),
+            (["--json", "clone", "status"], "clones"),
+        ]:
+            hit = subprocess.run(
+                [str(shim_bin), *argv],
+                capture_output=True,
+                text=True,
+                env=proc_env,
+                check=False,
+            )
+            assert hit.returncode == 0, (argv, hit.stderr)
+            assert expected_key in json.loads(hit.stdout), argv
+
+        for write_argv in [
+            ["--json", "send", "@alice", "hi", "--preview"],
+            ["--json", "archive", "sync"],
+            ["--json", "clone", "sync", "@alice"],
+        ]:
+            miss = subprocess.run(
+                [str(shim_bin), *write_argv],
+                capture_output=True,
+                text=True,
+                env=proc_env,
+                check=False,
+            )
+            assert miss.returncode == 42, write_argv
+    finally:
+        keeper.stop()
+
+
+def test_warm_offline_registry_parity_and_immutability():
+    from tgcli import registry
+
+    assert keep.WARM_OFFLINE <= set(registry.COMMANDS)
+    for cmd in keep.WARM_OFFLINE:
+        assert registry.COMMANDS[cmd].kind == "local-read", cmd
+    assert "archive list" in keep.WARM_OFFLINE
+    assert "archive changes" not in keep.WARM_OFFLINE
+    assert "archive scope" not in keep.WARM_OFFLINE
+    with pytest.raises(AttributeError):
+        registry.COMMANDS["status"].kind = "write"  # type: ignore[misc]
+    t = keep.Target("main", None, 60.0, True)
+    assert hash(t) == hash(keep.Target("main", None, 60.0, True))
+    with pytest.raises(AttributeError):
+        t.account = "other"  # type: ignore[misc]
+
+
+def test_native_shim_warm_offline_falls_back_on_stalled_keeper(shim_bin: Path):
+    tmp = Path(tempfile.mkdtemp(prefix="tgwto"))
+    try:
+        state = tmp / "st"
+        keep_dir = state / "keep"
+        keep_dir.mkdir(parents=True)
+        sock_path = keep_dir / "main.sock"
+        (keep_dir / "shim.meta").write_text(
+            f"default=main\nalias:main=main\npython={tmp / 'fb.sh'}\n"
+            f"py_root={tmp / 'missing'}\nfingerprint=fp-test\n"
+        )
+        fallback = tmp / "fb.sh"
+        fallback.write_text('#!/bin/sh\necho "FALLBACK:$*"\nexit 42\n')
+        os.chmod(fallback, 0o755)
+        release = threading.Event()
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(sock_path))
+        srv.listen(4)
+
+        def stall():
+            try:
+                conn, _ = srv.accept()
+                conn.recv(4096)
+                release.wait(timeout=5.0)
+                conn.close()
+            except OSError:
+                pass
+
+        t = threading.Thread(target=stall, daemon=True)
+        t.start()
+        try:
+            proc = subprocess.run(
+                [str(shim_bin), "--timeout", "0.2", "--json", "status"],
+                capture_output=True,
+                text=True,
+                env={
+                    **os.environ,
+                    "TGCLI_STATE_DIR": str(state),
+                    "TGCLI_PY_BIN": str(fallback),
+                    "TGCLI_AUTO_UPDATE": "0",
+                },
+                timeout=5.0,
+            )
+            assert proc.returncode == 42
+            assert proc.stdout.strip() == "FALLBACK:--timeout 0.2 --json status"
+        finally:
+            release.set()
+            srv.close()
+            t.join(timeout=2.0)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_warm_offline_does_not_extend_keeper_idle_or_starve_slots(
+    shim_bin: Path, env: Path, monkeypatch
+):
+    from tgcli.parser import build_parser
+
+    parser = build_parser()
+    slots = threading.BoundedSemaphore(1)
+    assert slots.acquire(blocking=False)
+    try:
+        with serve._keeper_limits(slots, None):
+            reply, stop = serve.answer(
+                {
+                    "argv": ["--json", "status"],
+                    "env": {
+                        "TGCLI_CONFIG": str(env / "config.toml"),
+                        "TGCLI_STATE_DIR": str(env / "state"),
+                    },
+                    "fingerprint": "fp",
+                },
+                parser,
+                "main",
+                "fp",
+            )
+        assert reply == serve._DECLINED and stop is False
+    finally:
+        slots.release()
+
+    client = ConnectingClient(dialogs=[_dialog("Alice", 101)])
+    install(monkeypatch, client)
+    stub = _make_fallback_stub(env)
+    keeper_thread = threading.Thread(
+        target=lambda: serve.keep("main", None, 0.4), daemon=True
+    )
+    keeper_thread.start()
+    name = keep.key("main", None)
+    deadline = time.monotonic() + 5.0
+    while (
+        not (keep.socket_path(name).exists() and keep.shim_meta_path().exists())
+        and keeper_thread.is_alive()
+    ):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+    proc_env = {
+        **os.environ,
+        "TGCLI_CONFIG": str(env / "config.toml"),
+        "TGCLI_STATE_DIR": str(env / "state"),
+        "TGCLI_PY_BIN": str(stub),
+        "TGCLI_AUTO_UPDATE": "0",
+    }
+    proc_env.pop("TGCLI_ACCOUNT", None)
+    proc_env.pop("TGCLI_KEEP", None)
+    first = subprocess.run(
+        [str(shim_bin), "--json", "status"],
+        capture_output=True,
+        text=True,
+        env=proc_env,
+        check=False,
+    )
+    assert first.returncode == 0
+    for _ in range(4):
+        time.sleep(0.15)
+        subprocess.run(
+            [str(shim_bin), "--json", "status"],
+            capture_output=True,
+            text=True,
+            env=proc_env,
+            check=False,
+        )
+    keeper_thread.join(timeout=2.5)
+    assert not keeper_thread.is_alive()

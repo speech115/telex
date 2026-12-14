@@ -9,17 +9,19 @@ the gate when a parser leaf has no entry or an entry has no leaf.
 
 from __future__ import annotations
 
-import argparse
 import importlib
-from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING
 
 from tgcli import preflight
 from tgcli.parser import command_key
 
-Predicate = Callable[[argparse.Namespace], bool]
-Hook = Callable[[argparse.ArgumentParser, argparse.Namespace], None]
+if TYPE_CHECKING:
+    import argparse
+    from collections.abc import Callable
+    from typing import Literal
+
+    Predicate = Callable[[argparse.Namespace], bool]
+    Hook = Callable[[argparse.ArgumentParser, argparse.Namespace], None]
 
 
 def _lazy_args_hook(module: str, attr: str) -> Hook:
@@ -37,7 +39,6 @@ def _never(args: argparse.Namespace) -> bool:
     return False
 
 
-@dataclass(frozen=True)
 class Command:
     """What one command needs from the lifecycle.
 
@@ -57,16 +58,73 @@ class Command:
       command owns stdout).
     """
 
-    kind: Literal["read", "local-read", "write"]
-    needs: Literal["none", "config", "network"]
-    run: Callable
-    gate: Literal["none", "telegram", "local", "handler"] = "none"
-    gated: Predicate = _always
-    deadline: float | None | Callable[[argparse.Namespace], float | None] = 60.0
-    mutation_safe: Predicate = _never
-    prepare: Hook | None = None
-    emit: Literal["data", "none"] = "data"
-    keep_mode: Literal["none", "kept"] = "none"
+    __slots__ = (
+        "kind",
+        "needs",
+        "run",
+        "gate",
+        "gated",
+        "deadline",
+        "mutation_safe",
+        "prepare",
+        "emit",
+        "keep_mode",
+    )
+
+    def __init__(
+        self,
+        *,
+        kind: Literal["read", "local-read", "write"],
+        needs: Literal["none", "config", "network"],
+        run: Callable,
+        gate: Literal["none", "telegram", "local", "handler"] = "none",
+        gated: Predicate = _always,
+        deadline: float | None | Callable[[argparse.Namespace], float | None] = 60.0,
+        mutation_safe: Predicate = _never,
+        prepare: Hook | None = None,
+        emit: Literal["data", "none"] = "data",
+        keep_mode: Literal["none", "kept"] = "none",
+    ) -> None:
+        object.__setattr__(self, "kind", kind)
+        object.__setattr__(self, "needs", needs)
+        object.__setattr__(self, "run", run)
+        object.__setattr__(self, "gate", gate)
+        object.__setattr__(self, "gated", gated)
+        object.__setattr__(self, "deadline", deadline)
+        object.__setattr__(self, "mutation_safe", mutation_safe)
+        object.__setattr__(self, "prepare", prepare)
+        object.__setattr__(self, "emit", emit)
+        object.__setattr__(self, "keep_mode", keep_mode)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(f"Command is immutable: cannot set {name!r}")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError(f"Command is immutable: cannot delete {name!r}")
+
+    def _key(self) -> tuple[object, ...]:
+        return (
+            self.kind,
+            self.needs,
+            self.run,
+            self.gate,
+            self.gated,
+            self.deadline,
+            self.mutation_safe,
+            self.prepare,
+            self.emit,
+            self.keep_mode,
+        )
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            self._key() == other._key()
+            if isinstance(other, Command)
+            else NotImplemented
+        )
+
+    def __hash__(self) -> int:
+        return hash(self._key())
 
     def default_timeout(self, args: argparse.Namespace) -> float | None:
         deadline = self.deadline

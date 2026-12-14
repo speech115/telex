@@ -163,6 +163,7 @@ typedef struct {
     const char *account;
     const char *role;
     double wait_sec;
+    bool warm_offline;
     bool ok;
 } Target;
 
@@ -171,6 +172,27 @@ static bool is_kept_single(const char *cmd) {
            strcmp(cmd, "read") == 0 || strcmp(cmd, "search") == 0 ||
            strcmp(cmd, "message") == 0 || strcmp(cmd, "info") == 0 ||
            strcmp(cmd, "resolve") == 0;
+}
+
+static bool is_subcommand_group(const char *cmd) {
+    return strcmp(cmd, "media") == 0 || strcmp(cmd, "accounts") == 0 ||
+           strcmp(cmd, "clone") == 0 || strcmp(cmd, "archive") == 0;
+}
+
+static bool is_warm_offline(const char *cmd, const char *sub) {
+    if (strcmp(cmd, "status") == 0) return true;
+    if (!sub) return false;
+    if (strcmp(cmd, "accounts") == 0) {
+        return strcmp(sub, "list") == 0 || strcmp(sub, "show") == 0;
+    }
+    if (strcmp(cmd, "clone") == 0) {
+        return strcmp(sub, "status") == 0;
+    }
+    if (strcmp(cmd, "archive") == 0) {
+        return strcmp(sub, "status") == 0 || strcmp(sub, "search") == 0 ||
+               strcmp(sub, "read") == 0 || strcmp(sub, "list") == 0;
+    }
+    return false;
 }
 
 static bool is_value_flag(const char *flag) {
@@ -230,7 +252,7 @@ static Target parse_target(int argc, char **argv) {
         } else if (arg[0] != '-') {
             if (!command) {
                 command = arg;
-            } else if (strcmp(command, "media") == 0 && !subcommand) {
+            } else if (is_subcommand_group(command) && !subcommand) {
                 subcommand = arg;
             }
         }
@@ -239,11 +261,25 @@ static Target parse_target(int argc, char **argv) {
     bool is_media_manifest =
         command && strcmp(command, "media") == 0 && subcommand &&
         strcmp(subcommand, "manifest") == 0;
-    if (!command || (!is_kept_single(command) && !is_media_manifest)) {
+    bool warm_offline = command && is_warm_offline(command, subcommand);
+    if (!command ||
+        (!is_kept_single(command) && !is_media_manifest && !warm_offline)) {
         return t;
     }
 
-    if (timeout_str) {
+    t.warm_offline = warm_offline;
+    if (warm_offline) {
+        double wait = 2.0;
+        if (timeout_str) {
+            char *end = NULL;
+            double secs = strtod(timeout_str, &end);
+            if (!end || *end != '\0' || !isfinite(secs) || secs <= 0.0) {
+                return t;
+            }
+            if (secs < wait) wait = secs;
+        }
+        t.wait_sec = wait;
+    } else if (timeout_str) {
         char *end = NULL;
         double secs = strtod(timeout_str, &end);
         if (!end || *end != '\0' || !isfinite(secs) || secs <= 0.0) {
@@ -789,6 +825,9 @@ static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
         } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
             close(fd);
             free(resp.data);
+            if (t.warm_offline) {
+                return -1;
+            }
             const char *msg = has_json_flag(argc, argv)
                 ? "{\"error\": {\"code\": \"TIMEOUT\", \"message\": \"command timed out waiting for keeper\"}}\n"
                 : "error: command timed out waiting for keeper\n";
