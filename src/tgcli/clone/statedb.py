@@ -19,7 +19,12 @@ from pathlib import Path
 from typing import Any
 
 from tgcli.errors import PolicyError
-from tgcli.state_paths import create_private, ensure_parent_dir, restrict_file
+from tgcli.state_paths import (
+    connect_readonly_sqlite,
+    create_private,
+    ensure_parent_dir,
+    restrict_file,
+)
 
 SCHEMA_VERSION = 6
 
@@ -339,6 +344,11 @@ def _meta_connection(db_path: Path) -> Generator[sqlite3.Connection]:
         conn.close()
 
 
+def connect_readonly(db_path: Path, *, timeout: float = 5.0) -> sqlite3.Connection:
+    """Open an existing clone state DB read-only using a percent-encoded URI."""
+    return connect_readonly_sqlite(db_path, timeout=timeout)
+
+
 @contextmanager
 def _readonly_or_migrate(db_path: Path) -> Generator[sqlite3.Connection]:
     """Open a current-schema clone DB read-only; migrate older schemas RW."""
@@ -349,12 +359,11 @@ def _readonly_or_migrate(db_path: Path) -> Generator[sqlite3.Connection]:
             f"clone state {db_path.name} is empty; it holds no clone state"
         )
     try:
-        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+        conn = connect_readonly(db_path)
     except sqlite3.Error as exc:
         raise PolicyError(
             f"clone state {db_path.name} is corrupted; manual repair is required"
         ) from exc
-    conn.row_factory = sqlite3.Row
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
     except sqlite3.Error as exc:

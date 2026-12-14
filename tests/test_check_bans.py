@@ -249,3 +249,194 @@ def test_ban_check_rejects_direct_telegram_client_construction(tmp_path):
     assert result.returncode == 1
     assert "info.py:4 constructs TelegramClient directly" in result.stdout
     assert "info.py:4 constructs SQLiteSession directly" in result.stdout
+
+
+def test_ban_check_covers_telex_mcp_raw_sqlite_and_silent_except(tmp_path):
+    _write_minimal_tree(tmp_path)
+    mcp_mod = tmp_path / "src/telex_mcp/outbox.py"
+    mcp_mod.parent.mkdir(parents=True, exist_ok=True)
+    mcp_mod.write_text(
+        "import sqlite3\n"
+        "from telethon import TelegramClient\n"
+        "def bad(p):\n"
+        "    p.write_bytes(b'x')\n"
+        "    sqlite3.connect(f'file:{p}?mode=ro', uri=True)\n"
+        "    try:\n"
+        "        return 1\n"
+        "    except Exception:\n"
+        "        return None\n"
+    )
+
+    result = _run(tmp_path)
+
+    assert result.returncode == 1
+    assert "outbox.py:2 imports telethon inside telex_mcp" in result.stdout
+    assert "outbox.py:4 calls write_bytes" in result.stdout
+    assert "outbox.py:5 calls sqlite3.connect directly" in result.stdout
+    assert "outbox.py:8 silently swallows Exception" in result.stdout
+
+
+def test_connect_readonly_sqlite_opens_paths_with_uri_special_chars(tmp_path):
+    from tgcli.archive import schema
+    from tgcli.state_paths import connect_readonly_sqlite
+
+    weird = tmp_path / "dir#1?a%20b" / "archive.db"
+    rw = schema.connect(weird)
+    rw.close()
+
+    with contextlib.closing(connect_readonly_sqlite(weird)) as ro:
+        assert ro.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION
+
+
+def test_ban_check_closes_sqlite_suppress_and_dynamic_import_evasions(tmp_path):
+    _write_minimal_tree(tmp_path)
+    mod = tmp_path / "src/telex_mcp/evade.py"
+    mod.parent.mkdir(parents=True, exist_ok=True)
+    mod.write_text(
+        "import contextlib\n"
+        "import importlib\n"
+        "import sqlite3 as sq\n"
+        "from sqlite3 import connect\n"
+        "def bad(p, obj):\n"
+        "    sq.connect(p)\n"
+        "    sq.dbapi2.connect(p)\n"
+        "    sq.Connection(p)\n"
+        "    connect(p)\n"
+        "    importlib.import_module('telethon.tl')\n"
+        "    with contextlib.suppress(Exception):\n"
+        "        pass\n"
+        "    try:\n"
+        "        return 1\n"
+        "    except BaseException:\n"
+        "        return None\n"
+        "    try:\n"
+        "        return 2\n"
+        "    except Exception as exc:\n"
+        "        del exc\n"
+        "        obj.info('not a logger')\n"
+        "        return None\n"
+    )
+
+    result = _run(tmp_path)
+
+    assert result.returncode == 1
+    assert "evade.py:6 calls sqlite3.connect directly" in result.stdout
+    assert "evade.py:7 calls sqlite3.connect directly" in result.stdout
+    assert "evade.py:8 calls sqlite3.connect directly" in result.stdout
+    assert "evade.py:9 calls sqlite3.connect directly" in result.stdout
+    assert "evade.py:10 imports telethon inside telex_mcp" in result.stdout
+    assert "evade.py:11 silently suppresses Exception/BaseException" in result.stdout
+    assert "evade.py:15 silently swallows Exception" in result.stdout
+    assert "evade.py:19 silently swallows Exception" in result.stdout
+
+
+def test_telex_mcp_imports_never_pull_telethon():
+    repo_root = Path(__file__).parents[1]
+    mcp_files = sorted((repo_root / "src" / "telex_mcp").glob("*.py"))
+    modules = [
+        "telex_mcp" if p.stem == "__init__" else f"telex_mcp.{p.stem}"
+        for p in mcp_files
+        if p.stem != "__main__"
+    ]
+    code = (
+        "import importlib, sys\n"
+        f"for name in {modules!r}:\n"
+        "    importlib.import_module(name)\n"
+        "bad = [\n"
+        "    m for m in sys.modules if m == 'telethon' or m.startswith('telethon.')\n"
+        "]\n"
+        "assert not bad, bad\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_atomic_replace_text_and_outbox_utf8_under_non_utf8_locale(tmp_path):
+    repo_root = Path(__file__).parents[1]
+    out_file = tmp_path / "cyrillic.txt"
+    outbox_dir = tmp_path / "outbox"
+    code = (
+        "from pathlib import Path\n"
+        "from tgcli import atomic\n"
+        "from telex_mcp import outbox\n"
+        f"outbox.OUTBOX = Path({str(outbox_dir)!r})\n"
+        f"p = Path({str(out_file)!r})\n"
+        "text = '\\u043f\\u0440\\u0438\\u0432\\u0435\\u0442'\n"
+        "atomic.replace_text(p, text + '\\n')\n"
+        "assert p.read_text(encoding='utf-8') == text + '\\n'\n"
+        "staged = outbox.from_text(text + '!', 'note.txt')\n"
+        "assert staged.read_text(encoding='utf-8') == text + '!'\n"
+    )
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "LC_ALL": "C",
+        "LANG": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+        "TGCLI_STATE_DIR": str(tmp_path / "state"),
+    }
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_fast_read_overflow_before_id_falls_back_cleanly(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from tests.fakes.archive import open_archive, seed_search_corpus
+    from tgcli.archive import fast_read, store as store_mod
+    from tgcli.config import load_config
+
+    state = tmp_path / "state"
+    (state / "sessions").mkdir(parents=True)
+    (state / "sessions" / "main.session").write_bytes(b"x")
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        'default_account = "main"\n'
+        "[accounts.main]\napi_id = 1\napi_hash = 'a'\nsession = 'main'\n"
+    )
+    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    monkeypatch.setenv("TGCLI_CONFIG", str(cfg_path))
+    seed_search_corpus(monkeypatch)
+    with open_archive() as conn, conn:
+        store_mod.upsert_sync_state(
+            conn,
+            7,
+            oldest_id=1,
+            newest_id=2,
+            more=False,
+            kind="user",
+            title="Alice",
+            username="alice",
+            chat_ref="@alice",
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO account_sync(id, last_sync_at, gap_json) "
+            "VALUES (1, ?, NULL)",
+            (datetime.now(UTC).isoformat(),),
+        )
+
+    args = SimpleNamespace(
+        command="read",
+        chat="@alice",
+        limit=5,
+        before_id=10**30,
+        after_id=None,
+        since=None,
+        until=None,
+        topic=None,
+    )
+    cfg = load_config()
+    assert fast_read.try_command(args, cfg.accounts["main"], config=cfg) is None

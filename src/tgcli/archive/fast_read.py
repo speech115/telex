@@ -76,10 +76,9 @@ def _open_fresh(
     if not db_path.is_file():
         return None
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
+        conn = state_paths.connect_readonly_sqlite(db_path, timeout=2.0)
     except sqlite3.Error:
         return None
-    conn.row_factory = sqlite3.Row
     try:
         row = conn.execute(
             "SELECT last_sync_at, gap_json, pending_catchups_json "
@@ -562,6 +561,9 @@ def try_command(
             )
     except PolicyError:
         raise
-    except Exception:
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).debug("fast_read fallback: %s", exc)
         return None
     return None

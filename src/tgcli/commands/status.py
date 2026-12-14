@@ -27,7 +27,7 @@ def _archive_summary(
         return None
     try:
         with contextlib.closing(
-            sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
+            state_paths.connect_readonly_sqlite(db_path, timeout=2.0)
         ) as conn:
             sync_row = conn.execute(
                 "SELECT last_sync_at, gap_json FROM account_sync WHERE id = 1"
@@ -81,9 +81,8 @@ def _clones_summary(now: datetime) -> dict[str, int]:
         total += 1
         try:
             with contextlib.closing(
-                sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2)
+                state_paths.connect_readonly_sqlite(db_path, timeout=2.0)
             ) as conn:
-                conn.row_factory = sqlite3.Row
                 row = conn.execute(
                     "SELECT comments, discussion_linked, retry_not_before "
                     "FROM meta WHERE id = 1"

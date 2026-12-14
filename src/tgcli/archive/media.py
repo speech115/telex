@@ -80,7 +80,7 @@ def _parse_iso(raw: str | None) -> datetime | None:
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=UTC)
         return parsed.astimezone(UTC)
-    except Exception:
+    except (ValueError, TypeError):
         return None
 
 

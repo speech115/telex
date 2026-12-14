@@ -44,7 +44,7 @@ def replace_text(
         prefix=f".{path.name}-", suffix=".tmp", dir=path.parent
     )
     try:
-        with os.fdopen(fd, "w") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
             handle.write(text)
             handle.flush()
             if durable:

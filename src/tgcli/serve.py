@@ -57,7 +57,7 @@ from tgcli import (
 from tgcli.config import Account, Config, load_config, resolve_account
 from tgcli.errors import CommandTimeoutError, ConfigError, TgcliError
 from tgcli.parser import build_parser, command_path
-from tgcli.state_paths import ensure_state_dir
+from tgcli.state_paths import connect_readonly_sqlite, ensure_state_dir
 
 if TYPE_CHECKING:
     from tgcli import events as events_mod
@@ -738,9 +738,7 @@ def _archived_channels(alias: str) -> frozenset[int]:
     if not path.is_file():
         return frozenset()
     try:
-        with contextlib.closing(
-            sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
-        ) as conn:
+        with contextlib.closing(connect_readonly_sqlite(path, timeout=5.0)) as conn:
             denied = safety.denied_peers()
             return frozenset(
                 int(r[0])
@@ -758,9 +756,7 @@ def _account_user_id_from_archive(alias: str) -> int | None:
     if not path.is_file():
         return None
     try:
-        with contextlib.closing(
-            sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
-        ) as conn:
+        with contextlib.closing(connect_readonly_sqlite(path, timeout=2.0)) as conn:
             row = conn.execute(
                 "SELECT account_user_id FROM meta WHERE id = 1"
             ).fetchone()
@@ -920,10 +916,16 @@ class Listener:
         if self.clone_sync:
             self.user_id = _account_user_id_from_archive(self.alias)
             if self.user_id is None:
-                with contextlib.suppress(Exception):
+                try:
                     me = loop.run(tg.get_me())
                     if me is not None and getattr(me, "id", None) is not None:
                         self.user_id = int(me.id)
+                except Exception as exc:
+                    import logging
+
+                    logging.getLogger(__name__).debug(
+                        "listener attach self id error: %s", exc
+                    )
             self.cloned_peers = _cloned_peers_for(self.user_id)
         tg.add_event_handler(self.on_update, events.Raw)
 

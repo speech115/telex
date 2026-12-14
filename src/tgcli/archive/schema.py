@@ -10,7 +10,12 @@ from pathlib import Path
 from typing import Any
 
 from tgcli.errors import NotFoundError, PolicyError
-from tgcli.state_paths import create_private, ensure_state_dir, restrict_file
+from tgcli.state_paths import (
+    connect_readonly_sqlite,
+    create_private,
+    ensure_state_dir,
+    restrict_file,
+)
 
 SCHEMA_VERSION = 12
 DB_NAME = "archive.db"
@@ -222,6 +227,11 @@ def fold_yo(text: str) -> str:
 
 _JOURNAL_MODE = "WAL"
 _SYNCHRONOUS = "NORMAL"
+
+
+def connect_readonly(path: Path, *, timeout: float = 2.0) -> sqlite3.Connection:
+    """Open an existing archive DB read-only using a percent-encoded URI."""
+    return connect_readonly_sqlite(path, timeout=timeout)
 
 
 def connect(path: Path, *, verify: bool = True) -> sqlite3.Connection:
