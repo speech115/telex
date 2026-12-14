@@ -525,3 +525,35 @@ def test_daemon_worker_notes_a_crashed_listen(monkeypatch, capsys, tmp_path):
         shutdown_event=threading.Event(),
     )
     assert "daemon(main): stopped with error: exploded" in capsys.readouterr().err
+
+
+def test_keep_rejects_overlong_socket_path_before_publishing_sock(monkeypatch):
+    import contextlib
+    import sys
+
+    root = Path(tempfile.mkdtemp(prefix="tgl"))
+    try:
+        limit = 104 if sys.platform == "darwin" else 108
+        suffix = "/keep/main.sock"
+        pad_len = (limit + 1) - len(str(root)) - 1 - len(suffix)
+        state = root / ("a" * max(pad_len, 1))
+        (state / "sessions").mkdir(parents=True)
+        (state / "sessions" / "main.session").write_bytes(b"x")
+        cfg = root / "config.toml"
+        cfg.write_text(CONFIG)
+        monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
+        monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+
+        @contextlib.contextmanager
+        def fake_holding(*args, **kwargs):
+            yield object()
+
+        monkeypatch.setattr(serve, "_holding", fake_holding)
+        sock = keep.socket_path("main")
+        assert len(str(sock).encode()) == limit + 1
+        with pytest.raises(OSError):
+            serve.keep("main", None, 1.0)
+        assert not sock.exists()
+        assert not sock.with_suffix(".bind").exists()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

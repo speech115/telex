@@ -58,3 +58,15 @@ def test_control_escaping_and_sanitization_cover_all_c0_c1_codepoints(capsys):
     for code in range(0x7F, 0xA0):
         assert f"\\u{code:04x}" in line
     assert json.loads(line) == {"s": all_bytes}
+
+    ascii_bytes = "".join(chr(c) for c in range(0x00, 0x80))
+    assert output.sanitize(ascii_bytes) == "".join(chr(c) for c in range(0x20, 0x7F))
+    output.note(ascii_bytes)
+    assert (
+        capsys.readouterr().err
+        == "".join(chr(c) for c in range(0x00, 0x80) if c == 0x0A or 0x20 <= c < 0x7F)
+        + "\n"
+    )
+    ascii_line = output._json_line({"s": ascii_bytes})
+    assert "\x7f" not in ascii_line and "\\u007f" in ascii_line
+    assert json.loads(ascii_line) == {"s": ascii_bytes}

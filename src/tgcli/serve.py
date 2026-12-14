@@ -512,7 +512,7 @@ def keep(
             _listen_marker(name, listener is not None),
         ):
             path.unlink(missing_ok=True)
-            staging = path.with_suffix(".s")
+            staging = path.with_suffix(".bind")
             staging.unlink(missing_ok=True)
             if listener is not None:
                 listener.attach(tg, parser)
