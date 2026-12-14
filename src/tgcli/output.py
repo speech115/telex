@@ -93,19 +93,31 @@ _CONTROLS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _NOTE_CONTROLS_RE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
 _JSON_CONTROLS_RE = re.compile(r"[\x7f-\x9f]")
 _JSON_CONTROL_ESCAPES = {chr(code): f"\\u{code:04x}" for code in range(0x7F, 0xA0)}
+_ASCII_CONTROLS_TABLE = dict.fromkeys((*range(0x00, 0x20), 0x7F))
+_ASCII_NOTE_CONTROLS_TABLE = dict.fromkeys(
+    (*range(0x00, 0x0A), *range(0x0B, 0x20), 0x7F)
+)
 
 
 def _escape_json_control(match: re.Match[str]) -> str:
     return _JSON_CONTROL_ESCAPES[match.group(0)]
 
 
+def _escape_json_controls(text: str) -> str:
+    if text.isascii():
+        return text.replace("\x7f", "\\u007f")
+    return _JSON_CONTROLS_RE.sub(_escape_json_control, text)
+
+
 def _json_line(data) -> str:
     text = json.dumps(data, ensure_ascii=False, default=str, separators=(",", ":"))
-    return _JSON_CONTROLS_RE.sub(_escape_json_control, text) + "\n"
+    return _escape_json_controls(text) + "\n"
 
 
 def sanitize(text: str) -> str:
     """Drop C0/C1 control characters from Telegram-controlled text."""
+    if text.isascii():
+        return text.translate(_ASCII_CONTROLS_TABLE)
     return _CONTROLS_RE.sub("", text)
 
 
@@ -117,12 +129,17 @@ def emit_json(data) -> None:
 def emit_readable(data) -> None:
     """The same document as `--json`, indented for a person to read."""
     text = json.dumps(data, ensure_ascii=False, default=str, indent=2)
-    sys.stdout.write(_JSON_CONTROLS_RE.sub(_escape_json_control, text) + "\n")
+    sys.stdout.write(_escape_json_controls(text) + "\n")
     sys.stdout.flush()
 
 
 def note(message: str) -> None:
-    cleaned = _NOTE_CONTROLS_RE.sub("", mask_phones_in_text(message))
+    masked = mask_phones_in_text(message)
+    cleaned = (
+        masked.translate(_ASCII_NOTE_CONTROLS_TABLE)
+        if masked.isascii()
+        else _NOTE_CONTROLS_RE.sub("", masked)
+    )
     sys.stderr.write(cleaned + "\n")
 
 
