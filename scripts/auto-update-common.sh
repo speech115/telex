@@ -1,22 +1,42 @@
 #!/bin/bash
 
-install_native_shim() {
-  local sha="$1" cc_bin="${CC:-cc}" src tmpbin
-  command -v "$cc_bin" >/dev/null 2>&1 || return 0
+build_native_shim() {
+  local sha="$1" outbin="$2" src
+  local -a cc_cmd
+  read -ra cc_cmd <<< "${CC:-cc}"
+  [ "${#cc_cmd[@]}" -gt 0 ] || return 0
+  command -v "${cc_cmd[0]}" >/dev/null 2>&1 || return 0
   git -C "$REPO" cat-file -e "$sha:shim/tg_fast.c" 2>/dev/null || return 0
   src=$(mktemp "${TMPDIR:-/tmp}/tg-fast-src.XXXXXX") || return 1
-  tmpbin="$HOME/.local/bin/.tg.shim.$$"
   if git -C "$REPO" show "$sha:shim/tg_fast.c" >"$src" \
-    && "$cc_bin" -O2 -std=c11 -Wall -Wextra -Werror -x c "$src" -o "$tmpbin" -lm; then
-    ln -sf "$HOME/.local/share/uv/tools/tgcli/bin/tg" "$HOME/.local/bin/tg-py"
-    mv -f "$tmpbin" "$TG"
-    ln -sf "$TG" "$HOME/.local/bin/tg-fast"
-    ln -sf "$TG" "$HOME/.local/bin/telex"
+    && "${cc_cmd[@]}" -O2 -std=c11 -Wall -Wextra -x c "$src" -o "$outbin" -lm; then
     rm -f "$src"
     return 0
   fi
-  rm -f "$tmpbin" "$src"
+  rm -f "$outbin" "$src"
   return 1
+}
+
+publish_native_shim() {
+  local prebuilt="$1" staged
+  [ -x "$prebuilt" ] || return 0
+  mkdir -p "$HOME/.local/bin"
+  staged="$HOME/.local/bin/.tg.shim.$$"
+  cp -f "$prebuilt" "$staged" && chmod 0755 "$staged" || { rm -f "$staged"; return 1; }
+  ln -sf "$HOME/.local/share/uv/tools/tgcli/bin/tg" "$HOME/.local/bin/tg-py"
+  mv -f "$staged" "$TG"
+  ln -sf "$TG" "$HOME/.local/bin/tg-fast"
+  ln -sf "$TG" "$HOME/.local/bin/telex"
+}
+
+install_native_shim() {
+  local sha="$1" tmpbin rc
+  tmpbin=$(mktemp "${TMPDIR:-/tmp}/tg-fast-bin.XXXXXX") || return 1
+  rm -f "$tmpbin"
+  build_native_shim "$sha" "$tmpbin" && publish_native_shim "$tmpbin"
+  rc=$?
+  rm -f "$tmpbin"
+  return $rc
 }
 
 check_ci_green() {

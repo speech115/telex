@@ -34,16 +34,24 @@ else
 fi
 
 ship() {
-  local tmp rc
+  local sha="$1" prebuilt="${2:-}" tmp shim_bin rc
   tmp=$(mktemp -d) || return 1
-  git -C "$REPO" archive "$1" pyproject.toml uv.lock .python-version | tar -x -C "$tmp" \
+  shim_bin="$prebuilt"
+  if [ -z "$shim_bin" ]; then
+    shim_bin="$tmp/tg-shim"
+    if ! build_native_shim "$sha" "$shim_bin"; then
+      rm -rf "$tmp"
+      return 1
+    fi
+  fi
+  git -C "$REPO" archive "$sha" pyproject.toml uv.lock .python-version | tar -x -C "$tmp" \
     && (cd "$tmp" && "$UV_BIN" export -q --frozen --extra fast --no-hashes --no-emit-project --no-dev -o constraints.txt) \
     && "$UV_BIN" tool install -q --no-config --force --compile-bytecode --python "$(cat "$tmp/.python-version")" \
-         --constraints "$tmp/constraints.txt" "tgcli[fast] @ git+file://$REPO@$1" \
-    && install_native_shim "$1" \
-    && git -C "$REPO" show "$1:SKILL.md" >"$SKILL.tmp" && mv "$SKILL.tmp" "$SKILL" \
+         --constraints "$tmp/constraints.txt" "tgcli[fast] @ git+file://$REPO@$sha" \
+    && publish_native_shim "$shim_bin" \
+    && git -C "$REPO" show "$sha:SKILL.md" >"$SKILL.tmp" && mv "$SKILL.tmp" "$SKILL" \
     && ln -sfn "$REPO/scripts/auto-update-mac.sh" "$(dirname "$DEPLOYED")/auto-update" \
-    && echo "$1" >"$DEPLOYED"
+    && echo "$sha" >"$DEPLOYED"
   rc=$?
   rm -rf "$tmp"
   return $rc
@@ -108,11 +116,20 @@ fi
 rm -f "$SKIPS"
 
 from=${head:+$(short "$head")}
-if ! ship "$target"; then
+prebuild_dir=$(mktemp -d)
+if ! build_native_shim "$target" "$prebuild_dir/tg-shim"; then
+  rm -rf "$prebuild_dir"
+  echo "$target" >"$BAD"
+  log "update ${from:-none} -> $(short "$target") failed native shim build; marked bad, tg stays on ${from:-unknown}"
+  exit 1
+fi
+if ! ship "$target" "$prebuild_dir/tg-shim"; then
+  rm -rf "$prebuild_dir"
   [ -n "$head" ] && ship "$head"
   log "update ${from:-none} -> $(short "$target") failed to install; tg stays on ${from:-unknown}"
   exit 1
 fi
+rm -rf "$prebuild_dir"
 if why=$(smoke); then
   log "updated ${from:-none} -> $(short "$target"), smoke ok"
   exit 0

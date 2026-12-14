@@ -62,15 +62,23 @@ export_flags() {
 }
 
 ship() {
-  local sha="$1" tmp rc
+  local sha="$1" prebuilt="${2:-}" tmp shim_bin rc
   local -a extra_flags
   tmp=$(mktemp -d) || return 1
+  shim_bin="$prebuilt"
+  if [ -z "$shim_bin" ]; then
+    shim_bin="$tmp/tg-shim"
+    if ! build_native_shim "$sha" "$shim_bin"; then
+      rm -rf "$tmp"
+      return 1
+    fi
+  fi
   mapfile -t extra_flags < <(export_flags)
   git -C "$REPO" archive "$sha" pyproject.toml uv.lock .python-version | tar -x -C "$tmp" \
     && (cd "$tmp" && "$UV_BIN" export -q --frozen "${extra_flags[@]}" --no-hashes --no-emit-project --no-dev -o constraints.txt) \
     && "$UV_BIN" tool install -q --no-config --force --compile-bytecode --python "$(cat "$tmp/.python-version")" \
          --constraints "$tmp/constraints.txt" "tgcli[$EXTRAS] @ git+file://$REPO@$sha" \
-    && install_native_shim "$sha" \
+    && publish_native_shim "$shim_bin" \
     && link_mcp_bins \
     && git -C "$REPO" checkout -q "$sha" \
     && restart_services \
@@ -109,11 +117,20 @@ skip() { log "skip $(short "$target"): $*"; exit 0; }
 check_ci_green "$target" || skip "checks and test not both green yet"
 
 from=${head:+$(short "$head")}
-if ! ship "$target"; then
+prebuild_dir=$(mktemp -d)
+if ! build_native_shim "$target" "$prebuild_dir/tg-shim"; then
+  rm -rf "$prebuild_dir"
+  echo "$target" >"$BAD"
+  log "update ${from:-none} -> $(short "$target") failed native shim build; marked bad, tg stays on ${from:-unknown}"
+  exit 1
+fi
+if ! ship "$target" "$prebuild_dir/tg-shim"; then
+  rm -rf "$prebuild_dir"
   [ -n "$head" ] && ship "$head"
   log "update ${from:-none} -> $(short "$target") failed to install; tg stays on ${from:-unknown}"
   exit 1
 fi
+rm -rf "$prebuild_dir"
 if why=$(smoke); then
   log "updated ${from:-none} -> $(short "$target"), smoke ok"
   exit 0
