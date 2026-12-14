@@ -725,25 +725,42 @@ static bool has_json_flag(int argc, char **argv) {
     return false;
 }
 
-static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
-    if (!keep_enabled()) return -1;
-
+static int try_fast_path(
+    int argc, char **argv, ShimMeta *meta_out, const char **fallback_reason
+) {
     Target t = parse_target(argc, argv);
     if (!t.ok) return -1;
 
+    if (!keep_enabled()) {
+        *fallback_reason = "keep_disabled";
+        return -1;
+    }
+
     char state_dir[PATH_MAX];
-    if (!resolve_state_dir(state_dir, sizeof(state_dir))) return -1;
-    if (!load_shim_meta(state_dir, meta_out)) return -1;
+    if (!resolve_state_dir(state_dir, sizeof(state_dir))) {
+        *fallback_reason = "no_state_dir";
+        return -1;
+    }
+    if (!load_shim_meta(state_dir, meta_out)) {
+        *fallback_reason = "no_meta";
+        return -1;
+    }
 
     const char *session = lookup_session(meta_out, t.account);
-    if (!session) return -1;
+    if (!session) {
+        *fallback_reason = "no_account";
+        return -1;
+    }
 
     char sock_name[256];
     if (t.role) {
         char role_lower[128];
         lowercase_copy(role_lower, sizeof(role_lower), t.role);
         int rn = snprintf(sock_name, sizeof(sock_name), "%s@%s", session, role_lower);
-        if (rn <= 0 || (size_t)rn >= sizeof(sock_name)) return -1;
+        if (rn <= 0 || (size_t)rn >= sizeof(sock_name)) {
+            *fallback_reason = "path_too_long";
+            return -1;
+        }
     } else {
         copy_str(sock_name, sizeof(sock_name), session);
     }
@@ -758,13 +775,19 @@ static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
         state_dir,
         sock_name
     );
-    if (sn <= 0 || (size_t)sn >= sizeof(addr.sun_path)) return -1;
+    if (sn <= 0 || (size_t)sn >= sizeof(addr.sun_path)) {
+        *fallback_reason = "path_too_long";
+        return -1;
+    }
 
     char fp[256];
     if (!compute_fingerprint(meta_out->py_root, fp, sizeof(fp))) {
         copy_str(fp, sizeof(fp), meta_out->fingerprint);
     }
-    if (fp[0] == '\0') return -1;
+    if (fp[0] == '\0') {
+        *fallback_reason = "no_fingerprint";
+        return -1;
+    }
 
     Buf req = {0};
     if (!buf_append_str(&req, "{\"argv\":[")) goto fail_req;
@@ -776,6 +799,7 @@ static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
     bool first_env = true;
     for (char **ep = environ; ep && *ep; ep++) {
         if (strncmp(*ep, "TGCLI_", 6) != 0) continue;
+        if (strncmp(*ep, "TGCLI_SHIM_FALLBACK=", 20) == 0) continue;
         const char *eq = strchr(*ep, '=');
         if (!eq) continue;
         if (!first_env && !buf_append_char(&req, ',')) goto fail_req;
@@ -786,10 +810,13 @@ static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
     }
     if (!buf_append_str(&req, "},\"fingerprint\":")) goto fail_req;
     if (!buf_append_json_str(&req, fp, strlen(fp))) goto fail_req;
-    if (!buf_append_str(&req, "}\n")) goto fail_req;
+    if (!buf_append_str(&req, ",\"transport\":\"shim\"}\n")) goto fail_req;
 
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) goto fail_req;
+    if (fd < 0) {
+        *fallback_reason = "socket_failed";
+        goto fail_req;
+    }
 
     struct timeval tv;
     tv.tv_sec = (time_t)t.wait_sec;
@@ -799,10 +826,12 @@ static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
 
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         close(fd);
+        *fallback_reason = "connect_failed";
         goto fail_req;
     }
     if (!write_all(fd, req.data, req.len, NULL)) {
         close(fd);
+        *fallback_reason = "write_failed";
         goto fail_req;
     }
     free(req.data);
@@ -816,6 +845,7 @@ static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
             if (!buf_append_bytes(&resp, chunk, (size_t)n)) {
                 close(fd);
                 free(resp.data);
+                *fallback_reason = "alloc_failed";
                 return -1;
             }
         } else if (n == 0) {
@@ -826,6 +856,7 @@ static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
             close(fd);
             free(resp.data);
             if (t.warm_offline) {
+                *fallback_reason = "warm_timeout";
                 return -1;
             }
             const char *msg = has_json_flag(argc, argv)
@@ -839,6 +870,7 @@ static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
         } else {
             close(fd);
             free(resp.data);
+            *fallback_reason = "recv_failed";
             return -1;
         }
     }
@@ -846,6 +878,7 @@ static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
 
     if (!resp.data || resp.len == 0) {
         free(resp.data);
+        *fallback_reason = "empty_reply";
         return -1;
     }
 
@@ -855,6 +888,7 @@ static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
     if (!parsed || reply.declined || !reply.has_exit_code) {
         free(reply.out_buf.data);
         free(reply.err_buf.data);
+        *fallback_reason = (!parsed || !reply.has_exit_code) ? "bad_reply" : "declined";
         return -1;
     }
 
@@ -955,12 +989,18 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     ShimMeta meta;
     memset(&meta, 0, sizeof(meta));
-    int code = try_fast_path(argc, argv, &meta);
+    const char *fallback_reason = NULL;
+    int code = try_fast_path(argc, argv, &meta, &fallback_reason);
     if (code >= 0) {
         maybe_auto_update();
         return code;
     }
     maybe_auto_update();
+    if (fallback_reason) {
+        setenv("TGCLI_SHIM_FALLBACK", fallback_reason, 1);
+    } else {
+        unsetenv("TGCLI_SHIM_FALLBACK");
+    }
     if (meta.python[0] == '\0') {
         char state_dir[PATH_MAX];
         if (resolve_state_dir(state_dir, sizeof(state_dir))) {

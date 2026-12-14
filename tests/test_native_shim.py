@@ -162,6 +162,11 @@ def test_native_shim_answers_kept_dialogs_with_unicode_and_low_latency(
         assert timed.returncode == 0
         assert timed.stdout == warmup.stdout
         assert elapsed_ms < 100.0
+        rows = [
+            json.loads(line)
+            for line in (env / "state" / "invocations.jsonl").read_text().splitlines()
+        ]
+        assert rows[-1]["transport"] == "shim"
     finally:
         keeper.stop()
 
@@ -240,6 +245,19 @@ def test_native_shim_routes_account_and_role_and_falls_back_cleanly(
             check=False,
         )
         assert missing_sock.returncode == 42
+
+        env_stub = env / "env-stub.sh"
+        env_stub.write_text('#!/bin/sh\necho "FB=$TGCLI_SHIM_FALLBACK"\nexit 42\n')
+        env_stub.chmod(0o755)
+        fb = subprocess.run(
+            [str(shim_bin), "--account", "main", "--json", "dialogs"],
+            capture_output=True,
+            text=True,
+            env={**proc_env, "TGCLI_PY_BIN": str(env_stub)},
+            check=False,
+        )
+        assert fb.returncode == 42
+        assert fb.stdout.strip() == "FB=connect_failed"
     finally:
         keeper.stop()
 
