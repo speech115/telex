@@ -205,3 +205,26 @@ def prepare_invite_create(parser: argparse.ArgumentParser, args) -> None:
         raise PolicyError(
             "invite create cannot combine --usage-limit with --request-needed"
         )
+
+
+_ADMIN_FLAG_DESTS = (
+    "change_info",
+    "post_messages",
+    "edit_messages",
+    "delete_messages",
+    "ban_users",
+    "invite_users",
+    "pin_messages",
+    "add_admins",
+    "anonymous",
+    "manage_call",
+    "manage_topics",
+)
+
+
+def prepare_members_admin_set(parser: argparse.ArgumentParser, args) -> None:
+    has_flag = any(bool(getattr(args, dest, False)) for dest in _ADMIN_FLAG_DESTS)
+    if getattr(args, "preset", None) is None and not has_flag:
+        parser.error(
+            "members admin-set requires --preset (mod|full) or at least one right flag"
+        )

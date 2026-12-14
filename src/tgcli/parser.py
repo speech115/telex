@@ -609,6 +609,89 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_inv_revoke.add_argument("chat", help="@username, t.me link, or dialog id")
     p_inv_revoke.add_argument("link", help="invite link URL to revoke")
+
+    p_members = sub.add_parser(
+        "members",
+        help="Manage chat members, admins, bans, and join requests",
+        parents=[global_flags],
+    )
+    members_sub = p_members.add_subparsers(dest="members_command", required=True)
+    p_mem_list = members_sub.add_parser(
+        "list", help="List chat participants or admins", parents=[global_flags]
+    )
+    p_mem_list.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_mem_list.add_argument("--query", default="", help="search query filter")
+    p_mem_list.add_argument(
+        "--admins", action="store_true", help="list administrators only"
+    )
+    p_mem_list.add_argument("--limit", type=int, default=50)
+
+    p_mem_ban = members_sub.add_parser(
+        "ban", help="Ban or kick a user from a chat", parents=[global_flags]
+    )
+    p_mem_ban.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_mem_ban.add_argument("user", help="@username or user id")
+    p_mem_ban.add_argument("--until", help="ISO 8601 ban expiration datetime")
+    p_mem_ban.add_argument(
+        "--delete-messages",
+        action="store_true",
+        dest="delete_messages",
+        help="delete the user's message history in this chat",
+    )
+
+    p_mem_unban = members_sub.add_parser(
+        "unban", help="Lift a ban on a user", parents=[global_flags]
+    )
+    p_mem_unban.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_mem_unban.add_argument("user", help="@username or user id")
+
+    p_mem_admin = members_sub.add_parser(
+        "admin-set", help="Grant admin rights to a user", parents=[global_flags]
+    )
+    p_mem_admin.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_mem_admin.add_argument("user", help="@username or user id")
+    p_mem_admin.add_argument(
+        "--preset", choices=["mod", "full"], help="rights preset (mod or full)"
+    )
+    p_mem_admin.add_argument("--title", default="", help="custom admin rank title")
+    for flag_name, dest in (
+        ("--change-info", "change_info"),
+        ("--post-messages", "post_messages"),
+        ("--edit-messages", "edit_messages"),
+        ("--delete-messages", "delete_messages"),
+        ("--ban-users", "ban_users"),
+        ("--invite-users", "invite_users"),
+        ("--pin-messages", "pin_messages"),
+        ("--add-admins", "add_admins"),
+        ("--anonymous", "anonymous"),
+        ("--manage-call", "manage_call"),
+        ("--manage-topics", "manage_topics"),
+    ):
+        p_mem_admin.add_argument(flag_name, dest=dest, action="store_true")
+
+    p_mem_revoke = members_sub.add_parser(
+        "admin-revoke", help="Revoke admin rights from a user", parents=[global_flags]
+    )
+    p_mem_revoke.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_mem_revoke.add_argument("user", help="@username or user id")
+
+    p_mem_reqs = members_sub.add_parser(
+        "requests", help="List pending join requests", parents=[global_flags]
+    )
+    p_mem_reqs.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_mem_reqs.add_argument("--limit", type=int, default=50)
+
+    p_mem_approve = members_sub.add_parser(
+        "approve", help="Approve a pending join request", parents=[global_flags]
+    )
+    p_mem_approve.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_mem_approve.add_argument("user", help="@username or user id")
+
+    p_mem_reject = members_sub.add_parser(
+        "reject", help="Reject a pending join request", parents=[global_flags]
+    )
+    p_mem_reject.add_argument("chat", help="@username, t.me link, or dialog id")
+    p_mem_reject.add_argument("user", help="@username or user id")
     return parser
 
 

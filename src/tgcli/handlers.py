@@ -430,3 +430,84 @@ async def invite_revoke(tg, args, account) -> dict:
     from tgcli.commands import chat as chat_cmd
 
     return await chat_cmd.revoke_invite(tg, args.chat, args.link, account=account.alias)
+
+
+async def members_list(tg, args, account) -> dict:
+    from tgcli.commands import members as members_cmd
+
+    return await members_cmd.list_members(
+        tg,
+        args.chat,
+        query=args.query,
+        admins=bool(args.admins),
+        limit=args.limit,
+    )
+
+
+async def members_ban(tg, args, account) -> dict:
+    from tgcli.commands import members as members_cmd
+
+    return await members_cmd.ban_member(
+        tg,
+        args.chat,
+        args.user,
+        account=account.alias,
+        until=args.until,
+        delete_messages=bool(args.delete_messages),
+    )
+
+
+async def members_unban(tg, args, account) -> dict:
+    from tgcli.commands import members as members_cmd
+
+    return await members_cmd.unban_member(
+        tg, args.chat, args.user, account=account.alias
+    )
+
+
+async def members_admin_set(tg, args, account) -> dict:
+    from tgcli.commands import members as members_cmd
+
+    flags = {
+        field: bool(getattr(args, field, False))
+        for field in members_cmd.ADMIN_RIGHT_FIELDS
+    }
+    return await members_cmd.set_admin(
+        tg,
+        args.chat,
+        args.user,
+        account=account.alias,
+        preset=args.preset,
+        flags=flags,
+        title=args.title,
+    )
+
+
+async def members_admin_revoke(tg, args, account) -> dict:
+    from tgcli.commands import members as members_cmd
+
+    return await members_cmd.revoke_admin(
+        tg, args.chat, args.user, account=account.alias
+    )
+
+
+async def members_requests(tg, args, account) -> dict:
+    from tgcli.commands import members as members_cmd
+
+    return await members_cmd.list_join_requests(tg, args.chat, limit=args.limit)
+
+
+async def members_approve(tg, args, account) -> dict:
+    from tgcli.commands import members as members_cmd
+
+    return await members_cmd.decide_join_request(
+        tg, args.chat, args.user, approved=True, account=account.alias
+    )
+
+
+async def members_reject(tg, args, account) -> dict:
+    from tgcli.commands import members as members_cmd
+
+    return await members_cmd.decide_join_request(
+        tg, args.chat, args.user, approved=False, account=account.alias
+    )
