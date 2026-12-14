@@ -391,8 +391,9 @@ def load_meta(db_path: Path) -> dict[str, Any]:
 
 
 def load_status_summary(db_path: Path) -> tuple[dict[str, Any], int]:
-    """Read the `meta` row and `id_map` count without loading map tables."""
+    """Read the `meta` row and `id_map` count after verifying DB integrity."""
     with _readonly_or_migrate(db_path) as conn:
+        _require_integrity(conn, db_path)
         meta = _read_meta(conn)
         copied = int(conn.execute("SELECT COUNT(*) FROM id_map").fetchone()[0])
         return meta, copied
