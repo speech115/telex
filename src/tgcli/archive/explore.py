@@ -338,7 +338,12 @@ def search(
         ).fetchall()
     except sqlite3.OperationalError as exc:
         msg = str(exc).lower()
-        if "fts5" in msg or "no such column" in msg or "unterminated string" in msg:
+        if (
+            "fts5" in msg
+            or "no such column" in msg
+            or "unterminated string" in msg
+            or "unknown special query" in msg
+        ):
             raise PolicyError(
                 "archive search QUERY is not a valid FTS5 MATCH expression"
             ) from exc

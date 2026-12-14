@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from hypothesis import given, settings, strategies as st
+from hypothesis import example, given, settings, strategies as st
 from telethon import errors as telethon_errors
 from telethon.tl import types
 
@@ -195,6 +195,7 @@ def test_account_sync_cursor_is_monotonic_and_preserves_concurrent_pending(
 
 
 @given(query=st.text(min_size=1, max_size=60))
+@example(query="*")
 @settings(max_examples=60, deadline=None)
 def test_fts5_archive_search_never_raises_operational_error(query: str):
     with tempfile.TemporaryDirectory(prefix="ar-fts-") as d:
