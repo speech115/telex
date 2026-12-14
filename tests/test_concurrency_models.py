@@ -16,6 +16,8 @@ from tests.models.concurrency_models import (
 from tgcli import login_state
 from tgcli.errors import ConfigError
 
+pytestmark = pytest.mark.macos_os
+
 
 def test_login_promote_model_passes_all_interleavings():
     result = verify_login_promote()

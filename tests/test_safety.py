@@ -5,6 +5,8 @@ import pytest
 from tgcli import safety
 from tgcli.errors import PolicyError
 
+pytestmark = pytest.mark.macos_os
+
 
 @pytest.mark.parametrize(
     ("readonly", "environment"),

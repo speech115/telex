@@ -1,7 +1,11 @@
 import os
 
+import pytest
+
 from tgcli import invocations
 from tgcli.state_paths import state_dir
+
+pytestmark = pytest.mark.macos_os
 
 
 def test_invocation_journal_file_is_0600_in_0700_root(wide_umask):

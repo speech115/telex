@@ -25,6 +25,8 @@ from tgcli.archive import store as store_mod
 from tgcli.commands import archive as archive_cmd
 from tgcli.config import Account
 
+pytestmark = pytest.mark.macos_os
+
 MAIN = Account("main", 12345, "abcdef0123456789", "main")
 CHANNEL = -1001234567890
 

@@ -10,7 +10,7 @@ import pytest
 
 from tgcli import atomic
 
-pytestmark = pytest.mark.real_fsync
+pytestmark = [pytest.mark.real_fsync, pytest.mark.macos_os]
 
 
 def test_replace_text_fsyncs_the_parent_directory(tmp_path, monkeypatch):

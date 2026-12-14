@@ -31,7 +31,16 @@ from tgcli.config import Account, load_config, resolve_account, validate_role_na
 from tgcli.state_paths import ensure_state_dir, state_dir
 
 KEPT = frozenset(
-    {"dialogs", "read", "search", "message", "info", "resolve", "media manifest"}
+    {
+        "dialogs",
+        "inbox",
+        "read",
+        "search",
+        "message",
+        "info",
+        "resolve",
+        "media manifest",
+    }
 )
 _KEPT_GROUPS = frozenset(cmd.split()[0] for cmd in KEPT if " " in cmd)
 _NO_DEFAULT_TIMEOUT = frozenset({"media manifest"})

@@ -17,6 +17,8 @@ from tgcli.clone import statedb
 from tgcli.commands import accounts as accounts_cmd
 from tgcli.config import Account
 
+pytestmark = pytest.mark.macos_os
+
 
 def _mode(path: Path) -> int:
     return path.stat().st_mode & 0o777

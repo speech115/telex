@@ -14,6 +14,8 @@ from tests.conftest import SAMPLE_CONFIG as CONFIG
 from tgcli import keep, session
 from tgcli.config import Account
 
+pytestmark = pytest.mark.macos_os
+
 ROOT = Path(__file__).resolve().parent.parent
 SITE = ROOT / "tests" / "fakes" / "keep_site"
 MAIN = Account("main", 12345, "abcdef0123456789", "main")

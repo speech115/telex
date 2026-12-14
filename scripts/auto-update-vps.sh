@@ -26,23 +26,13 @@ mkdir -p "$CACHE_DIR" "$(dirname "$LOG")"
 log() { echo "$(date '+%Y-%m-%dT%H:%M:%S%z') $*" >>"$LOG"; }
 short() { git -C "$REPO" rev-parse --short "$1"; }
 
-install_native_shim() {
-  local src tmpbin
-  command -v cc >/dev/null 2>&1 || return 0
-  git -C "$REPO" cat-file -e "$1:shim/tg_fast.c" 2>/dev/null || return 0
-  src=$(mktemp) || return 0
-  tmpbin="$HOME/.local/bin/.tg.shim.$$"
-  if git -C "$REPO" show "$1:shim/tg_fast.c" >"$src" \
-    && cc -O2 -std=c11 -Wall -Wextra -Werror -x c "$src" -o "$tmpbin" -lm; then
-    ln -sf "$HOME/.local/share/uv/tools/tgcli/bin/tg" "$HOME/.local/bin/tg-py"
-    mv -f "$tmpbin" "$TG"
-    ln -sf "$TG" "$HOME/.local/bin/tg-fast"
-    ln -sf "$TG" "$HOME/.local/bin/telex"
-  else
-    rm -f "$tmpbin"
-  fi
-  rm -f "$src"
-}
+_self_path=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")
+_self_dir=$(cd "$(dirname "$_self_path")" && pwd)
+if [ -f "$_self_dir/auto-update-common.sh" ]; then
+  source "$_self_dir/auto-update-common.sh"
+else
+  source "$REPO/scripts/auto-update-common.sh"
+fi
 
 link_mcp_bins() {
   local tool_bin="$HOME/.local/share/uv/tools/tgcli/bin"
@@ -50,21 +40,6 @@ link_mcp_bins() {
     ln -sf "$tool_bin/telex-mcp" "$HOME/.local/bin/telex-mcp"
     ln -sf "$tool_bin/telex-mcp" "$HOME/.local/bin/tg-mcp"
   fi
-}
-
-check_ci_green() {
-  local sha="$1" json
-  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-    json=$(gh api "repos/speech115/telex/commits/$sha/check-runs" 2>/dev/null) || return 1
-  else
-    json=$(curl -fsSL -H "Accept: application/vnd.github+json" \
-      "https://api.github.com/repos/speech115/telex/commits/$sha/check-runs" 2>/dev/null) || return 1
-  fi
-  printf '%s' "$json" | jq -er '
-    [.check_runs[]
-      | select(.name=="checks" or .name=="test")
-      | select(.status=="completed" and .conclusion=="success")
-      | .name] | unique | length == 2' >/dev/null 2>&1
 }
 
 restart_services() {
@@ -87,15 +62,23 @@ export_flags() {
 }
 
 ship() {
-  local sha="$1" tmp rc
+  local sha="$1" prebuilt="${2:-}" tmp shim_bin rc
   local -a extra_flags
   tmp=$(mktemp -d) || return 1
+  shim_bin="$prebuilt"
+  if [ -z "$shim_bin" ]; then
+    shim_bin="$tmp/tg-shim"
+    if ! build_native_shim "$sha" "$shim_bin"; then
+      rm -rf "$tmp"
+      return 1
+    fi
+  fi
   mapfile -t extra_flags < <(export_flags)
   git -C "$REPO" archive "$sha" pyproject.toml uv.lock .python-version | tar -x -C "$tmp" \
     && (cd "$tmp" && "$UV_BIN" export -q --frozen "${extra_flags[@]}" --no-hashes --no-emit-project --no-dev -o constraints.txt) \
     && "$UV_BIN" tool install -q --no-config --force --compile-bytecode --python "$(cat "$tmp/.python-version")" \
          --constraints "$tmp/constraints.txt" "tgcli[$EXTRAS] @ git+file://$REPO@$sha" \
-    && install_native_shim "$sha" \
+    && publish_native_shim "$shim_bin" \
     && link_mcp_bins \
     && git -C "$REPO" checkout -q "$sha" \
     && restart_services \
@@ -107,13 +90,7 @@ ship() {
 
 smoke() {
   local svc
-  "$TG" --version >/dev/null || { echo "tg --version failed"; return 1; }
-  TGCLI_READONLY=1 "$TG" --json doctor 2>/dev/null | jq -e '
-    .runtime.aes == "cryptg" and
-    ([.accounts[] | (.checks, (.roles // [])[].checks) | to_entries[]
-      | select(.key != "lock_free" and .key != "authorized" and (.value | type) == "boolean") | .value] | all)' >/dev/null \
-    || { echo "tg doctor checks failed"; return 1; }
-  TGCLI_READONLY=1 "$TG" --json clone status >/dev/null 2>&1 || { echo "tg clone status failed"; return 1; }
+  smoke_core || return 1
   for svc in "${SERVICES[@]}"; do
     if systemctl --user is-enabled "$svc" >/dev/null 2>&1; then
       systemctl --user is-active --quiet "$svc" || { echo "$svc not active"; return 1; }
@@ -140,11 +117,20 @@ skip() { log "skip $(short "$target"): $*"; exit 0; }
 check_ci_green "$target" || skip "checks and test not both green yet"
 
 from=${head:+$(short "$head")}
-if ! ship "$target"; then
+prebuild_dir=$(mktemp -d)
+if ! build_native_shim "$target" "$prebuild_dir/tg-shim"; then
+  rm -rf "$prebuild_dir"
+  echo "$target" >"$BAD"
+  log "update ${from:-none} -> $(short "$target") failed native shim build; marked bad, tg stays on ${from:-unknown}"
+  exit 1
+fi
+if ! ship "$target" "$prebuild_dir/tg-shim"; then
+  rm -rf "$prebuild_dir"
   [ -n "$head" ] && ship "$head"
   log "update ${from:-none} -> $(short "$target") failed to install; tg stays on ${from:-unknown}"
   exit 1
 fi
+rm -rf "$prebuild_dir"
 if why=$(smoke); then
   log "updated ${from:-none} -> $(short "$target"), smoke ok"
   exit 0

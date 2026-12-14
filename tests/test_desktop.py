@@ -9,6 +9,8 @@ import pytest
 from tgcli import desktop
 from tgcli.errors import PolicyError
 
+pytestmark = pytest.mark.macos_os
+
 
 def test_ask_secret_hidden_false_omits_hidden_clause(monkeypatch):
     monkeypatch.setattr(desktop.sys, "platform", "darwin")

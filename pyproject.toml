@@ -43,6 +43,7 @@ testpaths = ["tests"]
 markers = [
     "real_sqlite: keep production WAL and synchronous=NORMAL SQLite pragmas",
     "real_fsync: keep real os.fsync and atomic.fsync_directory calls",
+    "macos_os: OS-dependent tests run on macOS push CI",
 ]
 
 [tool.ruff]
