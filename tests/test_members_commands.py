@@ -386,7 +386,20 @@ def test_members_add_basic_group_mid_loop_hard_error_audits_and_exits_honestly(
         assert [u["username"] for u in out["added"]] == ["alice"]
         assert [e["user"]["username"] for e in out["errors"]] == ["bob"]
         assert [u["username"] for u in out["not_attempted"]] == ["carl"]
+        if mode == "flood":
+            assert out["cause"]["code"] == "FLOOD_WAIT"
+            assert out["cause"]["retry_after"] == 300
+        else:
+            assert out["cause"]["code"] == "RUNTIME"
         result_audits = [p for ev, p in audit_events if ev == "members-add-result"]
         assert len(result_audits) == 1
         assert result_audits[0]["status"] == "partial"
         assert [u["username"] for u in result_audits[0]["added"]] == ["alice"]
+
+    assert (
+        main(
+            ["--json", "members", "add", "@grp", "@alice", "--fwd-limit", "2147483648"]
+        )
+        == 2
+    )
+    capsys.readouterr()

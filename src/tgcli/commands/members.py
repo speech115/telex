@@ -8,8 +8,9 @@ from typing import Any
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
-from tgcli import chatref, safety
+from tgcli import chatref, deadline, safety
 from tgcli.errors import (
+    CommandTimeoutError,
     NotFoundError,
     PartialFailure,
     PolicyError,
@@ -194,6 +195,37 @@ def _add_failure_cause(exc: BaseException) -> TgcliError:
     return TgcliError(str(exc))
 
 
+def _cause_payload(cause: TgcliError) -> dict[str, Any]:
+    return {"code": cause.code, "message": str(cause), **cause.details}
+
+
+def _build_partial_add(
+    *,
+    account: str,
+    chat_summary: dict[str, Any],
+    added: list[dict[str, Any]],
+    missing: list[dict[str, Any]],
+    errors_out: list[dict[str, Any]],
+    not_attempted: list[dict[str, Any]],
+    cause: TgcliError,
+) -> PartialFailure:
+    partial_payload: dict[str, Any] = {
+        "chat": chat_summary,
+        "added": added,
+        "missing_invitees": missing,
+        "errors": errors_out,
+        "not_attempted": not_attempted,
+        "cause": _cause_payload(cause),
+        "status": "partial",
+    }
+    safety.append_audit("members-add-result", account, partial_payload)
+    return PartialFailure(
+        f"members add stopped after {len(added)} addition(s): {cause}",
+        partial_payload,
+        cause=cause,
+    )
+
+
 async def _add_basic_group_members(
     tg: Any,
     chat_id: int,
@@ -231,23 +263,29 @@ async def _add_basic_group_members(
                 not_attempted = [s for s, _ in resolved[idx + 1 :]]
                 break
             continue
+        except deadline.AlarmFired:
+            if not added:
+                raise
+            raise _build_partial_add(
+                account=account,
+                chat_summary=chat_summary,
+                added=added,
+                missing=missing,
+                errors_out=errors_out,
+                not_attempted=[s for s, _ in resolved[idx:]],
+                cause=CommandTimeoutError("invocation deadline exceeded"),
+            ) from None
         except Exception as exc:
             if not added:
                 raise
             errors_out.append({"user": summary, "error": str(exc)})
-            not_attempted = [s for s, _ in resolved[idx + 1 :]]
-            partial_payload: dict[str, Any] = {
-                "chat": chat_summary,
-                "added": added,
-                "missing_invitees": missing,
-                "errors": errors_out,
-                "not_attempted": not_attempted,
-                "status": "partial",
-            }
-            safety.append_audit("members-add-result", account, partial_payload)
-            raise PartialFailure(
-                f"members add stopped after {len(added)} addition(s): {exc}",
-                partial_payload,
+            raise _build_partial_add(
+                account=account,
+                chat_summary=chat_summary,
+                added=added,
+                missing=missing,
+                errors_out=errors_out,
+                not_attempted=[s for s, _ in resolved[idx + 1 :]],
                 cause=_add_failure_cause(exc),
             ) from None
         item_missing = _missing_invitee_entries(res)

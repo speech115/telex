@@ -274,21 +274,25 @@ async def tg(*argv: str | int | None, account: str | None = None) -> dict | list
         code, result, err = raw_res
     else:
         async with _fallback_lock(acct):
-            code, out, err = await run_process(args, account=acct)
+            code, stdout, err = await run_process(args, account=acct)
         try:
-            result = json.loads(out) if out.strip() else {}
+            result = json.loads(stdout) if stdout.strip() else {}
         except json.JSONDecodeError:
-            result = {"output": out.decode(errors="replace")}
+            result = {"output": stdout.decode(errors="replace")}
     if code:
         error = result.get("error") if isinstance(result, dict) else None
         detail = err.decode(errors="replace").strip()
         if isinstance(error, dict) and error.get("code") == "USAGE" and detail:
             error = {**error, "detail": detail.splitlines()[-1][:300]}
-        raise ToolError(
-            json.dumps(error, ensure_ascii=False)
-            if error
-            else detail[-800:] or f"tg exit {code}"
-        )
+        if error:
+            raise ToolError(json.dumps(error, ensure_ascii=False))
+        if isinstance(result, dict) and result and set(result) != {"output"}:
+            payload = dict(result)
+            payload.setdefault("exit_code", code)
+            if detail and "detail" not in payload:
+                payload["detail"] = detail[-800:]
+            raise ToolError(out(payload))
+        raise ToolError(detail[-800:] or f"tg exit {code}")
     return result
 
 
