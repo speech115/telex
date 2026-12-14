@@ -547,6 +547,151 @@ DeleteApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_delete)]
 ForwardApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_forward)]
 
 
+async def _elicit_simple(
+    ctx: Context, title: str, details: list[tuple[str, Any]], account: str | None
+) -> Elicit[Approval] | None:
+    if not asks(ctx):
+        return None
+    from . import tools
+
+    acct = tools._resolve_account(account)
+    lines = [title]
+    if acct != tools.ACCOUNT:
+        lines.append(f"Аккаунт: {_inline(acct, 64)}")
+    for label, value in details:
+        if value is not None and value != "" and value is not False:
+            lines.append(f"{label}: {_inline(str(value), 160)}")
+    return Elicit("\n".join(lines), Approval)
+
+
+async def _ask_chat(
+    action: str,
+    chat: str | None = None,
+    target: str | None = None,
+    title: str | None = None,
+    account: str | None = None,
+    ctx: Context = _UNSET,
+) -> Elicit[Approval] | None:
+    return await _elicit_simple(
+        ctx,
+        f"Выполнить chat {action}?",
+        [("Чат", chat), ("Цель", target), ("Название", title)],
+        account,
+    )
+
+
+async def _ask_invite(
+    action: str,
+    chat: str,
+    link: str | None = None,
+    title: str | None = None,
+    account: str | None = None,
+    ctx: Context = _UNSET,
+) -> Elicit[Approval] | None:
+    return await _elicit_simple(
+        ctx,
+        f"Выполнить invite {action}?",
+        [("Чат", chat), ("Ссылка", link), ("Название", title)],
+        account,
+    )
+
+
+async def _ask_member_action(
+    action: str,
+    chat: str,
+    user: str,
+    preset: str | None = None,
+    account: str | None = None,
+    ctx: Context = _UNSET,
+) -> Elicit[Approval] | None:
+    return await _elicit_simple(
+        ctx,
+        f"Выполнить members {action}?",
+        [("Чат", chat), ("Пользователь", user), ("Пресет", preset)],
+        account,
+    )
+
+
+async def _ask_dialog(
+    action: str,
+    chat: str,
+    account: str | None = None,
+    ctx: Context = _UNSET,
+) -> Elicit[Approval] | None:
+    return await _elicit_simple(
+        ctx, f"Выполнить dialog {action}?", [("Чат", chat)], account
+    )
+
+
+async def _ask_msg_action(
+    action: str,
+    chat: str,
+    message_id: int,
+    emoji: str | None = None,
+    button: str | None = None,
+    account: str | None = None,
+    ctx: Context = _UNSET,
+) -> Elicit[Approval] | None:
+    return await _elicit_simple(
+        ctx,
+        f"Выполнить {action}?",
+        [
+            ("Чат", chat),
+            ("Сообщение", message_id),
+            ("Реакция", emoji),
+            ("Кнопка", button),
+        ],
+        account,
+    )
+
+
+async def _ask_profile_set(
+    first_name: str | None = None,
+    last_name: str | None = None,
+    bio: str | None = None,
+    username: str | None = None,
+    account: str | None = None,
+    ctx: Context = _UNSET,
+) -> Elicit[Approval] | None:
+    return await _elicit_simple(
+        ctx,
+        "Обновить профиль Telegram?",
+        [
+            ("Имя", first_name),
+            ("Фамилия", last_name),
+            ("Био", bio),
+            ("Username", username),
+        ],
+        account,
+    )
+
+
+async def _ask_clone(
+    action: str,
+    source: str | None = None,
+    all: bool = False,
+    account: str | None = None,
+    ctx: Context = _UNSET,
+) -> Elicit[Approval] | None:
+    return await _elicit_simple(
+        ctx,
+        f"Выполнить clone {action}?",
+        [("Источник", source), ("Все клоны", "да" if all else None)],
+        account,
+    )
+
+
+ChatApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_chat)]
+InviteApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_invite)]
+MemberActionApproval = Annotated[
+    ElicitationResult[Approval], Resolve(_ask_member_action)
+]
+DialogApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_dialog)]
+MessageActionApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_msg_action)]
+ProfileApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_profile_set)]
+CloneApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_clone)]
+
+
 def check(approval: ElicitationResult[Approval], kind: str) -> None:
     """Return when the owner confirmed, or when client was not asked; raise else."""
     if isinstance(approval, AcceptedElicitation) and (
