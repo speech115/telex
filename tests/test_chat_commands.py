@@ -81,7 +81,13 @@ def test_chat_join_invite_and_request_sent(config_env, monkeypatch, capsys):
                 raise telethon_errors.InviteRequestSentError(request=req)
             if req.hash == "already123":
                 raise telethon_errors.UserAlreadyParticipantError(request=req)
-            return SimpleNamespace(chats=[ch])
+            if req.hash == "webview123":
+                return types.messages.ChatInviteJoinResultWebView(
+                    bot_id=77, query_id=88, users=[]
+                )
+            return types.messages.ChatInviteJoinResultOk(
+                updates=SimpleNamespace(chats=[ch])
+            )
         raise AssertionError(f"unexpected {req!r}")
 
     fake = _ChatFake(handler=on_call)
@@ -97,6 +103,11 @@ def test_chat_join_invite_and_request_sent(config_env, monkeypatch, capsys):
 
     assert main(["--json", "chat", "join", "https://t.me/+already123"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "already_member"
+
+    assert main(["--json", "chat", "join", "https://t.me/+webview123"]) == 0
+    wv = json.loads(capsys.readouterr().out)
+    assert wv["status"] == "webview_required"
+    assert wv["bot_id"] == 77
 
 
 def test_chat_join_by_handle_and_leave(config_env, monkeypatch, capsys):

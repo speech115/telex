@@ -13,6 +13,7 @@ from telethon.tl import functions, types
 
 from tgcli import chatref, safety, transfer
 from tgcli.errors import NotFoundError, PolicyError
+from tgcli.tg_errors import NOT_REFUSALS
 
 _INVITE_URL_RE = re.compile(
     r"^(?:https?://)?(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/(?:\+|joinchat/)(?P<hash>[A-Za-z0-9_-]+)(?:[/?#].*)?$",
@@ -96,6 +97,8 @@ async def _resolve_user_input(tg: Any, user_ref: str) -> Any:
 
 
 def _extract_created_chat(result: Any) -> Any | None:
+    if isinstance(result, types.messages.ChatInviteJoinResultOk):
+        result = result.updates
     chats = getattr(result, "chats", None)
     if chats:
         return chats[0]
@@ -104,6 +107,15 @@ def _extract_created_chat(result: Any) -> Any | None:
     if inner_chats:
         return inner_chats[0]
     return None
+
+
+def _missing_invitee_ids(result: Any) -> list[int]:
+    items = getattr(result, "missing_invitees", None) or ()
+    return [
+        int(item.user_id)
+        for item in items
+        if isinstance(getattr(item, "user_id", None), int)
+    ]
 
 
 async def join_chat(tg: Any, target: str, *, account: str) -> dict[str, Any]:
@@ -131,9 +143,33 @@ async def join_chat(tg: Any, target: str, *, account: str) -> dict[str, Any]:
             raise PolicyError("invite link has expired") from None
         except telethon_errors.InviteHashInvalidError:
             raise NotFoundError(f"invalid invite link: {target!r}") from None
+        if isinstance(updates, types.messages.ChatInviteJoinResultWebView):
+            safety.append_audit(
+                "chat-join-result",
+                account,
+                {
+                    "target": target,
+                    "status": "webview_required",
+                    "bot_id": updates.bot_id,
+                },
+            )
+            return {
+                "target": target,
+                "status": "webview_required",
+                "bot_id": updates.bot_id,
+                "query_id": updates.query_id,
+            }
         joined = _extract_created_chat(updates)
         if joined is not None:
-            safety.enforce_peer_allowed(chatref.marked_peer_id(joined))
+            try:
+                safety.enforce_peer_allowed(chatref.marked_peer_id(joined))
+            except PolicyError:
+                safety.append_audit(
+                    "chat-join-result",
+                    account,
+                    {"target": target, "status": "blocked_denied"},
+                )
+                raise
             summary = _chat_summary(joined)
         else:
             summary = None
@@ -156,9 +192,14 @@ async def join_chat(tg: Any, target: str, *, account: str) -> dict[str, Any]:
         account,
         {"target": target, "via": "channel", "chat": _chat_summary(entity)},
     )
+    webview: types.messages.ChatInviteJoinResultWebView | None = None
     try:
-        await tg(functions.channels.JoinChannelRequest(channel))
-        status = "joined"
+        join_res = await tg(functions.channels.JoinChannelRequest(channel))
+        if isinstance(join_res, types.messages.ChatInviteJoinResultWebView):
+            webview = join_res
+            status = "webview_required"
+        else:
+            status = "joined"
     except telethon_errors.InviteRequestSentError:
         status = "request_sent"
     except telethon_errors.UserAlreadyParticipantError:
@@ -167,7 +208,11 @@ async def join_chat(tg: Any, target: str, *, account: str) -> dict[str, Any]:
     safety.append_audit(
         "chat-join-result", account, {"status": status, "chat": summary}
     )
-    return {"target": target, "status": status, "chat": summary}
+    out: dict[str, Any] = {"target": target, "status": status, "chat": summary}
+    if webview is not None:
+        out["bot_id"] = webview.bot_id
+        out["query_id"] = webview.query_id
+    return out
 
 
 async def leave_chat(tg: Any, chat: str, *, account: str) -> dict[str, Any]:
@@ -228,18 +273,36 @@ async def create_chat(
     created = _extract_created_chat(created_res)
     if created is None:
         raise PolicyError("Telegram did not return the created chat")
+    missing = _missing_invitee_ids(created_res)
+    invite_error: str | None = None
     if kind in ("channel", "supergroup") and input_users:
         access_hash = getattr(created, "access_hash", None)
         if isinstance(access_hash, int):
-            await tg(
-                functions.channels.InviteToChannelRequest(
-                    channel=types.InputChannel(created.id, access_hash),
-                    users=input_users,
+            try:
+                inv_res = await tg(
+                    functions.channels.InviteToChannelRequest(
+                        channel=types.InputChannel(created.id, access_hash),
+                        users=input_users,
+                    )
                 )
-            )
+                missing.extend(_missing_invitee_ids(inv_res))
+            except NOT_REFUSALS:
+                raise
+            except (ValueError, telethon_errors.RPCError) as exc:
+                invite_error = str(exc)
     summary = _chat_summary(created)
-    safety.append_audit("chat-create-result", account, {"chat": summary, "kind": kind})
-    return {"chat": summary, "kind": kind}
+    audit_payload: dict[str, Any] = {"chat": summary, "kind": kind}
+    if invite_error is not None:
+        audit_payload["invite_error"] = invite_error
+    if missing:
+        audit_payload["missing_invitees"] = missing
+    safety.append_audit("chat-create-result", account, audit_payload)
+    out: dict[str, Any] = {"chat": summary, "kind": kind}
+    if invite_error is not None:
+        out["invite_error"] = invite_error
+    if missing:
+        out["missing_invitees"] = missing
+    return out
 
 
 async def edit_chat(
