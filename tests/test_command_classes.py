@@ -110,3 +110,33 @@ def test_every_command_is_registered_with_its_class():
         if (spec.kind == "write") != (spec.gate != "none")
     )
     assert ungated == []
+
+
+def test_kept_commands_match_registry_keep_mode_and_native_shim():
+    import re
+    from pathlib import Path
+
+    from tgcli import keep
+
+    registry_kept = {key for key, spec in COMMANDS.items() if spec.keep_mode == "kept"}
+    assert keep.KEPT == registry_kept
+    assert all(COMMANDS[key].kind == "read" for key in keep.KEPT)
+
+    shim_src = (Path(__file__).parents[1] / "shim" / "tg_fast.c").read_text()
+
+    def _c_body(signature: str) -> str:
+        start = shim_src.index(signature)
+        end = shim_src.index("\n}", start)
+        return shim_src[start:end]
+
+    c_single = set(
+        re.findall(r'strcmp\(cmd,\s*"([^"]+)"\)', _c_body("is_kept_single("))
+    )
+    c_flags = set(re.findall(r'strcmp\(flag,\s*"([^"]+)"\)', _c_body("is_value_flag(")))
+    py_single = {cmd for cmd in keep.KEPT if " " not in cmd}
+    assert c_single == py_single
+    assert c_flags == set(keep._VALUE_FLAGS)
+    for cmd in keep.KEPT - py_single:
+        group, sub = cmd.split()
+        assert f'strcmp(command, "{group}")' in shim_src
+        assert f'strcmp(subcommand, "{sub}")' in shim_src

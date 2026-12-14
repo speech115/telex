@@ -66,6 +66,7 @@ class Command:
     mutation_safe: Predicate = _never
     prepare: Hook | None = None
     emit: Literal["data", "none"] = "data"
+    keep_mode: Literal["none", "kept"] = "none"
 
     def default_timeout(self, args: argparse.Namespace) -> float | None:
         deadline = self.deadline
@@ -105,8 +106,10 @@ def _login_deadline(args: argparse.Namespace) -> float | None:
     return None if getattr(args, "continue_id", None) else 60.0
 
 
-def _read(run: Callable, **kwargs) -> Command:
-    return Command(kind="read", needs="network", run=run, **kwargs)
+def _read(
+    run: Callable, *, keep_mode: Literal["none", "kept"] = "kept", **kwargs
+) -> Command:
+    return Command(kind="read", needs="network", run=run, keep_mode=keep_mode, **kwargs)
 
 
 def _write(run: Callable, **kwargs) -> Command:
@@ -264,7 +267,10 @@ COMMANDS: dict[str, Command] = {
         prepare=_then(preflight.bounds("since"), preflight.limit("media manifest")),
     ),
     "media download": _read(
-        _handler("media_download"), deadline=None, prepare=preflight.bounds("since")
+        _handler("media_download"),
+        keep_mode="none",
+        deadline=None,
+        prepare=preflight.bounds("since"),
     ),
     "send": _write(_handler("send"), prepare=preflight.prepare_send),
     "edit": _write(_handler("edit")),

@@ -10,6 +10,8 @@ from tgcli import pace, session, state_paths
 from tgcli.config import Account
 from tgcli.errors import ConfigError, RateLimitError
 
+pytestmark = pytest.mark.macos_os
+
 ACCOUNT = Account(alias="t", api_id=1, api_hash="h", session="t")
 
 

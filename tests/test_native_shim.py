@@ -19,6 +19,8 @@ from tests.conftest import ns, short_env
 from tests.fakes.connecting import ConnectingClient, install
 from tgcli import keep, serve
 
+pytestmark = pytest.mark.macos_os
+
 ROOT = Path(__file__).resolve().parent.parent
 SHIM_SRC = ROOT / "shim" / "tg_fast.c"
 

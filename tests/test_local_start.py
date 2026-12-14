@@ -18,6 +18,8 @@ import pytest
 
 from tests.fakes.archive import seed_search_corpus
 
+pytestmark = pytest.mark.macos_os
+
 SAMPLE = """
 default_account = "main"
 

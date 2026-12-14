@@ -16,6 +16,8 @@ from tests.conftest import short_env
 from tgcli import cli, events as events_mod, keep, serve
 from tgcli.errors import ConfigError
 
+pytestmark = pytest.mark.macos_os
+
 CONFIG = """
 [accounts.main]
 api_id = 12345

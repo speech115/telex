@@ -13,6 +13,8 @@ from tgcli import keep, serve, session
 from tgcli.config import Account
 from tgcli.errors import PolicyError
 
+pytestmark = pytest.mark.macos_os
+
 CONFIG = """
 default_account = "main"
 

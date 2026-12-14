@@ -9,6 +9,10 @@ import sys
 import tomllib
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.macos_os
+
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "INSTALL_FOR_AGENTS.md"
 PLUGIN = ROOT / "plugins" / "tgcli"

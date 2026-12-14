@@ -506,6 +506,59 @@ def run_json(capsys):
     return _run
 
 
+@pytest.fixture(autouse=True)
+def _shift_wall_clock_for_timebomb_guard(monkeypatch):
+    raw = os.environ.get("TGCLI_TEST_FUTURE_DAYS")
+    if not raw:
+        return
+    days = int(raw)
+    if days == 0:
+        return
+    import sys
+    import time as time_mod
+    from datetime import datetime as real_datetime, timedelta
+
+    from tgcli import login_state
+    from tgcli.archive import dialogs_cache, fast_read, media as archive_media
+    from tgcli.clone import state as clone_state
+    from tgcli.commands import status as status_cmd
+
+    delta = timedelta(days=days)
+    offset_seconds = delta.total_seconds()
+    real_time = time_mod.time
+    monkeypatch.setattr(time_mod, "time", lambda: real_time() + offset_seconds)
+
+    class _ShiftedMeta(type):
+        def __instancecheck__(cls, instance):
+            return isinstance(instance, real_datetime)
+
+    class _ShiftedDateTime(real_datetime, metaclass=_ShiftedMeta):
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime.now(tz) + delta
+
+    targets = [
+        fast_read,
+        archive_media,
+        dialogs_cache,
+        status_cmd,
+        login_state,
+        clone_state,
+    ]
+    seen = {id(mod) for mod in targets}
+    for name, mod in list(sys.modules.items()):
+        if mod is None or id(mod) in seen:
+            continue
+        if (name.startswith("tgcli.") or name.startswith("tests.")) and getattr(
+            mod, "datetime", None
+        ) is real_datetime:
+            targets.append(mod)
+            seen.add(id(mod))
+    for mod in targets:
+        if getattr(mod, "datetime", None) is real_datetime:
+            monkeypatch.setattr(mod, "datetime", _ShiftedDateTime)
+
+
 def pytest_collection_modifyitems(config, items):
     from tests import sharding
 

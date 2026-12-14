@@ -26,6 +26,8 @@ from tgcli.commands import setup as setup_cmd
 from tgcli.errors import PolicyError
 from tgcli.session import session_file_lock
 
+pytestmark = pytest.mark.macos_os
+
 API_ID = "1234567"
 API_HASH = "0123456789abcdef0123456789abcdef"
 CONFIGURED = f"""

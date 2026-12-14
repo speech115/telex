@@ -12,6 +12,8 @@ import pytest
 from tgcli import login_state
 from tgcli.errors import NotFoundError
 
+pytestmark = pytest.mark.macos_os
+
 NOW = datetime(2026, 7, 24, 12, 0, tzinfo=UTC)
 
 
