@@ -14,6 +14,15 @@ from tgcli.errors import CommandTimeoutError, PartialFailure
 
 GRACE = 1.0
 DRAIN_TIMEOUT = 5.0
+_EXPIRED_TASKS: set[object] = set()
+
+
+def expired() -> bool:
+    """Return True when the current asyncio task was cancelled by ``deadline.run``."""
+    import asyncio
+
+    task = asyncio.current_task()
+    return task is not None and task in _EXPIRED_TASKS
 
 
 class AlarmFired(BaseException):
@@ -78,17 +87,21 @@ def run(coro, timeout):
                 return task.result()
             except (asyncio.CancelledError, TimeoutError):
                 raise _Expired from None
-        task.cancel()
-        _, pending = await asyncio.wait({task}, timeout=DRAIN_TIMEOUT)
-        if pending:
-            loop.abandon(task)
-            output.note(
-                f"deadline: cancelled task did not exit within {DRAIN_TIMEOUT:g}s"
-            )
-        elif not task.cancelled():
-            exc = task.exception()
-            if isinstance(exc, PartialFailure):
-                raise exc
+        _EXPIRED_TASKS.add(task)
+        try:
+            task.cancel()
+            _, pending = await asyncio.wait({task}, timeout=DRAIN_TIMEOUT)
+            if pending:
+                loop.abandon(task)
+                output.note(
+                    f"deadline: cancelled task did not exit within {DRAIN_TIMEOUT:g}s"
+                )
+            elif not task.cancelled():
+                exc = task.exception()
+                if isinstance(exc, PartialFailure):
+                    raise exc
+        finally:
+            _EXPIRED_TASKS.discard(task)
         raise _Expired
 
     try:

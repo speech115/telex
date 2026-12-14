@@ -264,7 +264,40 @@ async def _add_basic_group_members(
                 not_attempted = [s for s, _ in resolved[idx + 1 :]]
                 break
             continue
-        except (asyncio.CancelledError, deadline.AlarmFired):
+        except asyncio.CancelledError:
+            if not added:
+                raise
+            if not deadline.expired():
+                safety.append_audit(
+                    "members-add-result",
+                    account,
+                    {
+                        "chat": chat_summary,
+                        "added": added,
+                        "missing_invitees": missing,
+                        "errors": [
+                            *errors_out,
+                            {"user": summary, "error": "interrupted"},
+                        ],
+                        "not_attempted": [s for s, _ in resolved[idx + 1 :]],
+                        "cause": {"code": "INTERRUPTED", "message": "interrupted"},
+                        "status": "partial",
+                    },
+                )
+                raise
+            errors_out.append(
+                {"user": summary, "error": "invocation deadline exceeded"}
+            )
+            raise _build_partial_add(
+                account=account,
+                chat_summary=chat_summary,
+                added=added,
+                missing=missing,
+                errors_out=errors_out,
+                not_attempted=[s for s, _ in resolved[idx + 1 :]],
+                cause=CommandTimeoutError("invocation deadline exceeded"),
+            ) from None
+        except deadline.AlarmFired:
             if not added:
                 raise
             errors_out.append(

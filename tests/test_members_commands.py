@@ -454,7 +454,7 @@ def test_members_add_basic_group_mid_loop_timeout_audits_and_emits_partial(
         [
             "--json",
             "--timeout",
-            "0.1",
+            "0.3",
             "members",
             "add",
             "@grp",
@@ -474,3 +474,69 @@ def test_members_add_basic_group_mid_loop_timeout_audits_and_emits_partial(
     assert len(result_audits) == 1
     assert result_audits[0]["status"] == "partial"
     assert [u["username"] for u in result_audits[0]["added"]] == ["alice"]
+
+
+def test_members_add_basic_group_sigint_does_not_misreport_timeout(
+    config_env, monkeypatch, capsys, caplog
+):
+    import asyncio
+    import os
+    import signal
+    import threading
+
+    import pytest
+
+    from tgcli import safety
+
+    monkeypatch.setenv("TGCLI_READONLY", "0")
+    grp = types.Chat(
+        id=55,
+        title="Basic Group",
+        photo=types.ChatPhotoEmpty(),
+        participants_count=2,
+        date=datetime(2026, 12, 14, tzinfo=UTC),
+        version=1,
+    )
+    alice = types.User(id=10, access_hash=1, first_name="Alice", username="alice")
+    bob = types.User(id=20, access_hash=2, first_name="Bob", username="bob")
+    carl = types.User(id=30, access_hash=3, first_name="Carl", username="carl")
+    audit_events: list[tuple[str, dict]] = []
+    orig_audit = safety.append_audit
+
+    def spy_audit(event, account, payload):
+        audit_events.append((event, payload))
+        return orig_audit(event, account, payload)
+
+    monkeypatch.setattr(safety, "append_audit", spy_audit)
+
+    class _InterruptFake(_MembersFake):
+        async def __call__(self, req):
+            self.call_requests.append(req)
+            if (
+                isinstance(req, functions.messages.AddChatUserRequest)
+                and req.user_id.user_id == 20
+            ):
+                timer = threading.Timer(
+                    0.05, os.kill, args=(os.getpid(), signal.SIGINT)
+                )
+                timer.daemon = True
+                timer.start()
+                await asyncio.sleep(10)
+            return SimpleNamespace(missing_invitees=[])
+
+    fake = _InterruptFake(
+        handler=lambda _req: SimpleNamespace(missing_invitees=[]),
+        entities={"@grp": grp, "@alice": alice, "@bob": bob, "@carl": carl},
+    )
+    make_session_fake(monkeypatch, fake)
+
+    with pytest.raises(KeyboardInterrupt):
+        main(["--json", "members", "add", "@grp", "@alice", "@bob", "@carl"])
+    captured = capsys.readouterr()
+    assert "Task exception was never retrieved" not in captured.err
+    assert "Task exception was never retrieved" not in caplog.text
+    result_audits = [p for ev, p in audit_events if ev == "members-add-result"]
+    assert len(result_audits) == 1
+    assert result_audits[0]["cause"]["code"] == "INTERRUPTED"
+    assert [u["username"] for u in result_audits[0]["added"]] == ["alice"]
+    assert [u["username"] for u in result_audits[0]["not_attempted"]] == ["carl"]
