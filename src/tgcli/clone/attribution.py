@@ -144,7 +144,10 @@ async def _resolve(tg, peer, cache: dict):
     """
     key = peer_key(peer)
     if key not in cache:
-        cache[key], _ = await unless_refused(tg.get_entity(peer))
+        try:
+            cache[key], _ = await unless_refused(tg.get_entity(peer))
+        except PolicyError:
+            cache[key] = None
     return cache[key]
 
 

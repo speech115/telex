@@ -8,6 +8,7 @@ from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
 from tgcli import safety
+from tgcli.errors import PolicyError
 from tgcli.output import note
 from tgcli.rich_message import extract_attachments, render_text
 from tgcli.tg_errors import unless_refused
@@ -243,7 +244,10 @@ async def render(
     assert isinstance(media, types.MessageMediaStory), (
         "render() requires fidelity.supports()"
     )
-    peer_entity, _ = await unless_refused(tg.get_entity(media.peer))
+    try:
+        peer_entity, _ = await unless_refused(tg.get_entity(media.peer))
+    except PolicyError:
+        peer_entity = None
     title = getattr(peer_entity, "title", None)
     name = " ".join(
         item

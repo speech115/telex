@@ -12,8 +12,8 @@ Run `./scripts/gate.sh` to verify all checks (ruff, check-bans, check-comments, 
 | Contract | Enforced by |
 |---|---|
 | `TGCLI_READONLY=1`, no bare `python3` on `.session` | `.claude/settings.json`, `guard_session_files.py`, `tests/test_agent_guardrails.py` |
-| Every CLI command classified, gated, and deny-checked | `tests/test_command_classes.py`, `tests/test_prop_deny_security.py` |
-| Floods, paging waits, atomic writes, `chatref`, RO SQLite, no silent `except Exception`, `telex_mcp` isolation | `scripts/check-bans.py`, `tests/test_check_bans.py` |
+| Every CLI command classified, gated, and command-level deny-checked | `tests/test_command_classes.py`, `tests/test_prop_deny_security.py` |
+| Floods, paging waits, atomic writes, `chatref`, and static ban rules | `scripts/check-bans.py`, `tests/test_check_bans.py` |
 | Telethon TL schema coverage | `tests/test_telethon_schema_coverage.py` |
 | Concurrency & socket/daemon invariants | `tests/test_concurrency_models.py`, `tests/models/concurrency_models.py` |
 | JSON/exit-code contracts & no new comments | `tests/snapshots/`, `tests/test_prop_cli_contract.py`, `scripts/check-comments.py` |

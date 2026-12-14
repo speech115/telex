@@ -27,15 +27,16 @@ import asyncio
 import contextlib
 import sqlite3
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, cast
 
-from telethon import TelegramClient, utils
+from telethon import TelegramClient, errors as telethon_errors, utils
 from telethon.sessions import SQLiteSession
 from telethon.tl import functions, types
 
 from tgcli import cooldown, pace, safety
-from tgcli.errors import RateLimitError
+from tgcli.errors import PolicyError, RateLimitError
 from tgcli.state_paths import restrict_file
 from tgcli.tg_errors import FLOOD_ERRORS, unless_refused
 
@@ -99,6 +100,56 @@ def _bucket_for_cids(cids: list[int]) -> str | None:
     return None
 
 
+_OFFSET_PEER_REQUESTS = (
+    functions.messages.GetDialogsRequest,
+    functions.messages.GetSavedDialogsRequest,
+    functions.messages.SearchGlobalRequest,
+    functions.channels.SearchPostsRequest,
+)
+_CURSOR_PEER_IDS: ContextVar[frozenset[int]] = ContextVar(
+    "tgcli_cursor_peer_ids", default=frozenset()
+)
+
+
+def _cursor_peer_ids(request: Any) -> frozenset[int]:
+    items = list(request) if utils.is_list_like(request) else [request]
+    ids: list[int] = []
+    for item in items:
+        if isinstance(item, _OFFSET_PEER_REQUESTS) and item.offset_peer is not None:
+            if item.offset_peer is not getattr(
+                item, "parent_peer", None
+            ) and item.offset_peer is not getattr(item, "community", None):
+                ids.append(id(item.offset_peer))
+    return frozenset(ids)
+
+
+async def _super_call(
+    client: TelegramClient,
+    sender: Any,
+    request: Any,
+    *,
+    ordered: bool,
+    flood_sleep_threshold: Any,
+):
+    cursor_ids = _cursor_peer_ids(request)
+    token = _CURSOR_PEER_IDS.set(cursor_ids) if cursor_ids else None
+    try:
+        return await TelegramClient._call(
+            client,
+            sender,
+            request,
+            ordered=ordered,
+            flood_sleep_threshold=flood_sleep_threshold,
+        )
+    except PolicyError as exc:
+        if isinstance(request, functions.updates.GetChannelDifferenceRequest):
+            raise telethon_errors.ChannelPrivateError(request=request) from exc
+        raise
+    finally:
+        if token is not None:
+            _CURSOR_PEER_IDS.reset(token)
+
+
 def _enforce_entity_allowed(obj: Any) -> None:
     if isinstance(obj, int) and not isinstance(obj, bool):
         safety.enforce_peer_allowed(obj)
@@ -143,7 +194,8 @@ class Client(TelegramClient):
             before = {cid: self._flood_waited_requests.get(cid) for cid in tracked}
             started = time.time()
             try:
-                result = await super()._call(
+                result = await _super_call(
+                    self,
                     sender,
                     request,
                     ordered=ordered,
@@ -166,7 +218,8 @@ class Client(TelegramClient):
         )
         for attempt in range(pace.FLOOD_MAX_RETRIES + 1):
             try:
-                return await super()._call(
+                return await _super_call(
+                    self,
                     sender,
                     request,
                     ordered=ordered,
@@ -232,13 +285,17 @@ class Client(TelegramClient):
         return result
 
     async def get_input_entity(self, peer):
-        _enforce_entity_allowed(peer)
+        cursor_bypass = id(peer) in _CURSOR_PEER_IDS.get()
+        if not cursor_bypass:
+            _enforce_entity_allowed(peer)
         if isinstance(peer, str) and _is_display_name(peer):
             entity = await self._by_display_name(peer)
-            _enforce_entity_allowed(entity)
+            if not cursor_bypass:
+                _enforce_entity_allowed(entity)
             return cast(types.TypeInputPeer, utils.get_input_peer(entity))
         result = await super().get_input_entity(peer)
-        _enforce_entity_allowed(result)
+        if not cursor_bypass:
+            _enforce_entity_allowed(result)
         return result
 
     async def _by_display_name(self, name: str):

@@ -307,3 +307,160 @@ def test_every_registry_command_is_classified_for_deny_policy_and_blocks_denied_
             code = main(argv)
             capsys.readouterr()
             assert code == 2, f"{cmd} did not block denied peer {peer} (exit={code})"
+
+
+def test_real_client_chokepoint_pagination_and_channel_diff(monkeypatch):
+    from datetime import timedelta
+
+    from telethon import errors as telethon_errors, utils
+    from telethon.sessions import MemorySession
+    from telethon.tl import functions
+
+    from tgcli.client import Client
+
+    denied_channel_marked = utils.get_peer_id(types.PeerChannel(999888))
+    monkeypatch.setattr(
+        safety,
+        "denied_peers",
+        lambda *_a, **_k: frozenset({777000, 424242, denied_channel_marked}),
+    )
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def _dialog_slice(user_ids: list[int]):
+        dialogs, messages, users = [], [], []
+        for n, uid in enumerate(user_ids):
+            dialogs.append(
+                types.Dialog(
+                    peer=types.PeerUser(uid),
+                    top_message=uid,
+                    read_inbox_max_id=0,
+                    read_outbox_max_id=0,
+                    unread_count=0,
+                    unread_mentions_count=0,
+                    unread_reactions_count=0,
+                    unread_poll_votes_count=0,
+                    notify_settings=types.PeerNotifySettings(),
+                )
+            )
+            messages.append(
+                types.Message(
+                    id=uid,
+                    peer_id=types.PeerUser(uid),
+                    date=base - timedelta(minutes=n),
+                    message="x",
+                )
+            )
+            users.append(types.User(id=uid, access_hash=1, first_name=f"u{uid}"))
+        return types.messages.DialogsSlice(
+            count=150, dialogs=dialogs, messages=messages, chats=[], users=users
+        )
+
+    class _FakeSender:
+        def __init__(self):
+            self.dialog_calls = 0
+            self.search_calls = 0
+
+        def send(self, request, ordered=False):
+            fut = asyncio.get_running_loop().create_future()
+            if isinstance(request, functions.messages.GetDialogsRequest):
+                self.dialog_calls += 1
+                ids = (
+                    [*range(1000, 1099), 777000]
+                    if self.dialog_calls == 1
+                    else list(range(2000, 2050))
+                )
+                fut.set_result(_dialog_slice(ids))
+            elif isinstance(request, functions.messages.SearchGlobalRequest):
+                self.search_calls += 1
+                fut.set_result(
+                    types.messages.Messages(messages=[], topics=[], chats=[], users=[])
+                )
+            else:
+                fut.set_exception(AssertionError(f"unexpected request {request!r}"))
+            return fut
+
+    async def _run():
+        client = Client(MemorySession(), 1, "0" * 32)
+        sender = _FakeSender()
+        client._sender = sender
+
+        with pytest.raises(PolicyError):
+            await client.get_entity(777000)
+        with pytest.raises(PolicyError):
+            await client.get_input_entity(types.PeerUser(424242))
+        with pytest.raises(PolicyError):
+            await client.get_input_entity(types.PeerChannel(999888))
+
+        seen = [d.id async for d in client.iter_dialogs()]
+        assert len(seen) == 150
+        assert sender.dialog_calls == 2
+
+        await client(
+            functions.messages.SearchGlobalRequest(
+                q="x",
+                filter=types.InputMessagesFilterEmpty(),
+                min_date=None,
+                max_date=None,
+                offset_rate=0,
+                offset_peer=types.InputPeerUser(777000, 1),
+                offset_id=0,
+                limit=10,
+            )
+        )
+        assert sender.search_calls == 1
+
+        denied_chan = types.InputPeerChannel(999888, 1)
+        with pytest.raises(PolicyError):
+            await client(
+                functions.messages.SearchGlobalRequest(
+                    q="x",
+                    filter=types.InputMessagesFilterEmpty(),
+                    min_date=None,
+                    max_date=None,
+                    offset_rate=0,
+                    offset_peer=denied_chan,
+                    offset_id=0,
+                    limit=10,
+                    community=denied_chan,
+                )
+            )
+
+        with pytest.raises(telethon_errors.ChannelPrivateError):
+            await client(
+                functions.updates.GetChannelDifferenceRequest(
+                    channel=types.InputChannel(999888, 1),
+                    filter=types.ChannelMessagesFilterEmpty(),
+                    pts=1,
+                    limit=10,
+                )
+            )
+
+    asyncio.run(_run())
+
+
+def test_clone_metadata_degrades_on_denied_peer_policy_error(monkeypatch):
+    from telethon.sessions import MemorySession
+
+    from tgcli.client import Client
+    from tgcli.clone import attribution, quotes, snapshot
+
+    monkeypatch.setattr(safety, "denied_peers", lambda *_a, **_k: frozenset({777000}))
+
+    async def _run():
+        client = Client(MemorySession(), 1, "0" * 32)
+        assert await attribution._resolve(client, types.PeerUser(777000), {}) is None
+        story_msg = SimpleNamespace(
+            id=1,
+            media=types.MessageMediaStory(peer=types.PeerUser(777000), id=1),
+            message="",
+        )
+        text, entities, marker = await snapshot.render(client, story_msg)
+        assert "неизвестен" in text
+        assert entities == []
+        assert marker is None
+        ctx = quotes.ResolveContext(tg=client, mutate=None)
+        reachable, entity = await quotes._probe_reachable(ctx, types.PeerUser(777000))
+        assert reachable is False
+        assert entity is None
+
+    asyncio.run(_run())

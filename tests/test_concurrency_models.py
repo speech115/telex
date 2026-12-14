@@ -102,6 +102,11 @@ def test_socket_publish_and_daemon_models_pass_all_interleavings():
             "silent_worker_exit",
             "CrashedWorkerObservable",
         ),
+        (
+            verify_daemon_worker_lifecycle,
+            "crash_loop_clears_error",
+            "CrashedWorkerObservable",
+        ),
     ],
 )
 def test_socket_and_daemon_models_catch_past_bugs(model, bug, expected_invariant):
