@@ -230,6 +230,15 @@ _PEER_TARGETED_WRITES = frozenset(
         "edit",
         "delete",
         "forward",
+        "react",
+        "pin",
+        "vote",
+        "bot click",
+        "dialog mark-read",
+        "dialog mark-unread",
+        "dialog mute",
+        "dialog pin",
+        "dialog archive",
         "chat join",
         "chat leave",
         "chat edit",
@@ -269,6 +278,7 @@ _PEER_AGNOSTIC_COMMANDS = frozenset(
         "events webhook",
         "events dlq",
         "events channel",
+        "profile set",
         "setup",
     }
 )

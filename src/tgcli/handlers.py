@@ -162,6 +162,7 @@ async def read(tg, args, account) -> dict:
         since=args.since,
         until=args.until,
         topic=args.topic,
+        comments_of=getattr(args, "comments_of", None),
     )
 
 
@@ -227,6 +228,14 @@ async def send(tg, args, account) -> dict:
         topic=args.topic,
         silent=args.silent,
         fmt=args.format or "md",
+        schedule=getattr(args, "schedule", None),
+        comments_of=getattr(args, "comments_of", None),
+        poll=getattr(args, "poll", None),
+        poll_options=getattr(args, "poll_options", None),
+        poll_multiple=bool(getattr(args, "poll_multiple", False)),
+        poll_quiz=bool(getattr(args, "poll_quiz", False)),
+        poll_correct=getattr(args, "poll_correct", None),
+        poll_public=bool(getattr(args, "poll_public", False)),
     )
 
 
@@ -510,4 +519,110 @@ async def members_reject(tg, args, account) -> dict:
 
     return await members_cmd.decide_join_request(
         tg, args.chat, args.user, approved=False, account=account.alias
+    )
+
+
+async def dialog_mark_read(tg, args, account) -> dict:
+    from tgcli.commands import dialog_state
+
+    return await dialog_state.mark_read(
+        tg, args.chat, account=account.alias, max_id=args.max_id
+    )
+
+
+async def dialog_mark_unread(tg, args, account) -> dict:
+    from tgcli.commands import dialog_state
+
+    return await dialog_state.mark_unread(tg, args.chat, account=account.alias)
+
+
+async def dialog_mute(tg, args, account) -> dict:
+    from tgcli.commands import dialog_state
+
+    return await dialog_state.mute_dialog(
+        tg,
+        args.chat,
+        account=account.alias,
+        until=args.until,
+        unmute=bool(args.unmute),
+    )
+
+
+async def dialog_pin(tg, args, account) -> dict:
+    from tgcli.commands import dialog_state
+
+    return await dialog_state.pin_dialog(
+        tg, args.chat, account=account.alias, unpin=bool(args.unpin)
+    )
+
+
+async def dialog_archive(tg, args, account) -> dict:
+    from tgcli.commands import dialog_state
+
+    return await dialog_state.archive_dialog(
+        tg, args.chat, account=account.alias, unarchive=bool(args.unarchive)
+    )
+
+
+async def react(tg, args, account) -> dict:
+    from tgcli.commands import mutate as mutate_cmd
+
+    return await mutate_cmd.react_message(
+        tg,
+        args.chat,
+        args.message_id,
+        account=account.alias,
+        emoji=args.emoji,
+        big=bool(args.big),
+        clear=bool(args.clear),
+    )
+
+
+async def pin(tg, args, account) -> dict:
+    from tgcli.commands import mutate as mutate_cmd
+
+    return await mutate_cmd.pin_message(
+        tg,
+        args.chat,
+        args.message_id,
+        account=account.alias,
+        unpin=bool(args.unpin),
+        silent=bool(args.silent),
+        oneside=bool(args.oneside),
+    )
+
+
+async def vote(tg, args, account) -> dict:
+    from tgcli.commands import mutate as mutate_cmd
+
+    return await mutate_cmd.vote_poll(
+        tg, args.chat, args.message_id, args.options, account=account.alias
+    )
+
+
+async def bot_click(tg, args, account) -> dict:
+    from tgcli.commands import mutate as mutate_cmd
+
+    return await mutate_cmd.click_bot_button(
+        tg,
+        args.chat,
+        args.message_id,
+        account=account.alias,
+        button_text=args.button,
+        index=args.index,
+        raw_data=args.data,
+    )
+
+
+async def profile_set(tg, args, account) -> dict:
+    from tgcli.commands import profile as profile_cmd
+
+    return await profile_cmd.set_profile(
+        tg,
+        account=account.alias,
+        first_name=args.first_name,
+        last_name=args.last_name,
+        bio=args.bio,
+        username=args.username,
+        photo=args.photo,
     )

@@ -168,7 +168,9 @@ def test_send_caption_requires_file(config_env, monkeypatch, capsys):
 
 def test_send_requires_text_or_file(config_env, capsys):
     assert main(["send", "@alice"]) == 1
-    assert "send requires TEXT or --file PATH" in capsys.readouterr().err
+    assert (
+        "send requires TEXT, --file PATH, or --poll QUESTION" in capsys.readouterr().err
+    )
 
 
 def test_send_missing_file_is_not_found(config_env, monkeypatch, capsys, tmp_path):

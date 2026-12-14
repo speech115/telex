@@ -315,7 +315,11 @@ COMMANDS: dict[str, Command] = {
     "message": _read(_handler("message")),
     "read": _read(
         _handler("read"),
-        prepare=_then(preflight.bounds("since", "until"), preflight.limit("read")),
+        prepare=_then(
+            preflight.bounds("since", "until"),
+            preflight.limit("read"),
+            preflight.prepare_read,
+        ),
     ),
     "resolve": _read(_handler("resolve")),
     "search": _read(_handler("search"), prepare=preflight.prepare_search),
@@ -383,6 +387,26 @@ COMMANDS: dict[str, Command] = {
     ),
     "members approve": _write(_handler("members_approve"), mutation_safe=_always),
     "members reject": _write(_handler("members_reject"), mutation_safe=_always),
+    "dialog mark-read": _write(_handler("dialog_mark_read")),
+    "dialog mark-unread": _write(_handler("dialog_mark_unread")),
+    "dialog mute": _write(
+        _handler("dialog_mute"), prepare=preflight.prepare_dialog_mute
+    ),
+    "dialog pin": _write(_handler("dialog_pin")),
+    "dialog archive": _write(_handler("dialog_archive")),
+    "react": _write(_handler("react"), prepare=preflight.prepare_react),
+    "pin": _write(_handler("pin")),
+    "vote": _write(_handler("vote"), mutation_safe=_always),
+    "bot click": _write(
+        _handler("bot_click"),
+        mutation_safe=_always,
+        prepare=preflight.prepare_bot_click,
+    ),
+    "profile set": _write(
+        _handler("profile_set"),
+        mutation_safe=_always,
+        prepare=preflight.prepare_profile_set,
+    ),
 }
 
 

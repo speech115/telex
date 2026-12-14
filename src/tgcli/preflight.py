@@ -56,8 +56,48 @@ def _prepare_max_runtime(args) -> None:
 
 
 def prepare_send(parser: argparse.ArgumentParser, args) -> None:
-    if args.text is None and args.file is None:
-        parser.error("send requires TEXT or --file PATH")
+    files = getattr(args, "file", None)
+    poll = getattr(args, "poll", None)
+    if args.text is None and not files and poll is None:
+        parser.error("send requires TEXT, --file PATH, or --poll QUESTION")
+    if getattr(args, "schedule", None) is not None:
+        bounds("schedule")(parser, args)
+    if getattr(args, "comments_of", None) is not None:
+        if getattr(args, "topic", None) is not None:
+            parser.error("send cannot combine --comments-of with --topic")
+        if getattr(args, "reply_to", None) is not None:
+            parser.error("send cannot combine --comments-of with --reply-to")
+    if poll is not None:
+        options = getattr(args, "poll_options", None) or []
+        if len(options) < 2 or len(options) > 10:
+            parser.error("send --poll requires between 2 and 10 --option values")
+        if getattr(args, "poll_quiz", False) and getattr(args, "poll_multiple", False):
+            parser.error("send --poll cannot combine --quiz with --multiple")
+        correct = getattr(args, "poll_correct", None)
+        if correct is not None:
+            if not getattr(args, "poll_quiz", False):
+                parser.error("send --correct requires --quiz")
+            if correct < 0 or correct >= len(options):
+                raise PolicyError(
+                    f"send --correct must be between 0 and {len(options) - 1}"
+                )
+        elif getattr(args, "poll_quiz", False):
+            parser.error("send --quiz requires --correct INDEX")
+    elif (
+        getattr(args, "poll_options", None)
+        or getattr(args, "poll_multiple", False)
+        or getattr(args, "poll_quiz", False)
+        or getattr(args, "poll_correct", None) is not None
+        or getattr(args, "poll_public", False)
+    ):
+        parser.error("poll flags require --poll QUESTION")
+
+
+def prepare_read(parser: argparse.ArgumentParser, args) -> None:
+    if getattr(args, "topic", None) is not None and (
+        getattr(args, "comments_of", None) is not None
+    ):
+        parser.error("read cannot combine --topic with --comments-of")
 
 
 def _prepare_session_role(args) -> None:
@@ -122,6 +162,7 @@ _BOUND_FLAGS = {
     "until": "--until",
     "around_date": "--around-date",
     "expire": "--expire",
+    "schedule": "--schedule",
 }
 
 
@@ -227,4 +268,44 @@ def prepare_members_admin_set(parser: argparse.ArgumentParser, args) -> None:
     if getattr(args, "preset", None) is None and not has_flag:
         parser.error(
             "members admin-set requires --preset (mod|full) or at least one right flag"
+        )
+
+
+def prepare_dialog_mute(parser: argparse.ArgumentParser, args) -> None:
+    until = getattr(args, "until", None)
+    forever = bool(getattr(args, "forever", False))
+    unmute = bool(getattr(args, "unmute", False))
+    if sum(bool(x) for x in (until is not None, forever, unmute)) > 1:
+        parser.error(
+            "dialog mute accepts at most one of --until, --forever, or --unmute"
+        )
+    if until is not None:
+        bounds("until")(parser, args)
+
+
+def prepare_react(parser: argparse.ArgumentParser, args) -> None:
+    clear = bool(getattr(args, "clear", False))
+    emoji = getattr(args, "emoji", None)
+    if clear and emoji is not None:
+        parser.error("react cannot combine EMOJI with --clear")
+    if not clear and not emoji:
+        parser.error("react requires EMOJI or --clear")
+
+
+def prepare_bot_click(parser: argparse.ArgumentParser, args) -> None:
+    selected = sum(x is not None for x in (args.button, args.index, args.data))
+    if selected != 1:
+        parser.error("bot click requires exactly one of --button, --index, or --data")
+    if args.index is not None and args.index < 0:
+        raise PolicyError("bot click --index must not be negative")
+
+
+def prepare_profile_set(parser: argparse.ArgumentParser, args) -> None:
+    if all(
+        getattr(args, field, None) is None
+        for field in ("first_name", "last_name", "bio", "username", "photo")
+    ):
+        parser.error(
+            "profile set requires at least one of --first-name, --last-name, "
+            "--bio, --username, or --photo"
         )
