@@ -327,7 +327,7 @@ def test_peers_resolve_prefers_explicit_scope_over_sync_state(tmp_path):
         conn.close()
 
 
-def test_explore_search_prefilters_date_rank_and_drifted_fts_fallback(tmp_path):
+def test_explore_search_rowid_join_date_rank_and_drifted_fts_fallback(tmp_path):
     from tgcli.archive import explore
 
     conn = _connection(tmp_path)
@@ -418,11 +418,47 @@ def test_explore_search_prefilters_date_rank_and_drifted_fts_fallback(tmp_path):
 
     from tgcli.archive import schema as schema_mod
 
-    reopened = store.connect(tmp_path / "archive.db")
+    reopened = store.connect(tmp_path / "archive.db", verify=True)
     try:
         assert schema_mod.fts_rowid_aligned(reopened) is True
         repaired = explore.search(reopened, "budget", limit=10)["hits"]
         assert [h["message_id"] for h in repaired] == [1]
         assert repaired[0]["text"] == "alpha budget note"
+
+        reopened.execute(
+            "DELETE FROM messages_fts WHERE peer_id = 10 AND message_id IN (1, 2)"
+        )
+        reopened.execute(
+            "INSERT INTO messages_fts(rowid, text, transcript, peer_id, message_id) "
+            "VALUES (2, 'alpha budget note', '', 10, 1), "
+            "(1, 'alpha voice note', '', 10, 2)"
+        )
+        reopened.commit()
     finally:
         reopened.close()
+
+    repaired_stale = store.connect(tmp_path / "archive.db", verify=True)
+    try:
+        assert schema_mod.fts_rowid_aligned(repaired_stale) is True
+        hits = explore.search(repaired_stale, "budget", limit=10)["hits"]
+        assert [h["message_id"] for h in hits] == [1]
+
+        repaired_stale.execute(
+            "INSERT INTO messages_fts(rowid, text, transcript, peer_id, message_id) "
+            "VALUES (5, 'occupied', '', 10, 999)"
+        )
+        store.upsert_message(
+            repaired_stale,
+            10,
+            {
+                "id": 5,
+                "date": "2026-01-05T10:00:00+00:00",
+                "text": "alpha collision note",
+            },
+        )
+        repaired_stale.commit()
+        assert schema_mod.fts_rowid_aligned(repaired_stale) is False
+        collided = explore.search(repaired_stale, "collision", limit=10)["hits"]
+        assert [h["message_id"] for h in collided] == [5]
+    finally:
+        repaired_stale.close()

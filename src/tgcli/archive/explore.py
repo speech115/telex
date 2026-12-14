@@ -290,10 +290,6 @@ def search(
         if transcripts_only
         else ""
     )
-    inner_score_col = "" if sort == "date" else ", bm25(messages_fts) AS score"
-    outer_score_expr = (
-        "bm25(messages_fts) AS score" if sort == "date" else "r.score AS score"
-    )
     inner_order = (
         "ORDER BY m.date DESC, m.message_id DESC, m.peer_id DESC"
         if sort == "date"
@@ -325,7 +321,8 @@ def search(
         f"""
         WITH ranked AS (
             SELECT messages_fts.rowid AS fts_rowid,
-                   m.peer_id, m.message_id, m.date{inner_score_col}
+                   m.peer_id, m.message_id, m.date,
+                   bm25(messages_fts) AS score
             FROM messages_fts
             {inner_msg_join}
             """
@@ -341,7 +338,7 @@ def search(
         + peers_mod.IDENTITY_SELECT
         + f""",
                t.text AS transcript, t.status AS transcript_status,
-               {outer_score_expr},
+               r.score AS score,
                snippet(messages_fts, 0, '[[', ']]', '…', 12) AS text_snippet,
                snippet(messages_fts, 1, '[[', ']]', '…', 12) AS transcript_snippet
         FROM ranked AS r

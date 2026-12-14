@@ -152,7 +152,7 @@ def mark_fts_unaligned(conn: sqlite3.Connection) -> None:
         conn.execute("UPDATE fts_meta SET aligned = 0 WHERE id = 1")
 
 
-def _ensure_indexes(conn: sqlite3.Connection) -> None:
+def _ensure_indexes(conn: sqlite3.Connection, *, verify: bool = True) -> None:
     existing = {
         row[0]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
@@ -160,7 +160,8 @@ def _ensure_indexes(conn: sqlite3.Connection) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(sync_state)").fetchall()}
     need_indexes = not (_INDEXES.keys() <= existing)
     need_channel_pts = "channel_pts" not in cols
-    need_fts_check = not fts_rowid_aligned(conn)
+    aligned = fts_rowid_aligned(conn)
+    need_fts_check = verify or not aligned
     if not need_indexes and not need_channel_pts and not need_fts_check:
         return
     need_fts_align = False
@@ -175,6 +176,9 @@ def _ensure_indexes(conn: sqlite3.Connection) -> None:
             ).fetchone()
             is not None
         )
+    need_fts_flag = need_fts_align or not aligned
+    if not need_indexes and not need_channel_pts and not need_fts_flag:
+        return
     with conn:
         if need_channel_pts:
             conn.execute("ALTER TABLE sync_state ADD COLUMN channel_pts INTEGER")
@@ -196,7 +200,7 @@ def _ensure_indexes(conn: sqlite3.Connection) -> None:
                 "ON t.peer_id = m.peer_id AND t.message_id = m.message_id",
                 (NO_TRANSCRIPT_MARKER,),
             )
-        if need_fts_check:
+        if need_fts_flag:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS fts_meta ("
                 "id INTEGER PRIMARY KEY CHECK (id = 1), "
@@ -262,7 +266,7 @@ def connect(path: Path, *, verify: bool = True) -> sqlite3.Connection:
             )
         else:
             with contextlib.suppress(sqlite3.OperationalError):
-                _ensure_indexes(conn)
+                _ensure_indexes(conn, verify=verify)
         if verify:
             _require_integrity(conn, path)
     except PolicyError:
