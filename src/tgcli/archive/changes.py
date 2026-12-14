@@ -102,7 +102,7 @@ def _message_event(kind: str, message, *, chats) -> dict:
                 if _peer_id(chat) == peer:
                     entity = chat
                     break
-            except Exception:
+            except (TypeError, ValueError, AttributeError):
                 continue
     return {
         "type": kind,

@@ -249,3 +249,40 @@ def test_ban_check_rejects_direct_telegram_client_construction(tmp_path):
     assert result.returncode == 1
     assert "info.py:4 constructs TelegramClient directly" in result.stdout
     assert "info.py:4 constructs SQLiteSession directly" in result.stdout
+
+
+def test_ban_check_covers_telex_mcp_raw_sqlite_and_silent_except(tmp_path):
+    _write_minimal_tree(tmp_path)
+    mcp_mod = tmp_path / "src/telex_mcp/outbox.py"
+    mcp_mod.parent.mkdir(parents=True, exist_ok=True)
+    mcp_mod.write_text(
+        "import sqlite3\n"
+        "from telethon import TelegramClient\n"
+        "def bad(p):\n"
+        "    p.write_bytes(b'x')\n"
+        "    sqlite3.connect(f'file:{p}?mode=ro', uri=True)\n"
+        "    try:\n"
+        "        return 1\n"
+        "    except Exception:\n"
+        "        return None\n"
+    )
+
+    result = _run(tmp_path)
+
+    assert result.returncode == 1
+    assert "outbox.py:2 imports telethon inside telex_mcp" in result.stdout
+    assert "outbox.py:4 calls write_bytes" in result.stdout
+    assert "outbox.py:5 calls sqlite3.connect directly" in result.stdout
+    assert "outbox.py:8 silently swallows Exception" in result.stdout
+
+
+def test_connect_readonly_sqlite_opens_paths_with_uri_special_chars(tmp_path):
+    from tgcli.archive import schema
+    from tgcli.state_paths import connect_readonly_sqlite
+
+    weird = tmp_path / "dir#1?a%20b" / "archive.db"
+    rw = schema.connect(weird)
+    rw.close()
+
+    with contextlib.closing(connect_readonly_sqlite(weird)) as ro:
+        assert ro.execute("PRAGMA user_version").fetchone()[0] == schema.SCHEMA_VERSION

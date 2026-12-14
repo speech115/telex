@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import IO
+from typing import IO, TYPE_CHECKING
 
 from tgcli import env
+
+if TYPE_CHECKING:
+    import sqlite3
 
 
 def state_dir() -> Path:
@@ -80,3 +83,14 @@ def create_private(path: Path) -> None:
 def open_private_append(path: Path) -> IO[str]:
     """Open `path` for appending text, creating it at 0600 if it is missing."""
     return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a")
+
+
+def connect_readonly_sqlite(path: Path, *, timeout: float = 2.0) -> sqlite3.Connection:
+    """Open an existing SQLite DB read-only using a percent-encoded file URI."""
+    import sqlite3
+
+    conn = sqlite3.connect(
+        f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=timeout
+    )
+    conn.row_factory = sqlite3.Row
+    return conn

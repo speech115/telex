@@ -15,6 +15,8 @@ import uuid
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
+from tgcli import atomic
+
 OUTBOX = Path(
     os.environ.get("TG_MCP_OUTBOX", os.path.expanduser("~/.local/state/tg-mcp/outbox"))
 )
@@ -58,7 +60,7 @@ def from_text(content: str, name: str) -> Path:
     if len(data) > MAX_BYTES:
         raise OutboxError(f"file_content is larger than {MAX_BYTES} bytes")
     path = _stage(name)
-    path.write_bytes(data)
+    atomic.replace_text(path, content, mode=0o600, durable=False)
     return path
 
 

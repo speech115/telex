@@ -159,7 +159,8 @@ def dlq(args: Any) -> dict[str, Any]:
             )
             store.delete_dead_letter(item["id"])
             replayed += 1
-        except Exception:
+        except Exception as exc:
+            output.note(f"dlq replay {item['id']} failed: {exc}")
             failed += 1
     return {"replayed": replayed, "failed": failed, "remaining": failed}
 

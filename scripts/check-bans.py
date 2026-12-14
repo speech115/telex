@@ -19,6 +19,14 @@
   entrypoints, never scattered through command handlers.
 - ``TelegramClient`` / ``SQLiteSession`` are constructed only in ``session.py``
   and ``client.py`` so every connection uses tgcli's pacing and lock checks.
+- ``sqlite3.connect`` stays inside store openers and
+  ``state_paths.connect_readonly_sqlite`` so read-only URIs are percent-encoded
+  and store invariants are not bypassed.
+- Broad sync ``except Exception`` (and ``telex_mcp`` async ``except Exception``)
+  handlers may not silently swallow errors without binding and using the
+  exception or logging a diagnostic.
+- ``src/telex_mcp`` never imports ``telethon`` directly; it goes through
+  ``tg`` / ``tg-serve``.
 """
 
 from __future__ import annotations
@@ -43,6 +51,7 @@ STREAM_WRITE_ALLOWLIST = frozenset(
         "src/tgcli/cli.py",
         "src/tgcli/keep.py",
         "src/tgcli/serve.py",
+        "src/telex_mcp/__init__.py",
     }
 )
 
@@ -52,6 +61,7 @@ EXIT_ALLOWLIST = frozenset(
         "src/tgcli/cli.py",
         "src/tgcli/keep.py",
         "src/tgcli/serve.py",
+        "src/telex_mcp/auth.py",
     }
 )
 
@@ -61,6 +71,17 @@ RAW_CLIENT_ALLOWLIST = frozenset(
         "src/tgcli/client.py",
     }
 )
+
+RAW_SQLITE_ALLOWLIST = frozenset(
+    {
+        "src/tgcli/state_paths.py",
+        "src/tgcli/archive/schema.py",
+        "src/tgcli/clone/statedb.py",
+        "src/tgcli/events.py",
+    }
+)
+
+_LOG_FUNCS = frozenset({"note", "debug", "info", "warning", "error", "exception"})
 
 
 def _contains_async(stmts: list[ast.stmt]) -> bool:
@@ -87,6 +108,21 @@ def _always_reraises(handler: ast.ExceptHandler) -> bool:
     return bool(handler.body) and isinstance(handler.body[-1], ast.Raise)
 
 
+def _handler_observes_error(handler: ast.ExceptHandler) -> bool:
+    bound = handler.name
+    for stmt in handler.body:
+        for node in ast.walk(stmt):
+            if bound is not None and isinstance(node, ast.Name) and node.id == bound:
+                return True
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Name) and func.id in _LOG_FUNCS:
+                    return True
+                if isinstance(func, ast.Attribute) and func.attr in _LOG_FUNCS:
+                    return True
+    return False
+
+
 def _check_call(
     node: ast.Call,
     relative: str,
@@ -96,6 +132,7 @@ def _check_call(
     check_stream_write: bool,
     check_exit: bool,
     check_raw_client: bool,
+    check_raw_sqlite: bool,
     errors: list[str],
 ) -> None:
     func = node.func
@@ -158,6 +195,16 @@ def _check_call(
                 f"{relative}:{node.lineno} constructs {attr} directly; "
                 "open sessions through tgcli.session or tgcli.authclient"
             )
+        if (
+            check_raw_sqlite
+            and attr == "connect"
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "sqlite3"
+        ):
+            errors.append(
+                f"{relative}:{node.lineno} calls sqlite3.connect directly; "
+                "use tgcli.state_paths.connect_readonly_sqlite or the store opener"
+            )
     elif (
         check_raw_client
         and isinstance(func, ast.Name)
@@ -169,26 +216,36 @@ def _check_call(
         )
 
 
-def _check_try(node: ast.Try, relative: str, errors: list[str]) -> None:
-    if not _contains_async(node.body):
-        return
+def _check_try(
+    node: ast.Try, relative: str, *, check_abort_guard: bool, errors: list[str]
+) -> None:
+    is_async = _contains_async(node.body)
+    is_tgcli = relative.startswith("src/tgcli/")
     prior_names: set[str] = set()
     for handler in node.handlers:
         names = _handler_names(handler)
         catches_broad = handler.type is None or "Exception" in names
         if catches_broad and not _always_reraises(handler):
-            guarded = (
-                "RUN_ABORTING_ERRORS" in prior_names
-                or "NOT_REFUSALS" in prior_names
-                or (
-                    "FLOOD_ERRORS" in prior_names and "UnauthorizedError" in prior_names
-                )
-            )
-            if not guarded:
+            if is_async and is_tgcli:
+                if check_abort_guard:
+                    guarded = (
+                        "RUN_ABORTING_ERRORS" in prior_names
+                        or "NOT_REFUSALS" in prior_names
+                        or (
+                            "FLOOD_ERRORS" in prior_names
+                            and "UnauthorizedError" in prior_names
+                        )
+                    )
+                    if not guarded:
+                        errors.append(
+                            f"{relative}:{handler.lineno} swallows Exception in an "
+                            "async block without guarding tgcli.tg_errors."
+                            "RUN_ABORTING_ERRORS or tgcli.tg_errors.NOT_REFUSALS first"
+                        )
+            elif not _handler_observes_error(handler):
                 errors.append(
-                    f"{relative}:{handler.lineno} swallows Exception in an "
-                    "async block without guarding tgcli.tg_errors."
-                    "RUN_ABORTING_ERRORS or tgcli.tg_errors.NOT_REFUSALS first"
+                    f"{relative}:{handler.lineno} silently swallows Exception; "
+                    "narrow the exception type, log/record the error, or re-raise"
                 )
         prior_names |= names
 
@@ -202,6 +259,8 @@ def _check_file(path: Path, relative: str) -> list[str]:
     check_stream_write = relative not in STREAM_WRITE_ALLOWLIST
     check_exit = relative not in EXIT_ALLOWLIST
     check_raw_client = relative not in RAW_CLIENT_ALLOWLIST
+    check_raw_sqlite = relative not in RAW_SQLITE_ALLOWLIST
+    is_mcp = relative.startswith("src/telex_mcp/")
     errors: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
@@ -213,8 +272,23 @@ def _check_file(path: Path, relative: str) -> list[str]:
                 check_stream_write=check_stream_write,
                 check_exit=check_exit,
                 check_raw_client=check_raw_client,
+                check_raw_sqlite=check_raw_sqlite,
                 errors=errors,
             )
+        elif is_mcp and isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "telethon" or alias.name.startswith("telethon."):
+                    errors.append(
+                        f"{relative}:{node.lineno} imports telethon inside telex_mcp; "
+                        "route Telegram calls through tg / tg-serve"
+                    )
+        elif is_mcp and isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if mod == "telethon" or mod.startswith("telethon."):
+                errors.append(
+                    f"{relative}:{node.lineno} imports telethon inside telex_mcp; "
+                    "route Telegram calls through tg / tg-serve"
+                )
         elif check_flood and isinstance(node, ast.Attribute):
             if node.attr in FLOOD_CLASSES:
                 errors.append(
@@ -227,8 +301,10 @@ def _check_file(path: Path, relative: str) -> list[str]:
                     f"{relative}:{node.lineno} names {node.id}; catch floods through "
                     "tgcli.tg_errors.FLOOD_ERRORS"
                 )
-        elif check_abort_guard and isinstance(node, ast.Try):
-            _check_try(node, relative, errors)
+        elif isinstance(node, ast.Try):
+            _check_try(
+                node, relative, check_abort_guard=check_abort_guard, errors=errors
+            )
         elif check_exit and isinstance(node, ast.Raise) and node.exc is not None:
             exc = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
             if isinstance(exc, ast.Name) and exc.id == "SystemExit":
@@ -251,7 +327,10 @@ def _check_file(path: Path, relative: str) -> list[str]:
 
 def check(root: Path) -> list[str]:
     errors: list[str] = []
-    for path in sorted((root / "src/tgcli").rglob("*.py")):
+    src_root = root / "src"
+    if not src_root.is_dir():
+        return errors
+    for path in sorted(src_root.rglob("*.py")):
         relative = path.relative_to(root).as_posix()
         errors.extend(_check_file(path, relative))
     return errors

@@ -44,6 +44,8 @@ from mcp.shared.exceptions import MCPError
 from mcp_types import INVALID_PARAMS, PaginatedRequestParams, RequestParams
 from pydantic import BaseModel, ConfigDict, Field
 
+from tgcli.state_paths import connect_readonly_sqlite
+
 from . import auth, outbox, skill_catalog, untrusted
 
 IDENTIFIER = "io.modelcontextprotocol/events"
@@ -499,9 +501,7 @@ def _seq_bounds(db_path: Path | None = None) -> tuple[int, int]:
     if not path.is_file():
         return 0, 0
     try:
-        with contextlib.closing(
-            sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
-        ) as conn:
+        with contextlib.closing(connect_readonly_sqlite(path, timeout=2.0)) as conn:
             row = conn.execute(
                 "SELECT COALESCE((SELECT MIN(seq) FROM events), 0), "
                 "COALESCE((SELECT MAX(seq) FROM events), 0)"
@@ -558,9 +558,7 @@ def read_events_after(
     if not path.is_file():
         return []
     try:
-        with contextlib.closing(
-            sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
-        ) as conn:
+        with contextlib.closing(connect_readonly_sqlite(path, timeout=2.0)) as conn:
             rows = conn.execute(
                 "SELECT seq, event_id, name, ts, account, peer_id, chat_kind, payload "
                 "FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?",
@@ -996,7 +994,7 @@ async def sweep_once(http_client: httpx2.AsyncClient | None = None) -> int:
     if not path.is_file():
         return 0
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        conn = connect_readonly_sqlite(path, timeout=2.0)
     except sqlite3.Error:
         return 0
     with contextlib.closing(conn):

@@ -265,7 +265,7 @@ def _supports_multi_conn(tg: Any) -> bool:
 def _file_location(media: Any) -> tuple[int | None, Any]:
     try:
         info = utils._get_file_info(media)
-    except Exception:
+    except (TypeError, ValueError, AttributeError):
         return None, None
     dc_id = getattr(info, "dc_id", None)
     location = getattr(info, "location", None)
