@@ -163,6 +163,7 @@ typedef struct {
     const char *account;
     const char *role;
     double wait_sec;
+    bool warm_offline;
     bool ok;
 } Target;
 
@@ -189,8 +190,7 @@ static bool is_warm_offline(const char *cmd, const char *sub) {
     }
     if (strcmp(cmd, "archive") == 0) {
         return strcmp(sub, "status") == 0 || strcmp(sub, "search") == 0 ||
-               strcmp(sub, "read") == 0 || strcmp(sub, "changes") == 0 ||
-               strcmp(sub, "scope") == 0;
+               strcmp(sub, "read") == 0 || strcmp(sub, "list") == 0;
     }
     return false;
 }
@@ -267,7 +267,19 @@ static Target parse_target(int argc, char **argv) {
         return t;
     }
 
-    if (timeout_str) {
+    t.warm_offline = warm_offline;
+    if (warm_offline) {
+        double wait = 2.0;
+        if (timeout_str) {
+            char *end = NULL;
+            double secs = strtod(timeout_str, &end);
+            if (!end || *end != '\0' || !isfinite(secs) || secs <= 0.0) {
+                return t;
+            }
+            if (secs < wait) wait = secs;
+        }
+        t.wait_sec = wait;
+    } else if (timeout_str) {
         char *end = NULL;
         double secs = strtod(timeout_str, &end);
         if (!end || *end != '\0' || !isfinite(secs) || secs <= 0.0) {
@@ -813,6 +825,9 @@ static int try_fast_path(int argc, char **argv, ShimMeta *meta_out) {
         } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
             close(fd);
             free(resp.data);
+            if (t.warm_offline) {
+                return -1;
+            }
             const char *msg = has_json_flag(argc, argv)
                 ? "{\"error\": {\"code\": \"TIMEOUT\", \"message\": \"command timed out waiting for keeper\"}}\n"
                 : "error: command timed out waiting for keeper\n";

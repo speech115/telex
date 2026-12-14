@@ -48,8 +48,7 @@ WARM_OFFLINE = frozenset(
         "archive status",
         "archive search",
         "archive read",
-        "archive changes",
-        "archive scope",
+        "archive list",
     }
 )
 SERVED_READS = KEPT | WARM_OFFLINE
@@ -252,10 +251,19 @@ class Target:
         timeout: float | None,
         as_json: bool,
     ) -> None:
-        self.account = account
-        self.role = role
-        self.timeout = timeout
-        self.json = as_json
+        object.__setattr__(self, "account", account)
+        object.__setattr__(self, "role", role)
+        object.__setattr__(self, "timeout", timeout)
+        object.__setattr__(self, "json", as_json)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(f"Target is immutable: cannot set {name!r}")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError(f"Target is immutable: cannot delete {name!r}")
+
+    def __hash__(self) -> int:
+        return hash((self.account, self.role, self.timeout, self.json))
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, Target):

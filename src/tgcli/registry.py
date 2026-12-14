@@ -85,16 +85,46 @@ class Command:
         emit: Literal["data", "none"] = "data",
         keep_mode: Literal["none", "kept"] = "none",
     ) -> None:
-        self.kind = kind
-        self.needs = needs
-        self.run = run
-        self.gate = gate
-        self.gated = gated
-        self.deadline = deadline
-        self.mutation_safe = mutation_safe
-        self.prepare = prepare
-        self.emit = emit
-        self.keep_mode = keep_mode
+        object.__setattr__(self, "kind", kind)
+        object.__setattr__(self, "needs", needs)
+        object.__setattr__(self, "run", run)
+        object.__setattr__(self, "gate", gate)
+        object.__setattr__(self, "gated", gated)
+        object.__setattr__(self, "deadline", deadline)
+        object.__setattr__(self, "mutation_safe", mutation_safe)
+        object.__setattr__(self, "prepare", prepare)
+        object.__setattr__(self, "emit", emit)
+        object.__setattr__(self, "keep_mode", keep_mode)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError(f"Command is immutable: cannot set {name!r}")
+
+    def __delattr__(self, name: str) -> None:
+        raise AttributeError(f"Command is immutable: cannot delete {name!r}")
+
+    def _key(self) -> tuple[object, ...]:
+        return (
+            self.kind,
+            self.needs,
+            self.run,
+            self.gate,
+            self.gated,
+            self.deadline,
+            self.mutation_safe,
+            self.prepare,
+            self.emit,
+            self.keep_mode,
+        )
+
+    def __eq__(self, other: object) -> bool:
+        return (
+            self._key() == other._key()
+            if isinstance(other, Command)
+            else NotImplemented
+        )
+
+    def __hash__(self) -> int:
+        return hash(self._key())
 
     def default_timeout(self, args: argparse.Namespace) -> float | None:
         deadline = self.deadline

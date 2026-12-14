@@ -16,25 +16,24 @@ def test_importing_the_archive_store_does_not_load_telethon():
     assert result.stdout.strip() == "False"
 
 
-def test_importing_tgcli_cli_does_not_load_asyncio_or_telethon():
+def _newly_loaded(module_name: str, forbidden: tuple[str, ...]) -> list[str]:
     probe = (
-        "import sys, tgcli.cli; "
-        "print('asyncio' in sys.modules, 'telethon' in sys.modules, "
-        "'dataclasses' in sys.modules, 'inspect' in sys.modules)"
+        f"import sys; before = set(sys.modules); import {module_name}; "
+        f"added = set(sys.modules) - before; "
+        f"print(' '.join(m for m in {forbidden!r} if m in added))"
     )
     result = subprocess.run(
         [sys.executable, "-c", probe], capture_output=True, text=True, check=True
     )
-    assert result.stdout.strip() == "False False False False"
+    return result.stdout.strip().split()
+
+
+def test_importing_tgcli_cli_does_not_load_asyncio_or_telethon():
+    assert (
+        _newly_loaded("tgcli.cli", ("asyncio", "telethon", "dataclasses", "inspect"))
+        == []
+    )
 
 
 def test_importing_tgcli_keep_defers_config_socket_and_pathlib():
-    probe = (
-        "import sys, tgcli.keep; "
-        "print('tomllib' in sys.modules, 'socket' in sys.modules, "
-        "'json' in sys.modules, 'pathlib' in sys.modules)"
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
-    )
-    assert result.stdout.strip() == "False False False False"
+    assert _newly_loaded("tgcli.keep", ("tomllib", "socket", "json", "pathlib")) == []
