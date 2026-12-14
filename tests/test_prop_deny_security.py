@@ -244,6 +244,7 @@ _PEER_TARGETED_WRITES = frozenset(
         "chat edit",
         "invite create",
         "invite revoke",
+        "members add",
         "members ban",
         "members unban",
         "members admin-set",

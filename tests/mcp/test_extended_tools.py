@@ -396,3 +396,61 @@ def test_empty_peer_is_rejected_with_and_without_elicitation(monkeypatch):
             assert tg_calls() == [], f"{tool_name} ran tg_calls: {tg_calls()}"
 
     asyncio.run(exercise())
+
+
+def test_tg_member_action_add_elicitation_and_validation(monkeypatch):
+    monkeypatch.delenv("TG_MCP_ELICITATION", raising=False)
+    confirm._summary_cache.clear()
+
+    async def exercise():
+        asked = []
+
+        async def accept(_ctx, req):
+            asked.append(req.message)
+            return ElicitResult(action="accept", content={"confirm": True})
+
+        async with live().client("auto", elicitation_callback=accept) as client:
+            reset_tg_calls()
+            res = await client.call_tool(
+                "tg_member_action",
+                {"action": "add", "chat": "Anna", "users": ["Anna", "@bob"]},
+            )
+            assert not res.is_error, res.content
+            add_payload = json.loads(res.content[0].text)
+            add_card = asked[-1]
+
+            reset_tg_calls()
+            res = await client.call_tool(
+                "tg_member_action",
+                {"action": "add", "chat": "Anna", "user": "Anna", "users": ["@bob"]},
+            )
+            assert res.is_error
+            assert "not both" in res.content[0].text
+
+            reset_tg_calls()
+            res = await client.call_tool(
+                "tg_member_action",
+                {"action": "add", "chat": "Anna", "users": ["Anna", ""]},
+            )
+            assert res.is_error
+            assert "cannot be empty" in res.content[0].text
+
+            reset_tg_calls()
+            res = await client.call_tool(
+                "tg_member_action",
+                {"action": "ban", "chat": "Anna", "users": ["@bob"]},
+            )
+            assert res.is_error
+            assert "only valid for action='add'" in res.content[0].text
+
+        return add_card, add_payload["argv"]
+
+    add_card, add_argv = asyncio.run(exercise())
+    assert "Выполнить members add?" in add_card
+    assert "Чат: Anna Smith" in add_card
+    assert add_card.count("Пользователь: Anna Smith") == 2
+    parsed = _parse_and_preflight(add_argv, monkeypatch)
+    assert parsed.command == "members"
+    assert parsed.members_command == "add"
+    assert parsed.chat == "3003"
+    assert parsed.users == ["3003", "@bob"]

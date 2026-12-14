@@ -236,3 +236,98 @@ def test_members_ban_unban_and_requests(config_env, monkeypatch, capsys):
     assert main(["--json", "members", "reject", "@evil", "@carl"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "rejected"
     assert fake.call_requests[-1].approved is False
+
+
+def test_members_add_channel_basic_group_and_guards(config_env, monkeypatch, capsys):
+    monkeypatch.setenv("TGCLI_READONLY", "0")
+    ch = _channel()
+    grp = types.Chat(
+        id=55,
+        title="Basic Group",
+        photo=types.ChatPhotoEmpty(),
+        participants_count=2,
+        date=datetime(2026, 12, 14, tzinfo=UTC),
+        version=1,
+    )
+    alice = types.User(id=10, access_hash=1, first_name="Alice", username="alice")
+    bob = types.User(id=20, access_hash=2, first_name="Bob", username="bob")
+    calls_seen = {"mode": "partial"}
+
+    def on_call(req):
+        bytes(req)
+        if isinstance(req, functions.channels.InviteToChannelRequest):
+            if calls_seen["mode"] == "partial":
+                return SimpleNamespace(
+                    missing_invitees=[
+                        types.MissingInvitee(
+                            user_id=20,
+                            premium_would_allow_invite=True,
+                            premium_required_for_pm=False,
+                        )
+                    ]
+                )
+            return SimpleNamespace(missing_invitees=[])
+        if isinstance(req, functions.messages.AddChatUserRequest):
+            if req.user_id.user_id == 20 and calls_seen["mode"] == "partial":
+                raise telethon_errors.UserPrivacyRestrictedError(request=req)
+            return SimpleNamespace(missing_invitees=[])
+        return SimpleNamespace()
+
+    fake = _MembersFake(
+        handler=on_call,
+        entities={"@chan": ch, "@grp": grp, "@alice": alice, "@bob": bob},
+    )
+    make_session_fake(monkeypatch, fake)
+
+    assert main(["--json", "members", "add", "@chan", "@alice", "@bob"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "partial"
+    assert [u["username"] for u in out["added"]] == ["alice"]
+    assert out["missing_invitees"] == [
+        {
+            "user_id": 20,
+            "premium_would_allow_invite": True,
+            "premium_required_for_pm": False,
+        }
+    ]
+
+    calls_seen["mode"] = "ok"
+    assert main(["--json", "members", "add", "@chan", "@alice", "@alice"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "added"
+    assert len(out["added"]) == 1
+    assert out["missing_invitees"] == []
+
+    assert (
+        main(["--json", "members", "add", "@chan", "@alice", "--fwd-limit", "5"]) == 2
+    )
+    capsys.readouterr()
+
+    calls_seen["mode"] = "partial"
+    assert (
+        main(
+            [
+                "--json",
+                "members",
+                "add",
+                "@grp",
+                "@alice",
+                "@bob",
+                "--fwd-limit",
+                "10",
+            ]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "partial"
+    assert [u["username"] for u in out["added"]] == ["alice"]
+    assert len(out["errors"]) == 1
+    assert out["errors"][0]["user"]["username"] == "bob"
+
+    assert main(["--json", "members", "add", "@grp", "@bob"]) == 2
+    capsys.readouterr()
+
+    monkeypatch.setenv("TGCLI_READONLY", "1")
+    assert main(["--json", "members", "add", "@chan", "@alice"]) == 2
+    capsys.readouterr()

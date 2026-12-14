@@ -76,7 +76,7 @@ pass `--live` to force Telegram. Every flag of a command is in
 | React / pin / vote / bot | `tg --json react CHAT ID EMOJI [--big] \| --clear` · `tg --json pin CHAT ID [--unpin] [--silent] [--oneside]` · `tg --json vote CHAT ID [--by-index] OPT...` · `tg --json bot click CHAT ID (--button TEXT \| --index N \| --data RAW \| --data-hex HEX)` |
 | Forward (a file, any message) | `tg --json forward FROM_CHAT ID TO_CHAT [--copy] [--silent]`; `--copy` drops the "Forwarded from" header |
 | Chat lifecycle & invites | `tg --json chat join TARGET` · `chat leave CHAT` · `chat create TITLE [--kind channel\|supergroup\|group] [--user U]` · `chat edit CHAT [--title/--about/--photo]` · `invite list/create/revoke CHAT` |
-| Members & moderation | `tg --json members list CHAT [--admins] [--query Q]` · `members admin-set CHAT USER --preset mod\|full` · `members admin-revoke CHAT USER` · `members ban/unban CHAT USER` · `members requests/approve/reject CHAT [USER]` |
+| Members & moderation | `tg --json members list CHAT [--admins] [--query Q]` · `members add CHAT USER [USER ...]` · `members admin-set CHAT USER --preset mod\|full` · `members admin-revoke CHAT USER` · `members ban/unban CHAT USER` · `members requests/approve/reject CHAT [USER]` |
 | Dialog state | `tg --json dialog mark-read/mark-unread/mute/pin/archive CHAT` |
 | Account profile | `tg --json profile set [--first-name/--last-name/--bio/--username/--clear-username/--photo]` |
 | Offline archive | `tg --json archive search QUERY [--chat CHAT] [--from SENDER] [--since ISO]` · `archive read CHAT [--around-id ID]` · `archive status` |

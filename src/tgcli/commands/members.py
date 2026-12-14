@@ -47,6 +47,23 @@ _ADMIN_POLICY_ERRORS = (
     telethon_errors.UserNotMutualContactError,
     telethon_errors.AdminsTooMuchError,
 )
+_CHAT_LEVEL_INVITE_ERRORS = (
+    telethon_errors.ChatAdminRequiredError,
+    telethon_errors.ChatWriteForbiddenError,
+    telethon_errors.RightForbiddenError,
+    telethon_errors.PeerFloodError,
+)
+_INVITE_POLICY_ERRORS = (
+    *_CHAT_LEVEL_INVITE_ERRORS,
+    telethon_errors.UserPrivacyRestrictedError,
+    telethon_errors.UserNotMutualContactError,
+    telethon_errors.UserAlreadyParticipantError,
+    telethon_errors.UserChannelsTooMuchError,
+    telethon_errors.UserBlockedError,
+    telethon_errors.UserIdInvalidError,
+    telethon_errors.UsersTooMuchError,
+    telethon_errors.ChannelsTooMuchError,
+)
 
 
 def _chat_summary(entity: Any) -> dict[str, Any]:
@@ -133,6 +150,116 @@ def resolve_admin_rights(
         if enabled and field in ADMIN_RIGHT_FIELDS:
             rights[field] = True
     return rights
+
+
+def _missing_invitee_entries(result: Any) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    for item in getattr(result, "missing_invitees", ()) or ():
+        uid = getattr(item, "user_id", None)
+        if not isinstance(uid, int):
+            continue
+        entries.append(
+            {
+                "user_id": uid,
+                "premium_would_allow_invite": bool(
+                    getattr(item, "premium_would_allow_invite", False)
+                ),
+                "premium_required_for_pm": bool(
+                    getattr(item, "premium_required_for_pm", False)
+                ),
+            }
+        )
+    return entries
+
+
+async def add_members(
+    tg: Any,
+    chat: str,
+    users: list[str],
+    *,
+    account: str,
+    fwd_limit: int = 0,
+) -> dict[str, Any]:
+    """Add one or more users to an existing channel, supergroup, or basic group."""
+    if not users:
+        raise PolicyError("members add requires at least one user")
+    chat_entity, chat_peer = await _resolve_chat(tg, chat)
+    if fwd_limit > 0 and isinstance(chat_peer, types.InputPeerChannel):
+        raise PolicyError("members add --fwd-limit applies to basic groups only")
+    resolved: list[tuple[dict[str, Any], Any]] = []
+    seen_ids: set[int] = set()
+    for ref in users:
+        user_entity, _, input_user = await _resolve_user(tg, ref)
+        summary = _user_summary(user_entity)
+        if summary["id"] in seen_ids:
+            continue
+        seen_ids.add(summary["id"])
+        resolved.append((summary, input_user))
+    chat_summary = _chat_summary(chat_entity)
+    user_summaries = [summary for summary, _ in resolved]
+    safety.append_audit(
+        "members-add",
+        account,
+        {"chat": chat_summary, "users": user_summaries},
+    )
+    missing: list[dict[str, Any]] = []
+    errors_out: list[dict[str, Any]] = []
+    added: list[dict[str, Any]] = []
+    if isinstance(chat_peer, types.InputPeerChannel):
+        try:
+            res = await tg(
+                functions.channels.InviteToChannelRequest(
+                    channel=types.InputChannel(
+                        chat_peer.channel_id, chat_peer.access_hash
+                    ),
+                    users=[inp for _, inp in resolved],
+                )
+            )
+        except _INVITE_POLICY_ERRORS as exc:
+            raise PolicyError(str(exc)) from None
+        missing = _missing_invitee_entries(res)
+        missing_ids = {entry["user_id"] for entry in missing}
+        added = [u for u in user_summaries if u["id"] not in missing_ids]
+    else:
+        for summary, input_user in resolved:
+            try:
+                res = await tg(
+                    functions.messages.AddChatUserRequest(
+                        chat_id=chat_peer.chat_id,
+                        user_id=input_user,
+                        fwd_limit=fwd_limit,
+                    )
+                )
+            except _INVITE_POLICY_ERRORS as exc:
+                if not added and (
+                    len(resolved) == 1 or isinstance(exc, _CHAT_LEVEL_INVITE_ERRORS)
+                ):
+                    raise PolicyError(str(exc)) from None
+                errors_out.append({"user": summary, "error": str(exc)})
+                if isinstance(exc, _CHAT_LEVEL_INVITE_ERRORS):
+                    break
+                continue
+            item_missing = _missing_invitee_entries(res)
+            if item_missing:
+                missing.extend(item_missing)
+            else:
+                added.append(summary)
+    if added and not missing and not errors_out:
+        status = "added"
+    elif added:
+        status = "partial"
+    else:
+        status = "not_added"
+    payload: dict[str, Any] = {
+        "chat": chat_summary,
+        "added": added,
+        "missing_invitees": missing,
+        "status": status,
+    }
+    if errors_out:
+        payload["errors"] = errors_out
+    safety.append_audit("members-add-result", account, payload)
+    return payload
 
 
 async def list_members(
