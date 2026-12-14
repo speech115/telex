@@ -7,7 +7,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 from tgcli.archive.peers import not_denied_clause
-from tgcli.archive.schema import NO_TRANSCRIPT_MARKER, fold_yo
+from tgcli.archive.schema import (
+    NO_TRANSCRIPT_MARKER,
+    fold_yo,
+    mark_fts_unaligned,
+)
 from tgcli.errors import PolicyError
 
 
@@ -79,6 +83,7 @@ def replace_fts_row(
             "VALUES (?, ?, ?, ?)",
             (folded, transcript, peer_id, message_id),
         )
+        mark_fts_unaligned(conn)
 
 
 def refresh_fts_row(conn: sqlite3.Connection, peer_id: int, message_id: int) -> None:

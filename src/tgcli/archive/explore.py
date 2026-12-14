@@ -9,7 +9,12 @@ from typing import Any
 from urllib.parse import quote
 
 from tgcli import safety
-from tgcli.archive import limits, peers as peers_mod, search as search_mod
+from tgcli.archive import (
+    limits,
+    peers as peers_mod,
+    schema as schema_mod,
+    search as search_mod,
+)
 from tgcli.errors import PolicyError
 from tgcli.media_kinds import MEDIA_KINDS
 
@@ -280,7 +285,7 @@ def search(
     )
     fts_match = f"transcript : ({match})" if transcripts_only else match
     inner_transcript_join = (
-        "LEFT JOIN transcripts AS t ON t.peer_id = m.peer_id "
+        "INNER JOIN transcripts AS t ON t.peer_id = m.peer_id "
         "AND t.message_id = m.message_id "
         if transcripts_only
         else ""
@@ -295,15 +300,31 @@ def search(
         if sort == "date"
         else "ORDER BY r.score ASC, r.date DESC, r.peer_id, r.message_id"
     )
+    aligned = schema_mod.fts_rowid_aligned(conn)
+    inner_msg_join = (
+        "JOIN messages AS m ON m.rowid = messages_fts.rowid "
+        "AND m.peer_id = messages_fts.peer_id "
+        "AND m.message_id = messages_fts.message_id"
+        if aligned
+        else "JOIN messages AS m ON m.peer_id = messages_fts.peer_id "
+        "AND m.message_id = messages_fts.message_id"
+    )
+    outer_msg_join = (
+        "JOIN messages AS m ON m.rowid = r.fts_rowid "
+        "AND m.peer_id = r.peer_id "
+        "AND m.message_id = r.message_id"
+        if aligned
+        else "JOIN messages AS m ON m.peer_id = r.peer_id "
+        "AND m.message_id = r.message_id"
+    )
     sql = (
-        """
+        f"""
         WITH ranked AS (
             SELECT messages_fts.rowid AS fts_rowid,
                    m.peer_id, m.message_id, m.date,
                    bm25(messages_fts) AS score
             FROM messages_fts
-            JOIN messages AS m ON m.peer_id = messages_fts.peer_id
-                              AND m.message_id = messages_fts.message_id
+            {inner_msg_join}
             """
         + inner_transcript_join
         + """
@@ -315,14 +336,14 @@ def search(
         SELECT m.peer_id, m.message_id, m.date, m.from_id, m.text, m.payload,
 """
         + peers_mod.IDENTITY_SELECT
-        + """,
+        + f""",
                t.text AS transcript, t.status AS transcript_status,
                r.score AS score,
                snippet(messages_fts, 0, '[[', ']]', '…', 12) AS text_snippet,
                snippet(messages_fts, 1, '[[', ']]', '…', 12) AS transcript_snippet
         FROM ranked AS r
         JOIN messages_fts ON messages_fts.rowid = r.fts_rowid
-        JOIN messages AS m ON m.peer_id = r.peer_id AND m.message_id = r.message_id
+        {outer_msg_join}
 """
         + peers_mod.IDENTITY_JOINS
         + """

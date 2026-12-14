@@ -325,3 +325,140 @@ def test_peers_resolve_prefers_explicit_scope_over_sync_state(tmp_path):
         assert "LEFT JOIN sync_state" in peers_mod.IDENTITY_JOINS
     finally:
         conn.close()
+
+
+def test_explore_search_rowid_join_date_rank_and_drifted_fts_fallback(tmp_path):
+    from tgcli.archive import explore
+
+    conn = _connection(tmp_path)
+    try:
+        rows = [
+            {
+                "id": 1,
+                "date": "2026-01-01T10:00:00+00:00",
+                "text": "alpha budget note",
+                "from": {"id": 11, "username": "Alice", "name": "Alice Smith"},
+            },
+            {
+                "id": 2,
+                "date": "2026-01-02T10:00:00+00:00",
+                "text": "alpha voice note",
+                "media_kind": "voice",
+                "from": {"id": 12, "username": "bob_x", "name": 'Bob "Q"'},
+            },
+            {
+                "id": 3,
+                "date": "2026-01-03T10:00:00+00:00",
+                "text": "alpha cyrillic note",
+                "from": {"id": 13, "username": "ivan", "name": "Иван Петров"},
+            },
+            {
+                "id": 4,
+                "date": "2026-01-04T10:00:00+00:00",
+                "text": "alpha unicode fold",
+                "from": {"id": 14, "username": "street", "name": "Straße"},
+            },
+        ]
+        for row in rows:
+            store.upsert_message(conn, 10, row)
+        conn.commit()
+
+        by_rel = explore.search(conn, "alpha", sort="relevance", limit=10)["hits"]
+        by_date = explore.search(conn, "alpha", sort="date", limit=10)["hits"]
+        assert [h["message_id"] for h in by_date] == [4, 3, 2, 1]
+        ranks_by_id = {h["message_id"]: h["rank"] for h in by_rel}
+        assert {h["message_id"]: h["rank"] for h in by_date} == ranks_by_id
+
+        assert [
+            h["message_id"]
+            for h in explore.search(conn, "alpha", kind="text", limit=10)["hits"]
+        ] == [4, 3, 1]
+        assert [
+            h["message_id"]
+            for h in explore.search(conn, "alpha", kind="voice", limit=10)["hits"]
+        ] == [2]
+        assert [
+            h["message_id"]
+            for h in explore.search(conn, "alpha", from_user="@ALICE", limit=10)["hits"]
+        ] == [1]
+        assert [
+            h["message_id"]
+            for h in explore.search(conn, "alpha", from_user='Bob "Q"', limit=10)[
+                "hits"
+            ]
+        ] == [2]
+        assert [
+            h["message_id"]
+            for h in explore.search(conn, "alpha", from_user="иван петров", limit=10)[
+                "hits"
+            ]
+        ] == [3]
+        assert [
+            h["message_id"]
+            for h in explore.search(conn, "alpha", from_user="STRASSE", limit=10)[
+                "hits"
+            ]
+        ] == [4]
+
+        conn.execute("DROP TABLE fts_meta")
+        conn.execute(
+            "DELETE FROM messages_fts WHERE peer_id = 10 AND message_id IN (1, 2)"
+        )
+        conn.execute(
+            "INSERT INTO messages_fts(rowid, text, transcript, peer_id, message_id) "
+            "VALUES (2, 'alpha budget note', '', 10, 1), "
+            "(1, 'alpha voice note', '', 10, 2)"
+        )
+        conn.commit()
+        swapped = explore.search(conn, "budget", limit=10)["hits"]
+        assert [h["message_id"] for h in swapped] == [1]
+        assert swapped[0]["text"] == "alpha budget note"
+    finally:
+        conn.close()
+
+    from tgcli.archive import schema as schema_mod
+
+    reopened = store.connect(tmp_path / "archive.db", verify=True)
+    try:
+        assert schema_mod.fts_rowid_aligned(reopened) is True
+        repaired = explore.search(reopened, "budget", limit=10)["hits"]
+        assert [h["message_id"] for h in repaired] == [1]
+        assert repaired[0]["text"] == "alpha budget note"
+
+        reopened.execute(
+            "DELETE FROM messages_fts WHERE peer_id = 10 AND message_id IN (1, 2)"
+        )
+        reopened.execute(
+            "INSERT INTO messages_fts(rowid, text, transcript, peer_id, message_id) "
+            "VALUES (2, 'alpha budget note', '', 10, 1), "
+            "(1, 'alpha voice note', '', 10, 2)"
+        )
+        reopened.commit()
+    finally:
+        reopened.close()
+
+    repaired_stale = store.connect(tmp_path / "archive.db", verify=True)
+    try:
+        assert schema_mod.fts_rowid_aligned(repaired_stale) is True
+        hits = explore.search(repaired_stale, "budget", limit=10)["hits"]
+        assert [h["message_id"] for h in hits] == [1]
+
+        repaired_stale.execute(
+            "INSERT INTO messages_fts(rowid, text, transcript, peer_id, message_id) "
+            "VALUES (5, 'occupied', '', 10, 999)"
+        )
+        store.upsert_message(
+            repaired_stale,
+            10,
+            {
+                "id": 5,
+                "date": "2026-01-05T10:00:00+00:00",
+                "text": "alpha collision note",
+            },
+        )
+        repaired_stale.commit()
+        assert schema_mod.fts_rowid_aligned(repaired_stale) is False
+        collided = explore.search(repaired_stale, "collision", limit=10)["hits"]
+        assert [h["message_id"] for h in collided] == [5]
+    finally:
+        repaired_stale.close()
