@@ -203,6 +203,14 @@ def send_key(
     file_url: str | None,
     file_content: str | None,
     file_name: str | None,
+    schedule: str | None = None,
+    comments_of: int | None = None,
+    poll: str | None = None,
+    poll_options: list[str] | None = None,
+    poll_multiple: bool = False,
+    poll_quiz: bool = False,
+    poll_correct: int | None = None,
+    poll_public: bool = False,
 ) -> tuple[Any, ...]:
     content_hash = (
         hashlib.sha256(file_content.encode()).hexdigest()
@@ -220,6 +228,14 @@ def send_key(
         file_url,
         content_hash,
         file_name,
+        schedule,
+        comments_of,
+        poll,
+        tuple(poll_options) if poll_options is not None else None,
+        poll_multiple,
+        poll_quiz,
+        poll_correct,
+        poll_public,
     )
 
 
@@ -250,24 +266,60 @@ def send_summary(
     reply_to_preview: str | None = None,
     topic: int | None = None,
     silent: bool = False,
+    schedule: str | None = None,
+    comments_of: int | None = None,
+    poll: str | None = None,
+    poll_options: list[str] | None = None,
+    poll_multiple: bool = False,
+    poll_quiz: bool = False,
+    poll_correct: int | None = None,
+    poll_public: bool = False,
     file_url: str | None = None,
     file_content: str | None = None,
     file_name: str | None = None,
     account: str | None = None,
 ) -> str:
     has_file = bool(file_url) or file_content is not None
-    lines = ["Отправить файл?" if has_file else "Отправить сообщение?"]
+    if poll is not None:
+        title = "Отправить опрос?"
+    elif has_file:
+        title = "Отправить файл?"
+    else:
+        title = "Отправить сообщение?"
+    lines = [title]
     if account:
         lines.append(f"Аккаунт: {_inline(account, 64)}")
     lines.append(f"Кому: {_inline(chat)}")
+    if comments_of is not None:
+        lines.append(f"Комментарий к посту: #{comments_of}")
     if reply_to_preview:
         lines.append(f"В ответ на: {_inline(reply_to_preview, 140)}")
     elif reply_to:
         lines.append("В ответ на сообщение")
     if topic:
         lines.append(f"Тема форума: {topic}")
+    if schedule:
+        lines.append(f"Отложенная отправка: {_inline(schedule, 64)}")
     if silent:
         lines.append("Без звука")
+    if poll is not None:
+        lines.append(f"Вопрос: {_inline(poll, 200)}")
+        if poll_options:
+            joined = ", ".join(_inline(opt, 60) for opt in poll_options)
+            lines.append(f"Варианты: {joined}")
+        flags = [
+            label
+            for label, on in (
+                ("множественный выбор", poll_multiple),
+                ("викторина", poll_quiz),
+                ("открытое голосование", poll_public),
+            )
+            if on
+        ]
+        if poll_quiz and poll_correct is not None:
+            flags.append(f"правильный #{poll_correct}")
+        if flags:
+            lines.append(f"Режим опроса: {', '.join(flags)}")
     if file_url:
         if file_name:
             lines.append(
@@ -378,12 +430,22 @@ async def _ask_send(
     reply_to: int | None = None,
     silent: bool = False,
     topic: int | None = None,
+    schedule: str | None = None,
+    comments_of: int | None = None,
+    poll: str | None = None,
+    poll_options: list[str] | None = None,
+    poll_multiple: bool = False,
+    poll_quiz: bool = False,
+    poll_correct: int | None = None,
+    poll_public: bool = False,
     file_url: str | None = None,
     file_content: str | None = None,
     file_name: str | None = None,
     account: str | None = None,
     ctx: Context = _UNSET,
 ) -> Elicit[Approval] | None:
+    if poll is not None and (text or file_url or file_content is not None):
+        raise ToolError("poll cannot combine with text, file_url, or file_content")
     if not asks(ctx):
         return None
     if file_url:
@@ -395,7 +457,23 @@ async def _ask_send(
 
     acct = tools._resolve_account(account)
     key = send_key(
-        acct, chat, text, reply_to, topic, silent, file_url, file_content, file_name
+        acct,
+        chat,
+        text,
+        reply_to,
+        topic,
+        silent,
+        file_url,
+        file_content,
+        file_name,
+        schedule=schedule,
+        comments_of=comments_of,
+        poll=poll,
+        poll_options=poll_options,
+        poll_multiple=poll_multiple,
+        poll_quiz=poll_quiz,
+        poll_correct=poll_correct,
+        poll_public=poll_public,
     )
 
     async def build() -> tuple[str, tuple[str, ...]]:
@@ -418,6 +496,14 @@ async def _ask_send(
                 reply_to_preview=reply_preview,
                 topic=topic,
                 silent=silent,
+                schedule=schedule,
+                comments_of=comments_of,
+                poll=poll,
+                poll_options=poll_options,
+                poll_multiple=poll_multiple,
+                poll_quiz=poll_quiz,
+                poll_correct=poll_correct,
+                poll_public=poll_public,
                 file_url=file_url,
                 file_content=file_content,
                 file_name=file_name,
@@ -545,6 +631,356 @@ SendApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_send)]
 EditApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_edit)]
 DeleteApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_delete)]
 ForwardApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_forward)]
+
+
+def action_key(kind: str, acct: str, *parts: Any) -> tuple[Any, ...]:
+    """Deterministic cache key for extended write tool elicitation and peer binding."""
+    normalized = tuple(tuple(p) if isinstance(p, list) else p for p in parts)
+    return (kind, acct, *normalized)
+
+
+async def _elicit_action(
+    ctx: Context,
+    *,
+    key: tuple[Any, ...],
+    title: str,
+    account: str | None,
+    peers: list[tuple[str, str | None]] | None = None,
+    details: list[tuple[str, Any]] | None = None,
+) -> Elicit[Approval] | None:
+    for label, peer_query in peers or ():
+        if not peer_query or not peer_query.strip().lstrip("@"):
+            raise ToolError(f"{label}: chat reference cannot be empty")
+    if not asks(ctx):
+        return None
+    from . import tools
+
+    acct = tools._resolve_account(account)
+
+    async def build() -> tuple[str, tuple[str, ...]]:
+        lines = [title]
+        if acct != tools.ACCOUNT:
+            lines.append(f"Аккаунт: {_inline(acct, 64)}")
+        refs: list[str] = []
+        for label, peer_query in peers or ():
+            resolved_label, ref = await tools.describe_chat(
+                str(peer_query), strict=True, account=acct
+            )
+            lines.append(f"{label}: {_inline(resolved_label)}")
+            if ref is not None:
+                refs.append(ref)
+        for label, value in details or ():
+            if value is None or value == "" or value is False:
+                continue
+            shown = (
+                "да"
+                if value is True
+                else (
+                    ", ".join(str(x) for x in value)
+                    if isinstance(value, (list, tuple))
+                    else str(value)
+                )
+            )
+            lines.append(f"{label}: {_inline(shown, 200)}")
+        return "\n".join(lines), tuple(refs)
+
+    return await _elicit_cached(ctx, key, build)
+
+
+async def _ask_chat(
+    action: str,
+    chat: str | None = None,
+    target: str | None = None,
+    title: str | None = None,
+    kind: str = "channel",
+    about: str | None = None,
+    users: list[str] | None = None,
+    account: str | None = None,
+    ctx: Context = _UNSET,
+) -> Elicit[Approval] | None:
+    from . import tools
+
+    acct = tools._resolve_account(account)
+    key = action_key("chat", acct, action, chat, target, title, kind, about, users)
+    peers: list[tuple[str, str | None]] = []
+    if action in ("leave", "edit"):
+        peers.append(("Чат", chat))
+    if action == "create" and users:
+        for u in users:
+            peers.append(("Участник", u))
+    return await _elicit_action(
+        ctx,
+        key=key,
+        title=f"Выполнить chat {action}?",
+        account=account,
+        peers=peers,
+        details=[
+            ("Цель", target if action == "join" else None),
+            ("Чат", chat if action == "join" and not target else None),
+            ("Тип", kind if action == "create" else None),
+            ("Название", title),
+            ("Описание", about),
+        ],
+    )
+
+
+async def _ask_invite(
+    action: str,
+    chat: str,
+    link: str | None = None,
+    title: str | None = None,
+    expire: str | None = None,
+    usage_limit: int | None = None,
+    request_needed: bool = False,
+    account: str | None = None,
+    ctx: Context = _UNSET,
+) -> Elicit[Approval] | None:
+    from . import tools
+
+    acct = tools._resolve_account(account)
+    key = action_key(
+        "invite", acct, action, chat, link, title, expire, usage_limit, request_needed
+    )
+    return await _elicit_action(
+        ctx,
+        key=key,
+        title=f"Выполнить invite {action}?",
+        account=account,
+        peers=[("Чат", chat)],
+        details=[
+            ("Ссылка", link),
+            ("Название", title),
+            ("Истекает", expire),
+            ("Лимит использований", usage_limit),
+            ("Одобрение заявок", request_needed),
+        ],
+    )
+
+
+async def _ask_member_action(
+    action: str,
+    chat: str,
+    user: str,
+    preset: str | None = None,
+    title: str | None = None,
+    rights: list[str] | None = None,
+    until: str | None = None,
+    delete_messages: bool = False,
+    account: str | None = None,
+    ctx: Context = _UNSET,
+) -> Elicit[Approval] | None:
+    from . import tools
+
+    acct = tools._resolve_account(account)
+    key = action_key(
+        "member",
+        acct,
+        action,
+        chat,
+        user,
+        preset,
+        title,
+        rights,
+        until,
+        delete_messages,
+    )
+    return await _elicit_action(
+        ctx,
+        key=key,
+        title=f"Выполнить members {action}?",
+        account=account,
+        peers=[("Чат", chat), ("Пользователь", user)],
+        details=[
+            ("Пресет", preset),
+            ("Права", rights),
+            ("Должность", title),
+            ("До", until),
+            ("Удалить сообщения", delete_messages),
+        ],
+    )
+
+
+async def _ask_dialog(
+    action: str,
+    chat: str,
+    max_id: int | None = None,
+    until: str | None = None,
+    unmute: bool = False,
+    unpin: bool = False,
+    unarchive: bool = False,
+    account: str | None = None,
+    ctx: Context = _UNSET,
+) -> Elicit[Approval] | None:
+    from . import tools
+
+    acct = tools._resolve_account(account)
+    key = action_key(
+        "dialog", acct, action, chat, max_id, until, unmute, unpin, unarchive
+    )
+    verb = action
+    if action == "mute" and unmute:
+        verb = "unmute"
+    elif action == "pin" and unpin:
+        verb = "unpin"
+    elif action == "archive" and unarchive:
+        verb = "unarchive"
+    return await _elicit_action(
+        ctx,
+        key=key,
+        title=f"Выполнить dialog {verb}?",
+        account=account,
+        peers=[("Чат", chat)],
+        details=[
+            ("До сообщения", max_id),
+            ("До", until),
+            ("Включить звук", unmute),
+            ("Открепить", unpin),
+            ("Из архива", unarchive),
+        ],
+    )
+
+
+async def _ask_msg_action(
+    action: str,
+    chat: str,
+    message_id: int,
+    emoji: str | None = None,
+    big: bool = False,
+    clear: bool = False,
+    unpin: bool = False,
+    silent: bool = False,
+    oneside: bool = False,
+    options: list[str] | None = None,
+    by_index: bool = False,
+    button: str | None = None,
+    index: int | None = None,
+    data: str | None = None,
+    data_hex: str | None = None,
+    account: str | None = None,
+    ctx: Context = _UNSET,
+) -> Elicit[Approval] | None:
+    from . import tools
+
+    acct = tools._resolve_account(account)
+    key = action_key(
+        "msg",
+        acct,
+        action,
+        chat,
+        message_id,
+        emoji,
+        big,
+        clear,
+        unpin,
+        silent,
+        oneside,
+        options,
+        by_index,
+        button,
+        index,
+        data,
+        data_hex,
+    )
+    verb = (
+        "unpin"
+        if action == "pin" and unpin
+        else ("react clear" if action == "react" and clear else action)
+    )
+    return await _elicit_action(
+        ctx,
+        key=key,
+        title=f"Выполнить {verb}?",
+        account=account,
+        peers=[("Чат", chat)],
+        details=[
+            ("Сообщение", message_id),
+            ("Реакция", emoji),
+            ("Большая", big),
+            ("Снять реакцию", clear),
+            ("Открепить", unpin),
+            ("Без звука", silent),
+            ("Только у себя", oneside),
+            ("Варианты", options),
+            ("По индексу", by_index),
+            ("Кнопка", button),
+            ("Индекс кнопки", index),
+            ("Данные", data),
+            ("Данные (hex)", data_hex),
+        ],
+    )
+
+
+async def _ask_profile_set(
+    first_name: str | None = None,
+    last_name: str | None = None,
+    bio: str | None = None,
+    username: str | None = None,
+    clear_username: bool = False,
+    account: str | None = None,
+    ctx: Context = _UNSET,
+) -> Elicit[Approval] | None:
+    from . import tools
+
+    acct = tools._resolve_account(account)
+    key = action_key(
+        "profile", acct, first_name, last_name, bio, username, clear_username
+    )
+    return await _elicit_action(
+        ctx,
+        key=key,
+        title="Обновить профиль Telegram?",
+        account=account,
+        details=[
+            ("Имя", first_name),
+            ("Фамилия", last_name),
+            ("Био", bio),
+            ("Username", username),
+            ("Удалить username", clear_username),
+        ],
+    )
+
+
+async def _ask_clone(
+    action: str,
+    source: str | None = None,
+    replace: bool = False,
+    no_comments: bool = False,
+    all: bool = False,
+    limit: int | None = None,
+    account: str | None = None,
+    ctx: Context = _UNSET,
+) -> Elicit[Approval] | None:
+    from . import tools
+
+    acct = tools._resolve_account(account)
+    key = action_key("clone", acct, action, source, replace, no_comments, all, limit)
+    peers: list[tuple[str, str | None]] = (
+        [("Источник", source)] if (action == "init" or not all) else []
+    )
+    return await _elicit_action(
+        ctx,
+        key=key,
+        title=f"Выполнить clone {action}?",
+        account=account,
+        peers=peers,
+        details=[
+            ("Заменить существующий", replace),
+            ("Без комментариев", no_comments),
+            ("Все клоны", all),
+            ("Лимит", limit),
+        ],
+    )
+
+
+ChatApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_chat)]
+InviteApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_invite)]
+MemberActionApproval = Annotated[
+    ElicitationResult[Approval], Resolve(_ask_member_action)
+]
+DialogApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_dialog)]
+MessageActionApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_msg_action)]
+ProfileApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_profile_set)]
+CloneApproval = Annotated[ElicitationResult[Approval], Resolve(_ask_clone)]
 
 
 def check(approval: ElicitationResult[Approval], kind: str) -> None:
