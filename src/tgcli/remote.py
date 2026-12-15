@@ -12,7 +12,7 @@ import subprocess
 from typing import TYPE_CHECKING, NamedTuple
 
 from tgcli.config import default_config_path, load_config
-from tgcli.errors import TgcliError
+from tgcli.errors import CommandTimeoutError, TgcliError
 
 if TYPE_CHECKING:
     from tgcli.config import Config
@@ -46,12 +46,13 @@ def clone_host(spec: Command, config: Config | None) -> str | None:
     return config.clone_remote
 
 
-def run(host: str, argv: list[str]) -> Reply:
-    """`tg <argv>` on `host`.
+def run(host: str, argv: list[str], timeout: float | None) -> Reply:
+    """`tg <argv>` on `host`, given up after `timeout` seconds.
 
-    ssh's own failure (255) and a remote `tg` that could not start (127, the
-    shell's command-not-found) are a TgcliError, so `--json` still gets one
-    document instead of an empty stdout.
+    ssh's own failure (255), a remote `tg` that could not start (127, the
+    shell's command-not-found) and an ssh killed by a signal are a TgcliError,
+    so `--json` still gets one document instead of an empty stdout. The
+    timeout holds on tg-serve worker threads, where no SIGALRM deadline runs.
     """
     command = [
         "ssh",
@@ -71,10 +72,18 @@ def run(host: str, argv: list[str]) -> Reply:
             encoding="utf-8",
             errors="replace",
             check=False,
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired as exc:
+        raise CommandTimeoutError(
+            f"clone host {host!r} did not answer within {timeout}s"
+        ) from exc
     except OSError as exc:
         raise TgcliError(f"cannot reach clone host {host!r}: {exc}") from exc
-    reason = FAILURES.get(done.returncode)
+    if done.returncode < 0:
+        reason = f"ssh was killed by signal {-done.returncode}"
+    else:
+        reason = FAILURES.get(done.returncode)
     if reason is not None:
         detail = done.stderr.strip().splitlines()[-1:] or [f"exit {done.returncode}"]
         raise TgcliError(f"clone host {host!r}: {reason}: {detail[0]}")

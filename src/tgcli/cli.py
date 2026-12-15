@@ -170,7 +170,7 @@ def _execute(
     """
     host = remote.clone_host(spec, config)
     if host is not None:
-        return remote.run(host, argv)
+        return remote.run(host, argv, args.timeout)
     if spec.needs == "none":
         return spec.run(args)
     cfg = config if config is not None else load_config()

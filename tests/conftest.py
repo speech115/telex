@@ -506,12 +506,12 @@ class FakeSsh:
 
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
-        self.stdin: list[object] = []
+        self.kwargs: list[dict] = []
         self.result: object = subprocess.CompletedProcess([], 0, "", "")
 
     def __call__(self, command, **kwargs):
         self.calls.append(command)
-        self.stdin.append(kwargs.get("stdin"))
+        self.kwargs.append(kwargs)
         if isinstance(self.result, BaseException):
             raise self.result
         return self.result
@@ -523,7 +523,7 @@ def fake_ssh(monkeypatch):
 
     fake = FakeSsh()
     monkeypatch.setattr(
-        remote, "subprocess", SimpleNamespace(run=fake, DEVNULL=subprocess.DEVNULL)
+        remote, "subprocess", SimpleNamespace(**{**vars(subprocess), "run": fake})
     )
     return fake
 

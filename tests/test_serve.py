@@ -317,6 +317,21 @@ def test_served_clone_commands_run_on_the_clone_remote_host(
     ]
 
 
+def test_a_multiplexed_clone_forward_is_bounded_by_its_timeout(
+    env, monkeypatch, fake_ssh
+):
+    """Id-tagged requests run on worker threads, where no SIGALRM deadline is
+    armed, so the ssh child itself carries the command's `--timeout`."""
+    (env / "config.toml").write_text(CLONE_REMOTE_CONFIG)
+    install(monkeypatch, ConnectingClient())
+    fake_ssh.result = subprocess.TimeoutExpired(["ssh"], 60.0)
+
+    _, replies = run_serve([{"id": 1, "argv": ["clone", "status"]}])
+
+    assert json.loads(replies[1]["stdout"])["error"]["code"] == "TIMEOUT"
+    assert [kwargs["timeout"] for kwargs in fake_ssh.kwargs] == [60.0]
+
+
 @pytest.mark.parametrize(
     ("config", "declined"), [(CONFIG, False), (CLONE_REMOTE_CONFIG, True)]
 )

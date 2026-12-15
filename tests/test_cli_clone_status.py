@@ -281,7 +281,7 @@ def test_clone_commands_run_on_the_clone_remote_host(
 
     assert (code, *capsys.readouterr()) == (5, remote_out, "remote note\n")
     assert fake_ssh.calls == [[*SSH, remote_command]]
-    assert fake_ssh.stdin == [subprocess.DEVNULL]
+    assert [kwargs["stdin"] for kwargs in fake_ssh.kwargs] == [subprocess.DEVNULL]
 
 
 @pytest.mark.parametrize(
@@ -309,16 +309,24 @@ def test_clone_writes_are_refused_here_before_any_ssh(
 
 
 @pytest.mark.parametrize(
-    "failure",
+    ("failure", "error_code"),
     [
-        subprocess.CompletedProcess([], 255, "", "ssh: Could not resolve hostname\n"),
-        subprocess.CompletedProcess([], 127, "", "bash: tg: command not found\n"),
-        FileNotFoundError(2, "No such file or directory", "ssh"),
+        (
+            subprocess.CompletedProcess([], 255, "", "ssh: Could not resolve host\n"),
+            "RUNTIME",
+        ),
+        (
+            subprocess.CompletedProcess([], 127, "", "bash: tg: command not found\n"),
+            "RUNTIME",
+        ),
+        (subprocess.CompletedProcess([], -9, "", ""), "RUNTIME"),
+        (FileNotFoundError(2, "No such file or directory", "ssh"), "RUNTIME"),
+        (subprocess.TimeoutExpired(["ssh"], 60.0), "TIMEOUT"),
     ],
-    ids=["ssh exit 255", "no remote tg", "no ssh binary"],
+    ids=["ssh exit 255", "no remote tg", "ssh killed", "no ssh binary", "stalled"],
 )
 def test_an_unreachable_clone_host_is_one_error_naming_it(
-    tmp_path, monkeypatch, capsys, fake_ssh, failure
+    tmp_path, monkeypatch, capsys, fake_ssh, failure, error_code
 ):
     write_config(tmp_path, monkeypatch, CLONE_REMOTE_CONFIG)
     fake_ssh.result = failure
@@ -327,7 +335,7 @@ def test_an_unreachable_clone_host_is_one_error_naming_it(
 
     out, err = capsys.readouterr()
     error = json.loads(out)["error"]
-    assert (code, error["code"]) == (1, "RUNTIME")
+    assert (code, error["code"]) == (1, error_code)
     assert "'clone-host.invalid'" in error["message"]
     assert "Traceback" not in err
 
