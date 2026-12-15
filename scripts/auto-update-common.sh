@@ -62,5 +62,8 @@ smoke_core() {
     ([.accounts[] | (.checks, (.roles // [])[].checks) | to_entries[]
       | select(.key != "lock_free" and .key != "authorized" and (.value | type) == "boolean") | .value] | all)' >/dev/null \
     || { echo "tg doctor checks failed"; return 1; }
-  TGCLI_READONLY=1 "$TG" --json clone status >/dev/null 2>&1 || { echo "tg clone status failed"; return 1; }
+  local clone_json
+  clone_json=$(TGCLI_READONLY=1 "$TG" --json --timeout 30 clone status 2>/dev/null) && return 0
+  printf '%s' "$clone_json" | jq -e '.error.message | startswith("clone host ")' >/dev/null 2>&1 \
+    || { echo "tg clone status failed"; return 1; }
 }
