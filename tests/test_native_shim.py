@@ -389,7 +389,7 @@ def test_native_shim_lazy_auto_update_detaches_throttles_and_honors_disable(
 
 
 def test_native_shim_serves_warm_offline_reads_without_spawning(
-    shim_bin: Path, env: Path, monkeypatch
+    shim_bin: Path, env: Path, monkeypatch, fake_ssh
 ):
     client = ConnectingClient(dialogs=[_dialog("Alice", 101)])
     install(monkeypatch, client)
@@ -443,6 +443,22 @@ def test_native_shim_serves_warm_offline_reads_without_spawning(
                 check=False,
             )
             assert miss.returncode == 42, write_argv
+
+        (env / "config.toml").write_text(
+            CONFIG + '[clone]\nremote = "clone-host.invalid"\n'
+        )
+        owned = subprocess.run(
+            [str(shim_bin), "--json", "clone", "status"],
+            capture_output=True,
+            text=True,
+            env=proc_env,
+            check=False,
+        )
+        assert (owned.returncode, owned.stdout) == (
+            42,
+            "FALLBACK:--json clone status\n",
+        )
+        assert fake_ssh.calls == []
     finally:
         keeper.stop()
 

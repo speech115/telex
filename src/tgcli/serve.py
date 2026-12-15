@@ -52,6 +52,7 @@ from tgcli import (
     output,
     pace,
     registry,
+    remote,
     safety,
     session,
 )
@@ -1443,6 +1444,8 @@ def answer(
     A request is declined, for the caller to run itself, unless it is a
     `keep.SERVED_READS` command from the same installed code and the same
     config and state directory (`keep.KEPT` must also match the held session).
+    A clone command bound for the `[clone] remote` host is declined too: the
+    shim reruns it cold after a short wait, which would ssh to the host twice.
     """
     if not isinstance(request, dict):
         return _DECLINED, False
@@ -1503,6 +1506,8 @@ def _parse_kept(
         if cmd not in keep_mod.SERVED_READS:
             return None
         config = load_config()
+        if remote.clone_host(registry.lookup(args), config) is not None:
+            return None
         if cmd in keep_mod.KEPT:
             account = resolve_account(config, getattr(args, "account", None))
             if (

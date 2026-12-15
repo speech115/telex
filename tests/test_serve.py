@@ -317,6 +317,34 @@ def test_served_clone_commands_run_on_the_clone_remote_host(
     ]
 
 
+@pytest.mark.parametrize(
+    ("config", "declined"), [(CONFIG, False), (CLONE_REMOTE_CONFIG, True)]
+)
+def test_keeper_declines_clone_status_when_the_clone_host_owns_it(
+    env, fake_ssh, config, declined
+):
+    """The shim waits 2 s for a warm read, then reruns it cold: the keeper
+    hands a forwarded command straight back so it is sent to the host once."""
+    from tgcli import keep
+    from tgcli.parser import build_parser
+
+    (env / "config.toml").write_text(config)
+    request = {
+        "argv": ["--json", "clone", "status"],
+        "env": {
+            "TGCLI_CONFIG": str(env / "config.toml"),
+            "TGCLI_STATE_DIR": str(env / "state"),
+        },
+        "fingerprint": keep.fingerprint(),
+    }
+
+    reply, stop = serve.answer(request, build_parser(), "main", keep.fingerprint())
+
+    assert (reply == serve._DECLINED, stop) == (declined, False)
+    assert declined or json.loads(reply["stdout"]) == {"clones": []}
+    assert fake_ssh.calls == []
+
+
 def test_serve_reloads_deny_chats_between_mux_requests(env, monkeypatch):
     from datetime import UTC, datetime, timedelta
 

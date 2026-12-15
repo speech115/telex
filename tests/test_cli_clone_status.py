@@ -239,7 +239,15 @@ def test_status_reports_unreadable_when_auxiliary_map_table_is_corrupted(capsys)
     assert entry["integrity"] != "ok"
 
 
-SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "ubuntu-vps", "--"]
+SSH = [
+    "ssh",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=10",
+    "clone-host.invalid",
+    "--",
+]
 
 
 @pytest.mark.parametrize(
@@ -303,9 +311,7 @@ def test_clone_writes_are_refused_here_before_any_ssh(
 @pytest.mark.parametrize(
     "failure",
     [
-        subprocess.CompletedProcess(
-            [], 255, "", "ssh: Could not resolve hostname ubuntu-vps\n"
-        ),
+        subprocess.CompletedProcess([], 255, "", "ssh: Could not resolve hostname\n"),
         FileNotFoundError(2, "No such file or directory", "ssh"),
     ],
     ids=["ssh exit 255", "no ssh binary"],
@@ -321,13 +327,13 @@ def test_an_unreachable_clone_host_is_one_error_naming_it(
     out, err = capsys.readouterr()
     error = json.loads(out)["error"]
     assert (code, error["code"]) == (1, "RUNTIME")
-    assert "'ubuntu-vps'" in error["message"]
+    assert "'clone-host.invalid'" in error["message"]
     assert "Traceback" not in err
 
 
 @pytest.mark.parametrize(
     ("table", "code"),
-    [("", 0), ("\n[clone]\n", 0), ('\n[clone]\nremot = "ubuntu-vps"\n', 3)],
+    [("", 0), ("\n[clone]\n", 0), ('\n[clone]\nremot = "clone-host.invalid"\n', 3)],
     ids=["no table", "no remote", "misspelt remote"],
 )
 def test_without_a_clone_remote_status_reads_only_local_state(

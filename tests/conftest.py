@@ -496,12 +496,13 @@ def archive_config_env(tmp_path, monkeypatch):
     )
 
 
-CLONE_REMOTE_CONFIG = SAMPLE_CONFIG + '\n[clone]\nremote = "ubuntu-vps"\n'
+CLONE_REMOTE_CONFIG = SAMPLE_CONFIG + '\n[clone]\nremote = "clone-host.invalid"\n'
 
 
 class FakeSsh:
-    """Stands in for `subprocess.run` under `tgcli.remote`: records each ssh
-    argv and answers with `result` (a CompletedProcess, or raises it)."""
+    """Stands in for `subprocess.run` inside `tgcli.remote` only, so a test can
+    still start real processes: records each ssh argv and answers with
+    `result` (a CompletedProcess, or raises it)."""
 
     def __init__(self) -> None:
         self.calls: list[list[str]] = []
@@ -521,7 +522,9 @@ def fake_ssh(monkeypatch):
     from tgcli import remote
 
     fake = FakeSsh()
-    monkeypatch.setattr(remote.subprocess, "run", fake)
+    monkeypatch.setattr(
+        remote, "subprocess", SimpleNamespace(run=fake, DEVNULL=subprocess.DEVNULL)
+    )
     return fake
 
 
