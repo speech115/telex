@@ -30,6 +30,7 @@ class Config(NamedTuple):
     archive_root: Path | None = None
     deny_chats: frozenset[int] = frozenset()
     archive_mode: ArchiveMode = "auto"
+    clone_remote: str | None = None
 
 
 def validate_alias(alias: str) -> str:
@@ -163,6 +164,7 @@ def load_config(path: Path | None = None) -> Config:
         archive_root=archive_root,
         deny_chats=deny_chats,
         archive_mode=archive_mode,
+        clone_remote=_parse_clone_remote(raw.get("clone")),
     )
     if len(_CONFIG_CACHE) >= 64:
         _CONFIG_CACHE.clear()
@@ -206,6 +208,36 @@ def _parse_archive(raw_archive: object) -> tuple[Path | None, ArchiveMode]:
         raise ConfigError("archive.mode must be one of 'auto', 'local', 'off'")
     mode: ArchiveMode = raw_mode  # type: ignore[assignment]
     return root_path, mode
+
+
+def _parse_clone_remote(raw_clone: object) -> str | None:
+    """The ssh host that owns clone state, from `[clone] remote`.
+
+    Unknown keys fail closed: a misspelt `remote` would otherwise run clone
+    commands here against a stale copy of that state.
+    """
+    if raw_clone is None:
+        return None
+    if not isinstance(raw_clone, dict):
+        raise ConfigError("clone must be a [clone] table")
+    unknown = sorted(set(raw_clone) - {"remote"})
+    if unknown:
+        raise ConfigError(f"clone has unknown keys {unknown}; only 'remote' is known")
+    host = raw_clone.get("remote")
+    if host is None:
+        return None
+    if (
+        not isinstance(host, str)
+        or not host
+        or host.startswith("-")
+        or not host.isprintable()
+        or any(ch.isspace() for ch in host)
+    ):
+        raise ConfigError(
+            "clone.remote must be an ssh host: non-empty, no whitespace or "
+            "control characters, not starting with '-'"
+        )
+    return host
 
 
 def _reject_colliding_sessions(accounts: dict[str, Account]) -> None:
