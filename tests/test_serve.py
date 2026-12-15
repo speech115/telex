@@ -4,12 +4,13 @@ import asyncio
 import datetime as dt
 import io
 import json
+import subprocess
 import threading
 
 import pytest
 from telethon import errors as telethon_errors
 
-from tests.conftest import SAMPLE_CONFIG as CONFIG, ns
+from tests.conftest import CLONE_REMOTE_CONFIG, SAMPLE_CONFIG as CONFIG, ns
 from tests.fakes.archive import open_archive
 from tests.fakes.connecting import ConnectingClient, install
 from tgcli import serve, session
@@ -288,6 +289,75 @@ def test_fast_invoke_kept_json_bypasses_cli_main_and_logs_invocation(env, monkey
     journal = env / "state" / "invocations.jsonl"
     rows = [json.loads(line) for line in journal.read_text().splitlines()]
     assert any(row["command"] == "dialogs" and row["exit_code"] == 0 for row in rows)
+
+
+@pytest.mark.parametrize("raw", [False, True])
+def test_served_clone_commands_run_on_the_clone_remote_host(
+    env, monkeypatch, fake_ssh, raw
+):
+    """`clone status` takes the direct JSON path and `clone sync` goes through
+    `cli.main`; both hand back exactly what the host printed."""
+    (env / "config.toml").write_text(CLONE_REMOTE_CONFIG)
+    install(monkeypatch, ConnectingClient())
+    fake_ssh.result = subprocess.CompletedProcess([], 0, '{"clones":[]}\n', "note\n")
+
+    code, replies = run_serve(
+        [
+            {"argv": ["clone", "status"], "raw": raw},
+            {"argv": ["clone", "sync", "--all"], "raw": raw},
+        ]
+    )
+
+    assert code == 0
+    reply = {"exit_code": 0, "stdout": '{"clones":[]}\n', "stderr": "note\n"}
+    assert replies[1:] == [reply, reply]
+    assert [call[-1] for call in fake_ssh.calls] == [
+        "tg --account main --json clone status",
+        "tg --account main --json clone sync --all",
+    ]
+
+
+def test_a_multiplexed_clone_forward_is_bounded_by_its_timeout(
+    env, monkeypatch, fake_ssh
+):
+    """Id-tagged requests run on worker threads, where no SIGALRM deadline is
+    armed, so the ssh child itself carries the command's `--timeout`."""
+    (env / "config.toml").write_text(CLONE_REMOTE_CONFIG)
+    install(monkeypatch, ConnectingClient())
+    fake_ssh.result = subprocess.TimeoutExpired(["ssh"], 60.0)
+
+    _, replies = run_serve([{"id": 1, "argv": ["clone", "status"]}])
+
+    assert json.loads(replies[1]["stdout"])["error"]["code"] == "TIMEOUT"
+    assert [kwargs["timeout"] for kwargs in fake_ssh.kwargs] == [60.0]
+
+
+@pytest.mark.parametrize(
+    ("config", "declined"), [(CONFIG, False), (CLONE_REMOTE_CONFIG, True)]
+)
+def test_keeper_declines_clone_status_when_the_clone_host_owns_it(
+    env, fake_ssh, config, declined
+):
+    """The shim waits 2 s for a warm read, then reruns it cold: the keeper
+    hands a forwarded command straight back so it is sent to the host once."""
+    from tgcli import keep
+    from tgcli.parser import build_parser
+
+    (env / "config.toml").write_text(config)
+    request = {
+        "argv": ["--json", "clone", "status"],
+        "env": {
+            "TGCLI_CONFIG": str(env / "config.toml"),
+            "TGCLI_STATE_DIR": str(env / "state"),
+        },
+        "fingerprint": keep.fingerprint(),
+    }
+
+    reply, stop = serve.answer(request, build_parser(), "main", keep.fingerprint())
+
+    assert (reply == serve._DECLINED, stop) == (declined, False)
+    assert declined or json.loads(reply["stdout"]) == {"clones": []}
+    assert fake_ssh.calls == []
 
 
 def test_serve_reloads_deny_chats_between_mux_requests(env, monkeypatch):

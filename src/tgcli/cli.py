@@ -23,6 +23,7 @@ from tgcli import (
     pace,
     preflight,
     registry,
+    remote,
     safety,
 )
 from tgcli.config import load_config, resolve_account
@@ -160,8 +161,16 @@ def _silence_stdout() -> None:
     os.close(devnull)
 
 
-def _execute(args, spec: registry.Command, *, config=None) -> dict:
-    """Run one prepared invocation, opening only the resources it needs."""
+def _execute(
+    args, spec: registry.Command, argv: list[str], *, config=None
+) -> dict | remote.Reply:
+    """Run one prepared invocation, opening only the resources it needs.
+
+    A clone command goes to the `[clone] remote` host when there is one.
+    """
+    host = remote.clone_host(spec, config)
+    if host is not None:
+        return remote.run(host, argv, args.timeout)
     if spec.needs == "none":
         return spec.run(args)
     cfg = config if config is not None else load_config()
@@ -193,6 +202,9 @@ def _execute_network(args, config) -> dict:
 
 
 def _emit(args, spec: registry.Command, data) -> None:
+    if isinstance(data, remote.Reply):
+        output.pass_through(data.stdout, data.stderr)
+        return
     if spec.emit == "none":
         return
     if args.json:
@@ -202,7 +214,7 @@ def _emit(args, spec: registry.Command, data) -> None:
 
 
 def _parse(
-    parser: argparse.ArgumentParser, argv: list[str] | None
+    parser: argparse.ArgumentParser, tokens: list[str]
 ) -> argparse.Namespace | int:
     """Parse argv, or return the exit code of a run that never got a command.
 
@@ -211,7 +223,6 @@ def _parse(
     no-op reported as success. Held-back help text reaches stdout only when an
     exact help or version token proves the caller asked for it.
     """
-    tokens = sys.argv[1:] if argv is None else argv
     printed = io.StringIO()
     try:
         with output.redirect_stdout(printed):
@@ -251,7 +262,7 @@ def _valid_shim_fallback(value: str | None) -> str | None:
 
 
 def _invocation_routing(
-    spec: registry.Command, result_data: dict | None
+    spec: registry.Command, result_data: dict | remote.Reply | None
 ) -> tuple[str, str, str | None]:
     transport = invocations.active_transport() or "cold"
     reasons: list[str] = []
@@ -281,9 +292,10 @@ def _run_command(
     spec: registry.Command,
     parser: argparse.ArgumentParser,
     *,
+    argv: list[str],
     config=None,
     direct_json: bool = False,
-) -> tuple[int, dict | None, TgcliError | None, str]:
+) -> tuple[int, dict | remote.Reply | None, TgcliError | None, str]:
     """Execute one prepared command, logging invocation metadata in finally."""
     _apply_global_defaults(args)
     pace.reset(getattr(args, "max_runtime", None))
@@ -295,7 +307,7 @@ def _run_command(
     error_code = None
     error_site = error_type = None
     retry_after = None
-    result_data: dict | None = None
+    result_data: dict | remote.Reply | None = None
     envelope: TgcliError | None = None
     stdout_text = ""
     try:
@@ -303,15 +315,11 @@ def _run_command(
         with term:
             with deadline.armed(args.timeout):
                 preflight.prepare(parser, args, spec)
-                data = (
-                    _execute(args, spec, config=config)
-                    if config is not None
-                    else _execute(args, spec)
-                )
+                data = _execute(args, spec, argv, config=config)
             result_data = data
             if not direct_json:
                 _emit(args, spec, data)
-            exit_code = 0
+            exit_code = data.exit_code if isinstance(data, remote.Reply) else 0
     except SystemExit:
         error_code = "USAGE"
         exit_code = 1
@@ -408,6 +416,7 @@ def run_parsed_json(
     spec: registry.Command,
     parser: argparse.ArgumentParser,
     *,
+    argv: list[str],
     config=None,
     raw: bool = False,
 ) -> dict:
@@ -415,8 +424,15 @@ def run_parsed_json(
     err_buf = io.StringIO()
     with output.redirect_stderr(err_buf):
         exit_code, result_data, envelope, stdout_text = _run_command(
-            args, spec, parser, config=config, direct_json=True
+            args, spec, parser, argv=argv, config=config, direct_json=True
         )
+        if isinstance(result_data, remote.Reply):
+            err_buf.write(result_data.stderr)
+            return {
+                "exit_code": exit_code,
+                "stdout": result_data.stdout,
+                "stderr": err_buf.getvalue(),
+            }
         if envelope is not None:
             line = _error_json_line(envelope)
             stdout_text = line
@@ -437,11 +453,14 @@ def main(
 ) -> int:
     """Run one invocation. `tg-serve` passes the parser it built once."""
     parser = parser or shared_tree()
-    parsed = _parse(parser, argv)
+    tokens = sys.argv[1:] if argv is None else argv
+    parsed = _parse(parser, tokens)
     if isinstance(parsed, int):
         return parsed
     spec = registry.lookup(parsed)
-    exit_code, _, _, _ = _run_command(parsed, spec, parser, direct_json=False)
+    exit_code, _, _, _ = _run_command(
+        parsed, spec, parser, argv=tokens, direct_json=False
+    )
     return exit_code
 
 

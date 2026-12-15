@@ -2,6 +2,7 @@ import functools
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
@@ -493,6 +494,38 @@ def archive_config_env(tmp_path, monkeypatch):
     return write_config(
         tmp_path, monkeypatch, SAMPLE_CONFIG + 'session = "main"\n', session=True
     )
+
+
+CLONE_REMOTE_CONFIG = SAMPLE_CONFIG + '\n[clone]\nremote = "clone-host.invalid"\n'
+
+
+class FakeSsh:
+    """Stands in for `subprocess.run` inside `tgcli.remote` only, so a test can
+    still start real processes: records each ssh argv and answers with
+    `result` (a CompletedProcess, or raises it)."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.kwargs: list[dict] = []
+        self.result: object = subprocess.CompletedProcess([], 0, "", "")
+
+    def __call__(self, command, **kwargs):
+        self.calls.append(command)
+        self.kwargs.append(kwargs)
+        if isinstance(self.result, BaseException):
+            raise self.result
+        return self.result
+
+
+@pytest.fixture
+def fake_ssh(monkeypatch):
+    from tgcli import remote
+
+    fake = FakeSsh()
+    monkeypatch.setattr(
+        remote, "subprocess", SimpleNamespace(**{**vars(subprocess), "run": fake})
+    )
+    return fake
 
 
 @pytest.fixture

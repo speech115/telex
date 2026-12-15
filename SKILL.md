@@ -126,5 +126,10 @@ per message; reuse one. Sending them needs Premium.
   once until then. Exit 2 `clone <id> is busy`: another run holds the clone.
 - `clone init` creates 1–2 Telegram peers. Keep to about one such init per
   account per day.
+- Clone state lives on one host. With `[clone] remote = "HOST"` in
+  `config.toml`, every `clone` command runs on HOST over ssh with the same
+  argv, output and exit code (`--account` as given, else HOST's default).
+  Readonly gates still refuse writes here first. `tg` must be on HOST's
+  non-interactive ssh PATH.
 - A program that runs many commands in a row starts `tg-serve` once instead
   (`tg-serve --help`).

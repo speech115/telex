@@ -133,6 +133,14 @@ def emit_readable(data) -> None:
     sys.stdout.flush()
 
 
+def pass_through(stdout: str, stderr: str) -> None:
+    """Print what another `tg` printed, unchanged."""
+    sys.stderr.write(stderr)
+    sys.stderr.flush()
+    sys.stdout.write(stdout)
+    sys.stdout.flush()
+
+
 def note(message: str) -> None:
     masked = mask_phones_in_text(message)
     cleaned = (

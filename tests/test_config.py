@@ -131,3 +131,48 @@ def test_a_config_that_cannot_be_read_exits_as_a_config_error(
     error = json.loads(capsys.readouterr().out)["error"]
     assert (code, error["code"]) == (3, "CONFIG")
     assert str(path) in error["message"]
+
+
+@pytest.mark.parametrize(
+    ("table", "expected"),
+    [
+        ("", None),
+        ("[clone]\n", None),
+        ('[clone]\nremote = "ubuntu-vps"\n', "ubuntu-vps"),
+        ('[clone]\nremote = "me@vps.example"\n', "me@vps.example"),
+    ],
+)
+def test_clone_remote_is_read_from_the_clone_table(tmp_path, table, expected):
+    path = tmp_path / "config.toml"
+    path.write_text(SAMPLE + table)
+    assert load_config(path).clone_remote == expected
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        'clone = "ubuntu-vps"\n',
+        '[clone]\nremote = ""\n',
+        '[clone]\nremote = "-oProxyCommand=evil"\n',
+        '[clone]\nremote = "two hosts"\n',
+        '[clone]\nremote = "vps\\n"\n',
+        '[clone]\nremote = "vps\\u0000"\n',
+        "[clone]\nremote = 7\n",
+        '[clone]\nremote = "vps"\nremot = "vps"\n',
+    ],
+    ids=[
+        "not a table",
+        "empty",
+        "option",
+        "space",
+        "newline",
+        "null",
+        "not a string",
+        "unknown key",
+    ],
+)
+def test_bad_clone_remote_is_a_config_error(tmp_path, table):
+    path = tmp_path / "config.toml"
+    path.write_text(table + SAMPLE if table.startswith("clone =") else SAMPLE + table)
+    with pytest.raises(ConfigError, match=r"^clone"):
+        load_config(path)

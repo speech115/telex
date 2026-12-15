@@ -228,7 +228,7 @@ def test_any_failure_is_one_envelope_its_exit_code_and_one_journal_row(
     assert MARKER not in journal_text
 
 
-def _refuse(args, spec):
+def _refuse(args, spec, argv, **_):
     raise errors.PolicyError("the generated command was not run")
 
 

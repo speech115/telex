@@ -65,6 +65,11 @@ that exits after five idle minutes, and `tg-serve --listen` / `tg-serve --daemon
 are optional background listeners; revoking a session in Telegram (Settings → Devices)
 immediately and completely cuts this tool off from the account.
 
+With `[clone] remote = "HOST"` in `config.toml`, `clone` commands run on HOST
+over ssh: HOST's `[safety].deny_chats` governs them, since peers resolve there.
+`--readonly`, `TGCLI_READONLY` and `TGCLI_NO_SEND` still refuse clone writes
+locally before ssh starts.
+
 Named session roles (ADR-0062) are additional authorized Telegram devices:
 each `accounts login --role` creates one more entry in Settings → Devices and
 may trigger a login alert. Retiring a role means both `accounts remove ALIAS
