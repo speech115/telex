@@ -56,6 +56,8 @@ class Command:
     prepare: argument checks run in preflight, after the gate.
     emit: `data` prints the result document, `none` prints nothing (the
       command owns stdout).
+    runs_on: `clone` runs the command on the `[clone] remote` host when the
+      config names one, so clone state has a single owner.
     """
 
     __slots__ = (
@@ -69,6 +71,7 @@ class Command:
         "prepare",
         "emit",
         "keep_mode",
+        "runs_on",
     )
 
     def __init__(
@@ -84,6 +87,7 @@ class Command:
         prepare: Hook | None = None,
         emit: Literal["data", "none"] = "data",
         keep_mode: Literal["none", "kept"] = "none",
+        runs_on: Literal["local", "clone"] = "local",
     ) -> None:
         object.__setattr__(self, "kind", kind)
         object.__setattr__(self, "needs", needs)
@@ -95,6 +99,7 @@ class Command:
         object.__setattr__(self, "prepare", prepare)
         object.__setattr__(self, "emit", emit)
         object.__setattr__(self, "keep_mode", keep_mode)
+        object.__setattr__(self, "runs_on", runs_on)
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError(f"Command is immutable: cannot set {name!r}")
@@ -114,6 +119,7 @@ class Command:
             self.prepare,
             self.emit,
             self.keep_mode,
+            self.runs_on,
         )
 
     def __eq__(self, other: object) -> bool:
@@ -251,18 +257,23 @@ COMMANDS: dict[str, Command] = {
         prepare=_lazy_args_hook("tgcli.archive.preflight", "apply_sync"),
     ),
     "clone status": Command(
-        kind="local-read", needs="none", run=_handler("clone_status")
+        kind="local-read",
+        needs="none",
+        run=_handler("clone_status"),
+        runs_on="clone",
     ),
     "clone init": _write(
         _handler("clone_init"),
         deadline=None,
         mutation_safe=_always,
+        runs_on="clone",
     ),
     "clone sync": _write(
         _handler("clone_sync"),
         deadline=None,
         mutation_safe=_always,
         prepare=preflight.limit("clone sync"),
+        runs_on="clone",
     ),
     "clone verify": Command(
         kind="read",
@@ -270,6 +281,7 @@ COMMANDS: dict[str, Command] = {
         run=_handler("clone_verify"),
         deadline=None,
         prepare=preflight.limit("clone verify"),
+        runs_on="clone",
     ),
     "doctor": Command(kind="local-read", needs="config", run=_handler("doctor")),
     "status": Command(kind="local-read", needs="config", run=_handler("status")),

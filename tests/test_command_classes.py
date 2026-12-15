@@ -138,6 +138,11 @@ def test_every_command_is_registered_with_its_class():
     assert ungated == []
 
 
+def test_every_clone_command_and_only_those_run_on_the_clone_host():
+    on_clone_host = {key for key, spec in COMMANDS.items() if spec.runs_on == "clone"}
+    assert on_clone_host == {key for key in COMMANDS if key.startswith("clone ")}
+
+
 def test_kept_commands_match_registry_keep_mode_and_native_shim():
     import re
     from pathlib import Path

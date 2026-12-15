@@ -4,12 +4,13 @@ import asyncio
 import datetime as dt
 import io
 import json
+import subprocess
 import threading
 
 import pytest
 from telethon import errors as telethon_errors
 
-from tests.conftest import SAMPLE_CONFIG as CONFIG, ns
+from tests.conftest import CLONE_REMOTE_CONFIG, SAMPLE_CONFIG as CONFIG, ns
 from tests.fakes.archive import open_archive
 from tests.fakes.connecting import ConnectingClient, install
 from tgcli import serve, session
@@ -288,6 +289,32 @@ def test_fast_invoke_kept_json_bypasses_cli_main_and_logs_invocation(env, monkey
     journal = env / "state" / "invocations.jsonl"
     rows = [json.loads(line) for line in journal.read_text().splitlines()]
     assert any(row["command"] == "dialogs" and row["exit_code"] == 0 for row in rows)
+
+
+@pytest.mark.parametrize("raw", [False, True])
+def test_served_clone_commands_run_on_the_clone_remote_host(
+    env, monkeypatch, fake_ssh, raw
+):
+    """`clone status` takes the direct JSON path and `clone sync` goes through
+    `cli.main`; both hand back exactly what the host printed."""
+    (env / "config.toml").write_text(CLONE_REMOTE_CONFIG)
+    install(monkeypatch, ConnectingClient())
+    fake_ssh.result = subprocess.CompletedProcess([], 0, '{"clones":[]}\n', "note\n")
+
+    code, replies = run_serve(
+        [
+            {"argv": ["clone", "status"], "raw": raw},
+            {"argv": ["clone", "sync", "--all"], "raw": raw},
+        ]
+    )
+
+    assert code == 0
+    reply = {"exit_code": 0, "stdout": '{"clones":[]}\n', "stderr": "note\n"}
+    assert replies[1:] == [reply, reply]
+    assert [call[-1] for call in fake_ssh.calls] == [
+        "tg --account main --json clone status",
+        "tg --account main --json clone sync --all",
+    ]
 
 
 def test_serve_reloads_deny_chats_between_mux_requests(env, monkeypatch):

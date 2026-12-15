@@ -1,8 +1,11 @@
 import json
+import subprocess
 
 import pytest
 
+from tests.conftest import CLONE_REMOTE_CONFIG, SAMPLE_CONFIG, write_config
 from tests.fakes.clone import save_under
+from tgcli.cli import main
 from tgcli.clone import state
 
 
@@ -234,3 +237,106 @@ def test_status_reports_unreadable_when_auxiliary_map_table_is_corrupted(capsys)
     (entry,) = json.loads(out)["clones"]
     assert entry["unreadable"] is True
     assert entry["integrity"] != "ok"
+
+
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "ubuntu-vps", "--"]
+
+
+@pytest.mark.parametrize(
+    ("argv", "env", "remote_command"),
+    [
+        (["clone", "status", "--json"], {}, "tg clone status --json"),
+        (
+            ["--account", "main", "clone", "sync", "it's here", "--limit", "5"],
+            {},
+            "tg --account main clone sync 'it'\"'\"'s here' --limit 5",
+        ),
+        (
+            ["clone", "verify", "@chan", "--readonly"],
+            {"TGCLI_READONLY": "1"},
+            "tg clone verify @chan --readonly",
+        ),
+    ],
+    ids=["status", "sync quoted", "verify under readonly"],
+)
+def test_clone_commands_run_on_the_clone_remote_host(
+    tmp_path, monkeypatch, capsys, fake_ssh, argv, env, remote_command
+):
+    write_config(tmp_path, monkeypatch, CLONE_REMOTE_CONFIG)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    _seed(100000001, 111, "Stale local copy")
+    remote_out = '{"error":{"code":"FLOOD_WAIT","message":"wait"}}\n'
+    fake_ssh.result = subprocess.CompletedProcess([], 5, remote_out, "remote note\n")
+
+    code = main(argv)
+
+    assert (code, *capsys.readouterr()) == (5, remote_out, "remote note\n")
+    assert fake_ssh.calls == [[*SSH, remote_command]]
+    assert fake_ssh.stdin == [subprocess.DEVNULL]
+
+
+@pytest.mark.parametrize(
+    ("argv", "env"),
+    [
+        (["clone", "init", "@chan"], {"TGCLI_READONLY": "1"}),
+        (["clone", "sync", "--all"], {"TGCLI_NO_SEND": "1"}),
+        (["--readonly", "clone", "sync", "@chan"], {}),
+    ],
+)
+def test_clone_writes_are_refused_here_before_any_ssh(
+    tmp_path, monkeypatch, capsys, fake_ssh, argv, env
+):
+    write_config(tmp_path, monkeypatch, CLONE_REMOTE_CONFIG)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    code = main([*argv, "--json"])
+
+    assert (code, json.loads(capsys.readouterr().out)["error"]["code"]) == (
+        2,
+        "BLOCKED",
+    )
+    assert fake_ssh.calls == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        subprocess.CompletedProcess(
+            [], 255, "", "ssh: Could not resolve hostname ubuntu-vps\n"
+        ),
+        FileNotFoundError(2, "No such file or directory", "ssh"),
+    ],
+    ids=["ssh exit 255", "no ssh binary"],
+)
+def test_an_unreachable_clone_host_is_one_error_naming_it(
+    tmp_path, monkeypatch, capsys, fake_ssh, failure
+):
+    write_config(tmp_path, monkeypatch, CLONE_REMOTE_CONFIG)
+    fake_ssh.result = failure
+
+    code = main(["clone", "status", "--json"])
+
+    out, err = capsys.readouterr()
+    error = json.loads(out)["error"]
+    assert (code, error["code"]) == (1, "RUNTIME")
+    assert "'ubuntu-vps'" in error["message"]
+    assert "Traceback" not in err
+
+
+@pytest.mark.parametrize(
+    ("table", "code"),
+    [("", 0), ("\n[clone]\n", 0), ('\n[clone]\nremot = "ubuntu-vps"\n', 3)],
+    ids=["no table", "no remote", "misspelt remote"],
+)
+def test_without_a_clone_remote_status_reads_only_local_state(
+    tmp_path, monkeypatch, capsys, fake_ssh, table, code
+):
+    write_config(tmp_path, monkeypatch, SAMPLE_CONFIG + table)
+    _seed(100000001, 111, "Local")
+
+    assert main(["clone", "status", "--json"]) == code
+    out = capsys.readouterr().out
+    assert ("Local" in out) is (code == 0)
+    assert fake_ssh.calls == []

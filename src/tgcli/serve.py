@@ -192,7 +192,7 @@ def _fast_invoke_kept_json(
     spec = registry.lookup(parsed)
     if spec.emit == "none":
         return None
-    return cli.run_parsed_json(parsed, spec, parser, config=config, raw=raw)
+    return cli.run_parsed_json(parsed, spec, parser, argv=argv, config=config, raw=raw)
 
 
 def invoke(
