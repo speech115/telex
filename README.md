@@ -49,7 +49,7 @@ and connect my account
 
 - **One warm connection.** A local `tg-serve` process keeps your Telegram session open so reads and searches answer in milliseconds instead of reconnecting on every call.
 - **Offline archive.** Telex can maintain a local SQLite copy of your chats with full-text search and voice transcription. Fresh reads answer straight from disk without calling Telegram.
-- **Channel and group cloning.** Mirror posts, albums, media, formatting, and discussion comments with resumable `clone sync` and `clone verify`.
+- **Channel and group cloning.** Mirror posts, albums, media, formatting, and discussion comments with resumable `clone sync` and `clone verify`. Clone state has one owner: with `[clone] remote = "<ssh host>"` in `config.toml`, every `tg clone` command runs on that host over ssh.
 - **Real-time events.** Stream incoming messages over a local socket, signed webhooks, or [Telex MCP](https://github.com/speech115/telex-mcp) so ChatGPT (including Dots), Claude, and Grok can react as messages arrive.
 
 ## Privacy
