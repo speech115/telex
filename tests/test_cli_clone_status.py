@@ -312,9 +312,10 @@ def test_clone_writes_are_refused_here_before_any_ssh(
     "failure",
     [
         subprocess.CompletedProcess([], 255, "", "ssh: Could not resolve hostname\n"),
+        subprocess.CompletedProcess([], 127, "", "bash: tg: command not found\n"),
         FileNotFoundError(2, "No such file or directory", "ssh"),
     ],
-    ids=["ssh exit 255", "no ssh binary"],
+    ids=["ssh exit 255", "no remote tg", "no ssh binary"],
 )
 def test_an_unreachable_clone_host_is_one_error_naming_it(
     tmp_path, monkeypatch, capsys, fake_ssh, failure

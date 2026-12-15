@@ -18,7 +18,10 @@ if TYPE_CHECKING:
     from tgcli.config import Config
     from tgcli.registry import Command
 
-SSH_FAILED = 255
+FAILURES = {
+    255: "ssh failed",
+    127: "`tg` did not start; it must be on the PATH of non-interactive ssh",
+}
 
 
 class Reply(NamedTuple):
@@ -44,7 +47,12 @@ def clone_host(spec: Command, config: Config | None) -> str | None:
 
 
 def run(host: str, argv: list[str]) -> Reply:
-    """`tg <argv>` on `host`; ssh's own failure (exit 255) is a TgcliError."""
+    """`tg <argv>` on `host`.
+
+    ssh's own failure (255) and a remote `tg` that could not start (127, the
+    shell's command-not-found) are a TgcliError, so `--json` still gets one
+    document instead of an empty stdout.
+    """
     command = [
         "ssh",
         "-o",
@@ -66,7 +74,8 @@ def run(host: str, argv: list[str]) -> Reply:
         )
     except OSError as exc:
         raise TgcliError(f"cannot reach clone host {host!r}: {exc}") from exc
-    if done.returncode == SSH_FAILED:
-        detail = done.stderr.strip().splitlines()[-1:] or ["ssh exited 255"]
-        raise TgcliError(f"ssh to clone host {host!r} failed: {detail[0]}")
+    reason = FAILURES.get(done.returncode)
+    if reason is not None:
+        detail = done.stderr.strip().splitlines()[-1:] or [f"exit {done.returncode}"]
+        raise TgcliError(f"clone host {host!r}: {reason}: {detail[0]}")
     return Reply(done.returncode, done.stdout, done.stderr)
