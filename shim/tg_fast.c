@@ -350,12 +350,12 @@ static Target parse_target(int argc, char **argv) {
             return t;
         }
         double wait = secs + 2.0;
-        if (warm_write && wait > 200.0) {
+        if ((warm_write || is_media_unbounded) && wait > 200.0) {
             return t;
         }
         t.wait_sec = wait < 200.0 ? wait : 200.0;
     } else if (is_media_unbounded) {
-        t.wait_sec = 200.0;
+        t.wait_sec = 0.0;
     } else {
         t.wait_sec = 62.0;
     }
@@ -893,11 +893,16 @@ static int try_fast_path(
         goto fail_req;
     }
 
-    struct timeval tv;
-    tv.tv_sec = (time_t)t.wait_sec;
-    tv.tv_usec = (suseconds_t)((t.wait_sec - (double)tv.tv_sec) * 1000000.0);
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    if (t.wait_sec > 0.0) {
+        struct timeval tv;
+        tv.tv_sec = (time_t)t.wait_sec;
+        tv.tv_usec = (suseconds_t)((t.wait_sec - (double)tv.tv_sec) * 1000000.0);
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    } else {
+        struct timeval snd_tv = {10, 0};
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &snd_tv, sizeof(snd_tv));
+    }
 
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         close(fd);

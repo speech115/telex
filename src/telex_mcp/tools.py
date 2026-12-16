@@ -83,6 +83,47 @@ def _resolve_account(account: str | None) -> str:
     return account
 
 
+_READ_SINGLE_COMMANDS = frozenset(
+    {
+        "contacts",
+        "dialogs",
+        "doctor",
+        "inbox",
+        "info",
+        "message",
+        "read",
+        "resolve",
+        "search",
+        "status",
+    }
+)
+_READ_MULTI_COMMANDS = frozenset(
+    {
+        ("accounts", "list"),
+        ("accounts", "show"),
+        ("archive", "list"),
+        ("archive", "read"),
+        ("archive", "search"),
+        ("archive", "status"),
+        ("clone", "status"),
+        ("clone", "verify"),
+        ("invite", "list"),
+        ("media", "download"),
+        ("media", "manifest"),
+        ("members", "list"),
+        ("members", "requests"),
+    }
+)
+
+
+def _is_read_argv(args: list[str]) -> bool:
+    if not args:
+        return False
+    if args[0] in _READ_SINGLE_COMMANDS:
+        return True
+    return len(args) >= 2 and (args[0], args[1]) in _READ_MULTI_COMMANDS
+
+
 class Worker:
     """Multiplexed `tg-serve` holding one account's session role.
 
@@ -96,6 +137,7 @@ class Worker:
         self.failed_at = 0.0
         self._start_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
+        self._consecutive_timeouts = 0
         self._reader_task: asyncio.Task | None = None
         self._pending: dict[int, asyncio.Future] = {}
         self._next_id = 0
@@ -162,6 +204,7 @@ class Worker:
                 self.stop()
 
     def stop(self) -> None:
+        self._consecutive_timeouts = 0
         if self._reader_task is not None and not self._reader_task.done():
             self._reader_task.cancel()
         self._reader_task = None
@@ -192,11 +235,19 @@ class Worker:
             async with self._write_lock:
                 stdin.write(json.dumps(req, separators=(",", ":")).encode() + b"\n")
                 await stdin.drain()
-            return await asyncio.wait_for(fut, TIMEOUT_S)
+            reply = await asyncio.wait_for(fut, TIMEOUT_S)
+            self._consecutive_timeouts = 0
+            return reply
         except TimeoutError:
             self._pending.pop(req_id, None)
             if not fut.done():
                 fut.cancel()
+            if not _is_read_argv(args):
+                self.stop()
+            else:
+                self._consecutive_timeouts += 1
+                if self._consecutive_timeouts >= 2:
+                    self.stop()
             raise ToolError(f"tg {args[0]} did not finish") from None
         except (json.JSONDecodeError, ConnectionError, OSError):
             self._pending.pop(req_id, None)
@@ -320,7 +371,7 @@ _DialogIndex = tuple[
 ]
 _dialogs: tuple[float, list[dict]] = (0.0, [])
 _extra_dialogs: dict[str, tuple[float, list[dict]]] = {}
-_dialog_indexes: dict[int, _DialogIndex] = {}
+_dialog_indexes: dict[int, tuple[list[dict], _DialogIndex]] = {}
 _refresh_locks: dict[str, asyncio.Lock] = {}
 _WS_RE = re.compile(r"\s+")
 _WORD_SPLIT_RE = re.compile(r"[\W_]+")
@@ -350,24 +401,18 @@ def _norm(text: str) -> str:
     return _WS_RE.sub(" ", text.replace("ё", "е").replace("Ё", "Е")).strip().casefold()
 
 
-def _index_for(
-    rows: list[dict],
-) -> tuple[
-    dict[int, dict],
-    dict[str, dict],
-    list[tuple[dict, str, str, tuple[str, ...]]],
-]:
+def _index_for(rows: list[dict]) -> _DialogIndex:
     key = id(rows)
     cached = _dialog_indexes.get(key)
-    if cached is not None and len(cached[2]) == len(rows):
-        return cached
+    if cached is not None and cached[0] is rows and len(cached[1][2]) == len(rows):
+        return cached[1]
     by_id: dict[int, dict] = {}
     by_username: dict[str, dict] = {}
     entries: list[tuple[dict, str, str, tuple[str, ...]]] = []
     for d in rows:
         did = d.get("id")
         if isinstance(did, int) and not isinstance(did, bool):
-            by_id[did] = d
+            by_id.setdefault(did, d)
         raw_user = d.get("username")
         if isinstance(raw_user, str) and raw_user:
             by_username.setdefault(raw_user.casefold(), d)
@@ -378,7 +423,7 @@ def _index_for(
     if len(_dialog_indexes) > 32:
         _dialog_indexes.clear()
     built = (by_id, by_username, entries)
-    _dialog_indexes[key] = built
+    _dialog_indexes[key] = (rows, built)
     return built
 
 
@@ -750,7 +795,7 @@ def _hoist_senders(
                     info = {sk: sv for sk, sv in v.items() if sk != "id"}
                     if info:
                         senders[sid] = info
-                elif len(v) - 1 > len(existing):
+                else:
                     for sk, sv in v.items():
                         if sk != "id" and sk not in existing:
                             existing[sk] = sv

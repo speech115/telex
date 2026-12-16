@@ -19,22 +19,89 @@ from tgcli import keep, registry, transfer
 
 def test_dc_auth_key_cache_roundtrip_permissions_and_eviction(tmp_path, monkeypatch):
     monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
-    tg = SimpleNamespace(
-        session=SimpleNamespace(filename=str(tmp_path / "main.session"), dc_id=2)
+    tg_main = SimpleNamespace(
+        session=SimpleNamespace(
+            filename=str(tmp_path / "main.session"),
+            dc_id=2,
+            auth_key=AuthKey(b"\x01" * 256),
+        )
+    )
+    tg_mcp = SimpleNamespace(
+        session=SimpleNamespace(
+            filename=str(tmp_path / "main@mcp.session"),
+            dc_id=2,
+            auth_key=AuthKey(b"\x02" * 256),
+        )
+    )
+    tg_relogin = SimpleNamespace(
+        session=SimpleNamespace(
+            filename=str(tmp_path / "main.session"),
+            dc_id=2,
+            auth_key=AuthKey(b"\x03" * 256),
+        )
     )
     key = AuthKey(bytes(range(256)))
-    assert transfer._load_dc_auth_key(tg, 4) is None
-    transfer._save_dc_auth_key(tg, 4, key)
-    loaded = transfer._load_dc_auth_key(tg, 4)
+    assert transfer._load_dc_auth_key(tg_main, 4) is None
+    transfer._save_dc_auth_key(tg_main, 4, key)
+    loaded = transfer._load_dc_auth_key(tg_main, 4)
     assert loaded is not None
     assert loaded.key == key.key
+    assert transfer._load_dc_auth_key(tg_mcp, 4) is None
+    assert transfer._load_dc_auth_key(tg_relogin, 4) is None
 
-    cache_path = transfer._dc_keys_path(tg)
+    cache_path = transfer._dc_keys_path(tg_main)
     assert cache_path is not None and cache_path.is_file()
     mode = stat.S_IMODE(cache_path.stat().st_mode)
     assert mode == 0o600
 
-    transfer._evict_dc_auth_key(tg, 4)
+    transfer._evict_dc_auth_key(tg_main, 4)
+    assert transfer._load_dc_auth_key(tg_main, 4) is None
+
+
+async def test_transfer_pool_acquire_propagates_cancellation(tmp_path, monkeypatch):
+    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    tg = SimpleNamespace(
+        session=SimpleNamespace(
+            filename=str(tmp_path / "main.session"),
+            dc_id=2,
+            auth_key=AuthKey(b"\x01" * 256),
+        )
+    )
+
+    async def slow_open(*args, **kwargs):
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(transfer, "_open_dc_sender", slow_open)
+    pool = transfer._TransferPool(tg)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await pool.acquire(4, 2)
+
+
+async def test_sender_chunks_evicts_foreign_dc_key_on_auth_unregistered(
+    tmp_path, monkeypatch
+):
+    from telethon import errors as telethon_errors
+
+    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    tg = SimpleNamespace(
+        session=SimpleNamespace(
+            filename=str(tmp_path / "main.session"),
+            dc_id=2,
+            auth_key=AuthKey(b"\x01" * 256),
+        )
+    )
+    transfer._save_dc_auth_key(tg, 4, AuthKey(bytes(range(256))))
+
+    class _RevokedSender:
+        async def send(self, req):
+            raise telethon_errors.AuthKeyUnregisteredError(request=req)
+
+    with pytest.raises(transfer._FallbackSingleSender):
+        async for _ in transfer._sender_chunks(
+            _RevokedSender(), object(), 0, transfer.CHUNK_SIZE, tg=tg, dc_id=4
+        ):
+            pass
     assert transfer._load_dc_auth_key(tg, 4) is None
 
 
@@ -120,24 +187,29 @@ def test_mcp_worker_survives_single_timeout(tmp_path, monkeypatch):
 
     async def exercise():
         monkeypatch.setattr(mcp_tools, "TIMEOUT_S", 5)
-        await worker.call(["warmup"])
+        await worker.call(["status"])
         first_pid = worker.proc.pid if worker.proc else None
         monkeypatch.setattr(mcp_tools, "TIMEOUT_S", 0.05)
         with pytest.raises(ToolError):
-            await worker.call(["hang"])
+            await worker.call(["read", "hang"])
         monkeypatch.setattr(mcp_tools, "TIMEOUT_S", 5)
-        second = await worker.call(["fast"])
+        second = await worker.call(["status"])
         second_pid = worker.proc.pid if worker.proc else None
+        monkeypatch.setattr(mcp_tools, "TIMEOUT_S", 0.05)
+        with pytest.raises(ToolError):
+            await worker.call(["send", "hang"])
+        stopped_on_write = worker.proc is None
         proc = worker.proc
         worker.stop()
         if proc is not None:
             await proc.wait()
-        return first_pid, second_pid, json.loads(second[1])
+        return first_pid, second_pid, stopped_on_write, json.loads(second[1])
 
-    first_pid, second_pid, payload = asyncio.run(exercise())
+    first_pid, second_pid, stopped_on_write, payload = asyncio.run(exercise())
 
     assert first_pid is not None
     assert second_pid == first_pid
+    assert stopped_on_write is True
     assert payload["ok"] is True
 
 

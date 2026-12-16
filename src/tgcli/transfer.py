@@ -280,14 +280,19 @@ def _file_location(media: Any) -> tuple[int | None, Any]:
 
 
 def _dc_keys_path(tg: Any) -> Path | None:
-    session_name = getattr(tg, "_tgcli_session_name", None)
-    if not session_name:
-        filename = getattr(getattr(tg, "session", None), "filename", None)
-        if isinstance(filename, str) and filename:
-            session_name = Path(filename).stem
+    session = getattr(tg, "session", None)
+    filename = getattr(session, "filename", None)
+    if isinstance(filename, str) and filename:
+        session_name = Path(filename).stem
+    else:
+        session_name = getattr(tg, "_tgcli_session_name", None)
     if not session_name:
         return None
-    return state_dir() / "dc_keys" / f"{str(session_name).casefold()}.json"
+    primary_key = getattr(getattr(session, "auth_key", None), "key", None)
+    suffix = ""
+    if isinstance(primary_key, (bytes, bytearray)) and primary_key:
+        suffix = "-" + hashlib.sha256(bytes(primary_key)).hexdigest()[:12]
+    return state_dir() / "dc_keys" / f"{str(session_name).casefold()}{suffix}.json"
 
 
 def _load_dc_auth_key(tg: Any, dc_id: int) -> AuthKey | None:
@@ -385,6 +390,15 @@ async def _connect_sender_with_key(tg: Any, dc_id: int, auth_key: Any) -> Any:
     return sender
 
 
+_STALE_DC_KEY_ERRORS = (
+    telethon_errors.AuthKeyUnregisteredError,
+    telethon_errors.AuthKeyNotFound,
+    telethon_errors.UnauthorizedError,
+    telethon_errors.SecurityError,
+    telethon_errors.InvalidBufferError,
+)
+
+
 async def _open_dc_sender(tg: Any, dc_id: int) -> Any:
     """Open an independent TCP MTProtoSender bound to ``dc_id``."""
     if dc_id == getattr(tg.session, "dc_id", None):
@@ -393,10 +407,7 @@ async def _open_dc_sender(tg: Any, dc_id: int) -> Any:
     if cached_key is not None:
         try:
             return await _connect_sender_with_key(tg, dc_id, cached_key)
-        except (
-            telethon_errors.AuthKeyUnregisteredError,
-            telethon_errors.UnauthorizedError,
-        ):
+        except (*_STALE_DC_KEY_ERRORS, OSError, ValueError):
             _evict_dc_auth_key(tg, dc_id)
     sender = await tg._create_exported_sender(dc_id)
     _save_dc_auth_key(tg, dc_id, getattr(sender, "auth_key", None))
@@ -440,7 +451,7 @@ class _TransferPool:
                         need -= 1
                     except tg_errors.RUN_ABORTING_ERRORS:
                         raise
-                    except BaseException as exc:
+                    except Exception as exc:
                         failures.append(exc)
                         need = 0
         if need > 0:
@@ -455,6 +466,8 @@ class _TransferPool:
         bucket.extend(taken)
         await _close_senders(opened)
         for failure in failures:
+            if not isinstance(failure, Exception):
+                raise failure
             if isinstance(failure, tg_errors.RUN_ABORTING_ERRORS):
                 raise failure
         return []
@@ -497,8 +510,19 @@ async def transfer_pool(tg: Any) -> AsyncGenerator[_TransferPool]:
 
 
 async def _sender_chunks(
-    sender: Any, location: Any, position: int, stride: int
+    sender: Any,
+    location: Any,
+    position: int,
+    stride: int,
+    *,
+    tg: Any = None,
+    dc_id: int | None = None,
 ) -> AsyncIterator[bytes]:
+    is_foreign_dc = (
+        tg is not None
+        and dc_id is not None
+        and dc_id != getattr(getattr(tg, "session", None), "dc_id", None)
+    )
     while True:
         try:
             result = await sender.send(
@@ -508,6 +532,11 @@ async def _sender_chunks(
             )
         except telethon_errors.FileMigrateError as exc:
             raise _FallbackSingleSender from exc
+        except _STALE_DC_KEY_ERRORS as exc:
+            if is_foreign_dc and dc_id is not None:
+                _evict_dc_auth_key(tg, dc_id)
+                raise _FallbackSingleSender from exc
+            raise
         if isinstance(result, types.upload.FileCdnRedirect):
             raise _FallbackSingleSender
         yield getattr(result, "bytes", b"")
@@ -595,7 +624,7 @@ class _Window:
                 return self.tg.iter_download(
                     self.media, offset=at, stride=stride, request_size=CHUNK_SIZE
                 )
-            return _sender_chunks(sender, location, at, stride)
+            return _sender_chunks(sender, location, at, stride, tg=self.tg, dc_id=dc_id)
 
         healthy = True
         try:
