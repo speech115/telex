@@ -435,3 +435,112 @@ def test_contacts_sort_order_parity_between_live_and_index(
         c["name"] for c in idx_dlgs["contacts"]
     ]
     assert [c["name"] for c in idx_dlgs["contacts"]] == ["aaa", "bbb", "ccc"]
+
+
+def test_account_remove_and_relogin_clear_peer_index(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    from tests.conftest import write_config
+    from tests.test_commands_login import FakeAuthClient
+    from tgcli import session as session_mod
+
+    cfg = (
+        'default_account = "main"\n'
+        "[accounts.main]\napi_id = 12345\napi_hash = 'abcdef0123456789'\n"
+        'session = "main"\n'
+        "[accounts.work]\napi_id = 12345\napi_hash = 'abcdef0123456789'\n"
+        'session = "work"\n'
+    )
+    write_config(tmp_path, monkeypatch, cfg, state_dir=True, session=True)
+    monkeypatch.setenv("TGCLI_READONLY", "0")
+    sessions_dir = tmp_path / "state" / "sessions"
+    (sessions_dir / "work.session").write_bytes(b"work-session")
+
+    def _seed(name: str) -> None:
+        u = types.User(id=777, access_hash=999, first_name="Old", contact=True)
+        row = peer_index.entity_to_row(u, is_contact=True)
+        assert row is not None
+        peer_index.upsert_peers(name, [row], mark_synced="contacts")
+        assert peer_index.index_path(name).is_file()
+
+    def _stub_auth_client() -> None:
+        auth_fake = FakeAuthClient()
+
+        def _make_client(session_file, api_id, api_hash, **kwargs):
+            from pathlib import Path
+
+            p = Path(f"{session_file}.session")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"new-session")
+            return auth_fake
+
+        monkeypatch.setattr(session_mod, "Client", _make_client)
+
+    _stub_auth_client()
+    _seed("main")
+    _seed("work")
+    assert (
+        cli.main(
+            [
+                "--json",
+                "accounts",
+                "login",
+                "work",
+                "--phone",
+                "+79990001122",
+                "--force",
+            ]
+        )
+        == 0
+    )
+    login_id = json.loads(capsys.readouterr().out)["login_id"]
+    assert (
+        cli.main(["--json", "accounts", "login", "--continue", login_id, "--code", "1"])
+        == 0
+    )
+    capsys.readouterr()
+    assert not peer_index.index_path("work").exists()
+    assert peer_index.index_path("main").is_file()
+
+    _seed("work")
+    assert (
+        cli.main(
+            ["--json", "accounts", "remove", "work", "--confirm", "--keep-session"]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert peer_index.index_path("work").is_file()
+    assert (
+        cli.main(
+            [
+                "--json",
+                "accounts",
+                "login",
+                "work",
+                "--phone",
+                "+79990001122",
+                "--api-id",
+                "12345",
+                "--api-hash",
+                "abcdef0123456789",
+                "--force",
+            ]
+        )
+        == 0
+    )
+    login_id2 = json.loads(capsys.readouterr().out)["login_id"]
+    assert (
+        cli.main(
+            ["--json", "accounts", "login", "--continue", login_id2, "--code", "1"]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert not peer_index.index_path("work").exists()
+
+    _seed("work")
+    assert cli.main(["--json", "accounts", "remove", "work", "--confirm"]) == 0
+    capsys.readouterr()
+    assert not peer_index.index_path("work").exists()
+    assert peer_index.index_path("main").is_file()

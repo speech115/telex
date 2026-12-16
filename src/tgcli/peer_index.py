@@ -136,7 +136,7 @@ def _ensure_schema(conn: sqlite3.Connection, path: Path) -> None:
         key = (str(path), st.st_ino, st.st_size)
     except OSError:
         key = None
-    if key is not None and key in _INITIALIZED_DBS and st.st_size > 0:
+    if key is not None and key in _INITIALIZED_DBS and st.st_size > 4096:
         return
     with conn:
         for stmt in _DDL:
@@ -155,6 +155,10 @@ def _ensure_schema(conn: sqlite3.Connection, path: Path) -> None:
 def clear_index(session_name: str) -> None:
     """Delete the local peer index DB (and WAL/SHM sidecars) for `session_name`."""
     base = index_path(session_name)
+    base_str = str(base)
+    _INITIALIZED_DBS.difference_update(
+        {entry for entry in _INITIALIZED_DBS if entry[0] == base_str}
+    )
     for suffix in ("", "-wal", "-shm"):
         Path(f"{base}{suffix}").unlink(missing_ok=True)
 
