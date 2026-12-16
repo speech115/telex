@@ -74,8 +74,12 @@ async def fetch_contacts(
         combined.values(),
         key=lambda row: (row["name_norm"] or "", int(row["peer_id"])),
     )
-    ordered.sort(key=lambda row: row["last_message_at"] or "", reverse=True)
-    ordered.sort(key=lambda row: 0 if row["is_contact"] else 1)
+    if include_dialogs:
+        ordered.sort(
+            key=lambda row: (row["last_message_at"] or "") if row["in_dialogs"] else "",
+            reverse=True,
+        )
+        ordered.sort(key=lambda row: 0 if row["is_contact"] else 1)
 
     result = peer_index.filter_contact_rows(
         ordered,

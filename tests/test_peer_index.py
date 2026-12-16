@@ -379,3 +379,59 @@ def test_reassigned_phone_and_tme_username_verification_and_truncation_flag(
     assert cli.main(["--json", "contacts", "--dialogs", "--limit", "50"]) == 0
     trunc = json.loads(capsys.readouterr().out)
     assert trunc["more"] is True
+
+
+def test_contacts_sort_order_parity_between_live_and_index(
+    config_env, monkeypatch, capsys
+) -> None:
+    from datetime import UTC, datetime
+
+    aaa = types.User(id=10, access_hash=10, first_name="aaa", contact=True)
+    bbb = types.User(id=20, access_hash=20, first_name="bbb", contact=True)
+    ccc = types.User(id=30, access_hash=30, first_name="ccc", contact=False)
+    dlg_b = SimpleNamespace(
+        id=20,
+        name="bbb",
+        entity=bbb,
+        unread_count=0,
+        is_group=False,
+        is_channel=False,
+        date=datetime(2026, 2, 1, tzinfo=UTC),
+        message=None,
+        dialog=None,
+    )
+    dlg_c = SimpleNamespace(
+        id=30,
+        name="ccc",
+        entity=ccc,
+        unread_count=0,
+        is_group=False,
+        is_channel=False,
+        date=datetime(2026, 1, 1, tzinfo=UTC),
+        message=None,
+        dialog=None,
+    )
+    fake = _ContactsFake([aaa, bbb], dialogs=[dlg_b, dlg_c])
+    make_session_fake(monkeypatch, fake)
+
+    assert cli.main(["--json", "dialogs"]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["--json", "contacts", "--live", "--limit", "1"]) == 0
+    live_one = json.loads(capsys.readouterr().out)
+    assert cli.main(["--json", "contacts", "--limit", "1"]) == 0
+    idx_one = json.loads(capsys.readouterr().out)
+    assert live_one["source"] == "live" and idx_one["source"] == "index"
+    assert live_one["contacts"] == idx_one["contacts"]
+    assert [c["name"] for c in idx_one["contacts"]] == ["aaa"]
+
+    fake._dialogs = [dlg_c]
+    assert cli.main(["--json", "contacts", "--dialogs", "--live"]) == 0
+    live_dlgs = json.loads(capsys.readouterr().out)
+    assert cli.main(["--json", "contacts", "--dialogs"]) == 0
+    idx_dlgs = json.loads(capsys.readouterr().out)
+    assert live_dlgs["source"] == "live" and idx_dlgs["source"] == "index"
+    assert [c["name"] for c in live_dlgs["contacts"]] == [
+        c["name"] for c in idx_dlgs["contacts"]
+    ]
+    assert [c["name"] for c in idx_dlgs["contacts"]] == ["aaa", "bbb", "ccc"]

@@ -189,7 +189,11 @@ async def _finish_authorized(
             ),
         )
     else:
+        from tgcli import peer_index
+
         backup = login_state.promote(login_id, dest, keep_backup=keep_backup)
+        if role is None:
+            peer_index.clear_index(dest.stem)
         _discard_if_account_removed(alias, dest, backup, method=method, role=role)
     result = {
         "alias": alias,

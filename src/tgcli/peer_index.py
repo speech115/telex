@@ -152,6 +152,13 @@ def _ensure_schema(conn: sqlite3.Connection, path: Path) -> None:
         pass
 
 
+def clear_index(session_name: str) -> None:
+    """Delete the local peer index DB (and WAL/SHM sidecars) for `session_name`."""
+    base = index_path(session_name)
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{base}{suffix}").unlink(missing_ok=True)
+
+
 def _open_rw(session_name: str) -> sqlite3.Connection:
     path = index_path(session_name)
     conn = state_paths.connect_private_sqlite(path, timeout=2.0)
@@ -293,7 +300,10 @@ def upsert_peers(
             if replace_contacts:
                 conn.execute("UPDATE peers SET is_contact = 0 WHERE is_contact = 1")
             if replace_dialogs:
-                conn.execute("UPDATE peers SET in_dialogs = 0 WHERE in_dialogs = 1")
+                conn.execute(
+                    "UPDATE peers SET in_dialogs = 0, last_message_at = NULL "
+                    "WHERE in_dialogs = 1"
+                )
             if rows:
                 conn.executemany(
                     f"""
@@ -492,12 +502,17 @@ def search_contacts(
             if include_dialogs
             else "is_contact = 1"
         )
+        order_by = (
+            "ORDER BY is_contact DESC, "
+            "CASE WHEN in_dialogs = 1 THEN COALESCE(last_message_at, '') "
+            "ELSE '' END DESC, name_norm ASC, peer_id ASC"
+            if include_dialogs
+            else "ORDER BY name_norm ASC, peer_id ASC"
+        )
         rows = conn.execute(
             "SELECT peer_id, entity_id, kind, name, name_norm, username, "
             "username_norm, phone, is_contact, is_bot, in_dialogs, last_message_at "
-            f"FROM peers WHERE {where} "
-            "ORDER BY is_contact DESC, COALESCE(last_message_at, '') DESC, "
-            "name_norm ASC, peer_id ASC"
+            f"FROM peers WHERE {where} {order_by}"
         ).fetchall()
     except sqlite3.Error:
         return None
