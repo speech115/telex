@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from telethon.tl import functions, types
+from telethon.tl import functions
 
 from tgcli import peer_index, safety
+
+_DIALOGS_SYNC_LIMIT = 200
 
 
 async def fetch_contacts(
@@ -16,52 +18,71 @@ async def fetch_contacts(
     query: str | None = None,
     limit: int = 50,
     include_dialogs: bool = False,
-    live: bool = False,
 ) -> dict[str, Any]:
     """Refresh local contact/dialog index from Telegram and return matching peers."""
     response = await tg(functions.contacts.GetContactsRequest(hash=0))
-    if isinstance(response, types.contacts.ContactsNotModified):
-        peer_index.upsert_peers(
-            account_session,
-            [],
-            mark_synced="contacts",
-        )
-    else:
-        users = getattr(response, "users", None) or ()
-        rows = [
-            row
-            for user in users
-            if (row := peer_index.entity_to_row(user, is_contact=True)) is not None
-        ]
-        peer_index.upsert_peers(
-            account_session,
-            rows,
-            mark_synced="contacts",
-            replace_contacts=True,
-        )
+    users = getattr(response, "users", None) or ()
+    contact_rows = [
+        row
+        for user in users
+        if (row := peer_index.entity_to_row(user, is_contact=True)) is not None
+    ]
+    peer_index.upsert_peers(
+        account_session,
+        contact_rows,
+        mark_synced="contacts",
+        replace_contacts=True,
+    )
 
+    combined: dict[int, dict[str, Any]] = {
+        int(row["peer_id"]): row for row in contact_rows
+    }
     if include_dialogs:
         seen_dialogs: list[tuple[Any, str | None]] = []
-        async for dialog in tg.iter_dialogs(limit=200):
+        async for dialog in tg.iter_dialogs(limit=_DIALOGS_SYNC_LIMIT + 1):
             entity = getattr(dialog, "entity", None)
             if entity is not None:
                 last_at = (
                     dialog.date.isoformat() if getattr(dialog, "date", None) else None
                 )
                 seen_dialogs.append((entity, last_at))
+        complete = len(seen_dialogs) <= _DIALOGS_SYNC_LIMIT
+        capped = seen_dialogs[:_DIALOGS_SYNC_LIMIT]
         peer_index.record_dialogs_entities(
-            account_session, seen_dialogs, mark_synced=True
+            account_session, capped, mark_synced=complete
         )
+        for entity, last_at in capped:
+            row = peer_index.entity_to_row(
+                entity, in_dialogs=True, last_message_at=last_at
+            )
+            if row is None:
+                continue
+            pid = int(row["peer_id"])
+            existing = combined.get(pid)
+            if existing is not None:
+                merged = dict(existing)
+                merged["in_dialogs"] = 1
+                if last_at:
+                    merged["last_message_at"] = last_at
+                combined[pid] = merged
+            else:
+                combined[pid] = row
 
-    denied = safety.denied_peers()
-    result = peer_index.search_contacts(
-        account_session,
+    ordered = sorted(
+        combined.values(),
+        key=lambda row: (
+            0 if row["is_contact"] else 1,
+            "" if not row["last_message_at"] else "",
+            row["name_norm"] or "",
+        ),
+    )
+    ordered.sort(key=lambda row: row["last_message_at"] or "", reverse=True)
+    ordered.sort(key=lambda row: 0 if row["is_contact"] else 1)
+
+    return peer_index.filter_contact_rows(
+        ordered,
         query,
         limit=limit,
-        include_dialogs=include_dialogs,
-        denied=denied,
-        ttl=max(peer_index.ttl_seconds(), 60.0),
+        denied=safety.denied_peers(),
+        source="live",
     )
-    if result is None:
-        return {"contacts": [], "more": False, "source": "live"}
-    return {**result, "source": "live"}

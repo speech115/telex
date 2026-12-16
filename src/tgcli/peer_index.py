@@ -24,10 +24,22 @@ DEFAULT_TTL_SECONDS = 900.0
 
 _WS_RE = re.compile(r"\s+")
 _WORD_SPLIT_RE = re.compile(r"[\W_]+")
-_TME_PUBLIC_RE = re.compile(
-    r"^(?:https?://)?t\.me/([A-Za-z][A-Za-z0-9_]{3,})(?:/.*)?$", re.IGNORECASE
+_VALID_USERNAME_RE = re.compile(r"^[a-z](?:(?!__)\w){1,30}[a-z\d]$", re.IGNORECASE)
+_PHONE_QUERY_RE = re.compile(r"^[+()\s\-\d]+$")
+_TME_INVITE_RE = re.compile(
+    r"^(?:(?:https?://)?(?:www\.)?(?:telegram\.(?:me|dog)|t\.me)/"
+    r"(?:\+|joinchat/)|tg://join\?invite=)",
+    re.IGNORECASE,
 )
-_TME_PRIVATE_RE = re.compile(r"^(?:https?://)?t\.me/c/(\d+)(?:/.*)?$", re.IGNORECASE)
+_TME_PUBLIC_RE = re.compile(
+    r"^(?:https?://)?(?:www\.)?(?:telegram\.(?:me|dog)|t\.me)/"
+    r"@?([A-Za-z][A-Za-z0-9_]{3,})(?:/.*)?$",
+    re.IGNORECASE,
+)
+_TME_PRIVATE_RE = re.compile(
+    r"^(?:https?://)?(?:www\.)?(?:telegram\.(?:me|dog)|t\.me)/c/(\d+)(?:/.*)?$",
+    re.IGNORECASE,
+)
 _TME_RESERVED = frozenset(
     {
         "c",
@@ -143,7 +155,11 @@ def _ensure_schema(conn: sqlite3.Connection, path: Path) -> None:
 def _open_rw(session_name: str) -> sqlite3.Connection:
     path = index_path(session_name)
     conn = state_paths.connect_private_sqlite(path, timeout=2.0)
-    _ensure_schema(conn, path)
+    try:
+        _ensure_schema(conn, path)
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
@@ -181,20 +197,6 @@ def _is_stamp_fresh(
     return 0.0 <= (time.time() - stamped) <= limit
 
 
-def get_contacts_hash(session_name: str) -> int:
-    """Return cached Telegram contacts hash (0 if none cached)."""
-    conn = _open_ro(session_name)
-    if conn is None:
-        return 0
-    try:
-        raw = _get_meta(conn, "contacts_hash")
-        return int(raw) if raw is not None else 0
-    except (ValueError, sqlite3.Error):
-        return 0
-    finally:
-        conn.close()
-
-
 def _marked_id_for_entity(entity: Any) -> tuple[int, int, str] | None:
     raw_id = getattr(entity, "id", None)
     if not isinstance(raw_id, int) or isinstance(raw_id, bool):
@@ -202,7 +204,7 @@ def _marked_id_for_entity(entity: Any) -> tuple[int, int, str] | None:
     cls_name = type(entity).__name__
     if cls_name == "Channel" or getattr(entity, "broadcast", None) is not None:
         kind = "channel" if getattr(entity, "broadcast", False) else "group"
-        peer_id = raw_id if raw_id < 0 else int(f"-100{raw_id}")
+        peer_id = raw_id if raw_id < 0 else (-1_000_000_000_000 - raw_id)
         return peer_id, raw_id, kind
     if cls_name == "Chat" or getattr(entity, "title", None) is not None:
         peer_id = raw_id if raw_id < 0 else -raw_id
@@ -237,8 +239,6 @@ def entity_to_row(
             if part
         )
     username = getattr(entity, "username", None)
-    if not name and username:
-        name = str(username)
     phone = norm_phone(getattr(entity, "phone", None))
     contact_flag = (
         bool(is_contact)
@@ -271,17 +271,20 @@ def upsert_peers(
     contacts_hash: int | None = None,
     self_peer_id: int | None = None,
     replace_contacts: bool = False,
+    replace_dialogs: bool = False,
 ) -> None:
     """Upsert peer rows and optional sync timestamps in one WAL transaction."""
     now = time.time()
     try:
         conn = _open_rw(session_name)
-    except OSError:
+    except (OSError, sqlite3.Error):
         return
     try:
         with conn:
             if replace_contacts:
                 conn.execute("UPDATE peers SET is_contact = 0 WHERE is_contact = 1")
+            if replace_dialogs:
+                conn.execute("UPDATE peers SET in_dialogs = 0 WHERE in_dialogs = 1")
             if rows:
                 conn.executemany(
                     """
@@ -376,19 +379,21 @@ def record_dialogs_entities(
             rows,
             mark_synced="dialogs" if mark_synced else None,
             self_peer_id=self_id,
+            replace_dialogs=mark_synced,
         )
 
 
 def _rank_row(
-    row: sqlite3.Row, query_norm: str, words: list[str], phone_q: str | None
+    row: sqlite3.Row | dict[str, Any],
+    query_norm: str,
+    words: list[str],
+    phone_q: str | None,
 ) -> int | None:
     name_norm = row["name_norm"] or ""
     user_norm = row["username_norm"] or ""
     phone = row["phone"] or ""
     if query_norm in (name_norm, user_norm) or (phone_q and phone == phone_q):
         return 0
-    if phone_q and phone and phone_q in phone:
-        return 1
     if user_norm.startswith(query_norm) or name_norm.startswith(query_norm):
         return 1
     haystack = f"{name_norm} {user_norm}"
@@ -400,15 +405,62 @@ def _rank_row(
     return None
 
 
-def _row_to_contact_dict(row: sqlite3.Row) -> dict[str, Any]:
+def _row_to_contact_dict(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
     kind = row["kind"]
     return {
         "id": int(row["peer_id"]),
-        "name": row["name"],
+        "name": row["name"] or row["username"] or str(row["peer_id"]),
         "kind": "user" if kind == "bot" else kind,
         "username": row["username"],
         "is_contact": bool(row["is_contact"]),
         "is_bot": bool(row["is_bot"]),
+    }
+
+
+def filter_contact_rows(
+    rows: Sequence[sqlite3.Row | dict[str, Any]],
+    query: str | None = None,
+    *,
+    limit: int = 50,
+    denied: Collection[int] = (),
+    source: str = "index",
+) -> dict[str, Any]:
+    """Filter, rank, and format contact/dialog rows without touching SQLite."""
+    denied_set = set(denied)
+    raw_query = (query or "").strip()
+    q_norm = norm_text(raw_query.lstrip("@"))
+    phone_q = (
+        norm_phone(raw_query)
+        if raw_query and _PHONE_QUERY_RE.fullmatch(raw_query)
+        else None
+    )
+    if not q_norm:
+        items = [
+            _row_to_contact_dict(r) for r in rows if int(r["peer_id"]) not in denied_set
+        ]
+        more = len(items) > limit
+        return {
+            "contacts": items[:limit],
+            "more": more,
+            "source": source,
+        }
+
+    words = q_norm.split()
+    ranked: list[tuple[int, int, str, sqlite3.Row | dict[str, Any]]] = []
+    for row in rows:
+        if int(row["peer_id"]) in denied_set:
+            continue
+        score = _rank_row(row, q_norm, words, phone_q)
+        if score is not None:
+            ranked.append(
+                (score, 0 if row["is_contact"] else 1, row["name_norm"] or "", row)
+            )
+    ranked.sort(key=lambda item: (item[0], item[1], item[2]))
+    more = len(ranked) > limit
+    return {
+        "contacts": [_row_to_contact_dict(item[3]) for item in ranked[:limit]],
+        "more": more,
+        "source": source,
     }
 
 
@@ -434,7 +486,11 @@ def search_contacts(
         )
         if not contacts_fresh or (include_dialogs and not dialogs_fresh):
             return None
-        where = "1=1" if include_dialogs else "is_contact = 1"
+        where = (
+            "(is_contact = 1 OR in_dialogs = 1)"
+            if include_dialogs
+            else "is_contact = 1"
+        )
         rows = conn.execute(
             "SELECT peer_id, entity_id, kind, name, name_norm, username, "
             "username_norm, phone, is_contact, is_bot, in_dialogs, last_message_at "
@@ -446,37 +502,7 @@ def search_contacts(
     finally:
         conn.close()
 
-    denied_set = set(denied)
-    q_norm = norm_text((query or "").lstrip("@"))
-    phone_q = norm_phone(query) if query and any(ch.isdigit() for ch in query) else None
-    if not q_norm:
-        items = [
-            _row_to_contact_dict(r) for r in rows if int(r["peer_id"]) not in denied_set
-        ]
-        more = len(items) > limit
-        return {
-            "contacts": items[:limit],
-            "more": more,
-            "source": "index",
-        }
-
-    words = q_norm.split()
-    ranked: list[tuple[int, int, str, sqlite3.Row]] = []
-    for row in rows:
-        if int(row["peer_id"]) in denied_set:
-            continue
-        score = _rank_row(row, q_norm, words, phone_q)
-        if score is not None:
-            ranked.append(
-                (score, 0 if row["is_contact"] else 1, row["name_norm"] or "", row)
-            )
-    ranked.sort(key=lambda item: (item[0], item[1], item[2]))
-    more = len(ranked) > limit
-    return {
-        "contacts": [_row_to_contact_dict(item[3]) for item in ranked[:limit]],
-        "more": more,
-        "source": "index",
-    }
+    return filter_contact_rows(rows, query, limit=limit, denied=denied, source="index")
 
 
 def _parse_lookup_key(ref: str | int) -> tuple[str, Any]:
@@ -491,16 +517,26 @@ def _parse_lookup_key(ref: str | int) -> tuple[str, Any]:
         stripped[1:].isdigit() if stripped[0] == "-" else stripped.isdigit()
     ):
         return "id", int(stripped)
-    if stripped.startswith("+") and stripped[1:].isdigit():
-        return "phone", stripped[1:]
+    if stripped.startswith("+") and _PHONE_QUERY_RE.fullmatch(stripped):
+        digits = norm_phone(stripped)
+        if digits:
+            return "phone", digits
     if stripped.startswith("@"):
         return "username", norm_text(stripped[1:])
+    if _TME_INVITE_RE.match(stripped):
+        return "invite", stripped
     priv = _TME_PRIVATE_RE.fullmatch(stripped)
     if priv:
-        return "id", int(f"-100{priv.group(1)}")
+        return "id", -1_000_000_000_000 - int(priv.group(1))
     pub = _TME_PUBLIC_RE.fullmatch(stripped)
-    if pub and pub.group(1).casefold() not in _TME_RESERVED:
+    if (
+        pub
+        and pub.group(1).casefold() not in _TME_RESERVED
+        and _VALID_USERNAME_RE.fullmatch(pub.group(1))
+    ):
         return "username", norm_text(pub.group(1))
+    if _VALID_USERNAME_RE.fullmatch(stripped):
+        return "username", norm_text(stripped)
     return "name", norm_text(stripped)
 
 
@@ -510,13 +546,16 @@ def lookup_row(
     *,
     ttl: float | None = None,
     require_access_hash: bool = False,
+    allow_name: bool = True,
 ) -> dict[str, Any] | None:
     """Look up one peer by id, @username, t.me link, +phone, me, or exact name."""
     limit = ttl_seconds() if ttl is None else ttl
     if limit <= 0:
         return None
     kind, key = _parse_lookup_key(ref)
-    if kind == "empty":
+    if kind in ("empty", "invite"):
+        return None
+    if kind == "name" and not allow_name:
         return None
     conn = _open_ro(session_name)
     if conn is None:
@@ -553,10 +592,14 @@ def lookup_row(
             ).fetchone()
         else:
             matches = conn.execute(
-                "SELECT * FROM peers WHERE name_norm = ? AND updated_at >= ? LIMIT 2",
-                (key, cutoff),
+                "SELECT * FROM peers WHERE name_norm = ? LIMIT 2",
+                (key,),
             ).fetchall()
-            row = matches[0] if len(matches) == 1 else None
+            row = (
+                matches[0]
+                if len(matches) == 1 and float(matches[0]["updated_at"]) >= cutoff
+                else None
+            )
     except (sqlite3.Error, ValueError):
         return None
     finally:
@@ -607,7 +650,7 @@ def try_command(
     if command == "info" and getattr(args, "full", False):
         return None
 
-    denied = safety.denied_peers()
+    denied = safety.denied_peers(config.deny_chats if config is not None else None)
     if command == "contacts":
         found = search_contacts(
             account.session,

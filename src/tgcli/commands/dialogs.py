@@ -113,6 +113,6 @@ async def fetch_dialogs(
                     break
     if account_session and seen_entities:
         peer_index.record_dialogs_entities(
-            account_session, seen_entities, mark_synced=unfiltered
+            account_session, seen_entities, mark_synced=(unfiltered and not more)
         )
     return {"dialogs": dialogs, "more": more}

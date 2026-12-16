@@ -134,7 +134,9 @@ def _indexed_input_peer(tg: Any, ref: int | str) -> types.TLObject | None:
     session_name = getattr(tg, "_tgcli_session_name", None)
     if not session_name:
         return None
-    row = peer_index.lookup_row(session_name, ref, require_access_hash=True)
+    row = peer_index.lookup_row(
+        session_name, ref, require_access_hash=True, allow_name=False
+    )
     if row is None:
         return None
     safety.enforce_peer_allowed(int(row["peer_id"]))
@@ -153,9 +155,10 @@ async def _cached_peers(tg, ref) -> list[tuple[Any, Callable[[Any], bool]]]:
         return [(peer, lambda entity: True)]
     indexed = _indexed_input_peer(tg, ref)
     if indexed is not None:
-        username = (
-            ref.lstrip("@") if isinstance(ref, str) and ref.startswith("@") else None
+        parsed_username, is_invite = (
+            utils.parse_username(ref) if isinstance(ref, str) else (None, False)
         )
+        username = parsed_username if parsed_username and not is_invite else None
         return [(indexed, _with_username(username))]
     session = getattr(tg, "session", None)
     if session is None:

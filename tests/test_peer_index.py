@@ -164,11 +164,163 @@ def test_chatref_resolve_input_uses_peer_index_without_network(config_env) -> No
         async def get_input_entity(self, ref):
             raise AssertionError(f"should not call network for {ref!r}")
 
-    peer = asyncio.run(chatref.resolve_input(_NoNetClient(), "Elena Volkova"))
+    peer = asyncio.run(chatref.resolve_input(_NoNetClient(), "@elena_v"))
     assert isinstance(peer, types.InputPeerUser)
     assert peer.user_id == 303
     assert peer.access_hash == 999
 
+    peer_id = asyncio.run(chatref.resolve_input(_NoNetClient(), "303"))
+    assert isinstance(peer_id, types.InputPeerUser)
+    assert peer_id.user_id == 303
+
     peer_phone = asyncio.run(chatref.resolve_input(_NoNetClient(), "+79995556677"))
     assert isinstance(peer_phone, types.InputPeerUser)
     assert peer_phone.user_id == 303
+
+
+def test_bare_username_not_shadowed_and_stale_duplicate_name_rejected(
+    config_env, monkeypatch, capsys
+) -> None:
+    import asyncio
+    import time
+
+    contact_alex = types.User(id=1, access_hash=10, first_name="Alex", contact=True)
+    at_alex = types.User(
+        id=2, access_hash=20, first_name="Somebody", username="alex", contact=False
+    )
+    fake = _ContactsFake([contact_alex], entities={"alex": at_alex, "@alex": at_alex})
+    make_session_fake(monkeypatch, fake)
+
+    assert cli.main(["--json", "contacts"]) == 0
+    capsys.readouterr()
+
+    assert cli.main(["--json", "resolve", "alex"]) == 0
+    resolved = json.loads(capsys.readouterr().out)
+    assert resolved["peer"]["id"] == 2
+
+    class _SpyClient:
+        _tgcli_session_name = "main"
+
+        async def get_input_entity(self, ref):
+            return types.InputPeerUser(user_id=2, access_hash=20)
+
+    peer = asyncio.run(chatref.resolve_input(_SpyClient(), "alex"))
+    assert peer.user_id == 2
+
+    old_ivan = peer_index.entity_to_row(
+        types.User(id=11, access_hash=11, first_name="Ivan Petrov"),
+        now=time.time() - 3600,
+    )
+    assert old_ivan is not None
+    peer_index.upsert_peers("main", [old_ivan])
+    peer_index.record_entity(
+        "main", types.User(id=12, access_hash=12, first_name="Ivan Petrov")
+    )
+    assert peer_index.lookup_row("main", "ivan petrov") is None
+
+
+def test_corrupt_or_unwritable_index_fails_open(
+    config_env, monkeypatch, capsys
+) -> None:
+    from datetime import UTC, datetime
+
+    from tgcli import state_paths
+
+    anna = types.User(id=1, access_hash=10, first_name="Anna", username="anna")
+    dialog = SimpleNamespace(
+        id=1,
+        name="Anna",
+        entity=anna,
+        unread_count=0,
+        is_group=False,
+        is_channel=False,
+        date=datetime(2026, 1, 1, tzinfo=UTC),
+        message=None,
+        dialog=None,
+    )
+    fake = _ContactsFake([anna], dialogs=[dialog], entities={"@anna": anna})
+    make_session_fake(monkeypatch, fake)
+
+    db_path = peer_index.index_path("main")
+    state_paths.ensure_parent_dir(db_path)
+    db_path.write_bytes(b"corrupt sqlite bytes" * 100)
+
+    for argv in (
+        ["--json", "dialogs"],
+        ["--json", "info", "@anna"],
+        ["--json", "resolve", "@anna"],
+        ["--json", "contacts"],
+    ):
+        assert cli.main(argv) == 0, argv
+        out = json.loads(capsys.readouterr().out)
+        assert out
+
+    db_path.unlink(missing_ok=True)
+    monkeypatch.setattr(peer_index, "upsert_peers", lambda *a, **k: None)
+    assert cli.main(["--json", "contacts"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [c["id"] for c in out["contacts"]] == [1]
+    assert out["source"] == "live"
+
+
+def test_partial_dialog_sync_and_stranger_exclusion_and_phone_matching(
+    config_env, monkeypatch, capsys
+) -> None:
+    from datetime import UTC, datetime
+
+    def _dlg(ent, title):
+        return SimpleNamespace(
+            id=ent.id,
+            name=title,
+            entity=ent,
+            unread_count=0,
+            is_group=False,
+            is_channel=False,
+            date=datetime(2026, 1, 1, tzinfo=UTC),
+            message=None,
+            dialog=None,
+        )
+
+    anna = types.User(id=1, access_hash=1, first_name="Anna", phone="79990001211")
+    clara = types.User(id=3, access_hash=3, first_name="Clara", contact=False)
+    bob2 = types.User(id=99, access_hash=9, first_name="Bob2", username="bob2")
+    nameless = types.User(
+        id=7, access_hash=7, first_name=None, username="only_user", contact=False
+    )
+    fake = _ContactsFake(
+        [anna, bob2],
+        dialogs=[_dlg(anna, "Anna"), _dlg(clara, "Clara")],
+        entities={"@only_user": nameless},
+    )
+    make_session_fake(monkeypatch, fake)
+
+    assert cli.main(["--json", "contacts"]) == 0
+    capsys.readouterr()
+    assert cli.main(["--json", "dialogs", "--limit", "1"]) == 0
+    capsys.readouterr()
+    assert cli.main(["--json", "contacts", "--dialogs", "Clara"]) == 0
+    clara_out = json.loads(capsys.readouterr().out)
+    assert [c["id"] for c in clara_out["contacts"]] == [3]
+
+    assert cli.main(["--json", "contacts", "bob2"]) == 0
+    bob_out = json.loads(capsys.readouterr().out)
+    assert [c["id"] for c in bob_out["contacts"]] == [99]
+
+    assert cli.main(["--json", "contacts", "7999"]) == 0
+    prefix_out = json.loads(capsys.readouterr().out)
+    assert prefix_out["contacts"] == []
+
+    assert cli.main(["--json", "contacts", "+79990001211"]) == 0
+    exact_out = json.loads(capsys.readouterr().out)
+    assert [c["id"] for c in exact_out["contacts"]] == [1]
+
+    assert cli.main(["--json", "resolve", "--live", "@only_user"]) == 0
+    live_res = json.loads(capsys.readouterr().out)
+    assert cli.main(["--json", "resolve", "@only_user"]) == 0
+    cached_res = json.loads(capsys.readouterr().out)
+    assert live_res == cached_res
+    assert cached_res["peer"]["display_name"] is None
+
+    assert cli.main(["--json", "contacts", "--dialogs"]) == 0
+    all_out = json.loads(capsys.readouterr().out)
+    assert 7 not in [c["id"] for c in all_out["contacts"]]

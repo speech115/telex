@@ -203,7 +203,6 @@ async def contacts(tg, args, account) -> dict:
         query=getattr(args, "query", None),
         limit=args.limit,
         include_dialogs=bool(getattr(args, "dialogs", False)),
-        live=bool(getattr(args, "live", False)),
     )
 
 
