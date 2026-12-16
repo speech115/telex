@@ -407,7 +407,7 @@ async def _open_dc_sender(tg: Any, dc_id: int) -> Any:
     if cached_key is not None:
         try:
             return await _connect_sender_with_key(tg, dc_id, cached_key)
-        except (*_STALE_DC_KEY_ERRORS, OSError, ValueError):
+        except (*_STALE_DC_KEY_ERRORS, ValueError):
             _evict_dc_auth_key(tg, dc_id)
     sender = await tg._create_exported_sender(dc_id)
     _save_dc_auth_key(tg, dc_id, getattr(sender, "auth_key", None))
@@ -436,33 +436,38 @@ class _TransferPool:
         opened: list[Any] = []
         failures: list[BaseException] = []
         session = getattr(self.tg, "session", None)
-        if (
-            need > 1
-            and session is not None
-            and dc_id != getattr(session, "dc_id", None)
-            and _load_dc_auth_key(self.tg, dc_id) is None
-        ):
-            lock = self._export_locks.setdefault(dc_id, asyncio.Lock())
-            async with lock:
-                if _load_dc_auth_key(self.tg, dc_id) is None:
-                    try:
-                        first = await _open_dc_sender(self.tg, dc_id)
-                        opened.append(first)
-                        need -= 1
-                    except tg_errors.RUN_ABORTING_ERRORS:
-                        raise
-                    except Exception as exc:
-                        failures.append(exc)
-                        need = 0
-        if need > 0:
-            results = await asyncio.gather(
-                *(_open_dc_sender(self.tg, dc_id) for _ in range(need)),
-                return_exceptions=True,
-            )
-            failures.extend(r for r in results if isinstance(r, BaseException))
-            opened.extend(r for r in results if not isinstance(r, BaseException))
-        if not failures and len(taken) + len(opened) >= 2:
-            return taken + opened
+        try:
+            if (
+                need > 1
+                and session is not None
+                and dc_id != getattr(session, "dc_id", None)
+                and _load_dc_auth_key(self.tg, dc_id) is None
+            ):
+                lock = self._export_locks.setdefault(dc_id, asyncio.Lock())
+                async with lock:
+                    if _load_dc_auth_key(self.tg, dc_id) is None:
+                        try:
+                            first = await _open_dc_sender(self.tg, dc_id)
+                            opened.append(first)
+                            need -= 1
+                        except tg_errors.RUN_ABORTING_ERRORS:
+                            raise
+                        except Exception as exc:
+                            failures.append(exc)
+                            need = 0
+            if need > 0:
+                results = await asyncio.gather(
+                    *(_open_dc_sender(self.tg, dc_id) for _ in range(need)),
+                    return_exceptions=True,
+                )
+                failures.extend(r for r in results if isinstance(r, BaseException))
+                opened.extend(r for r in results if not isinstance(r, BaseException))
+            if not failures and len(taken) + len(opened) >= 2:
+                return taken + opened
+        except BaseException:
+            bucket.extend(taken)
+            await _close_senders(opened)
+            raise
         bucket.extend(taken)
         await _close_senders(opened)
         for failure in failures:

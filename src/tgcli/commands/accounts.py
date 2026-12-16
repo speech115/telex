@@ -196,6 +196,7 @@ def _unlink_with_backup(path: Path) -> None:
     stem = path.name.removesuffix(".bak").removesuffix(".session")
     if stem and "@" not in stem:
         peer_index.clear_index(stem)
+    session_paths.clear_dc_auth_keys(path)
 
 
 def _remove_late_roles(

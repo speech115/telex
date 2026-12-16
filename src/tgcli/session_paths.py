@@ -104,3 +104,21 @@ def lock_held(session_file: Path) -> bool | None:
     if keep.alive(session_file.stem.casefold()):
         return False
     return lock_file_held(session_file.with_suffix(".lock"))
+
+
+def clear_dc_auth_keys(session_file: Path) -> None:
+    """Delete any cached cross-DC auth keys belonging to `session_file`."""
+    stem = session_file.name.removesuffix(".bak").removesuffix(".session").casefold()
+    if not stem:
+        return
+    dc_dir = state_dir() / "dc_keys"
+    if not dc_dir.is_dir():
+        return
+    for candidate in dc_dir.iterdir():
+        if not candidate.is_file():
+            continue
+        name = candidate.name.casefold()
+        if name == f"{stem}.json" or (
+            name.startswith(f"{stem}-") and name.endswith(".json")
+        ):
+            candidate.unlink(missing_ok=True)

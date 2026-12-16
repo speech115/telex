@@ -58,6 +58,58 @@ def test_dc_auth_key_cache_roundtrip_permissions_and_eviction(tmp_path, monkeypa
     assert transfer._load_dc_auth_key(tg_main, 4) is None
 
 
+def test_accounts_remove_clears_cached_dc_auth_keys(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    from tests.conftest import write_config
+    from tgcli import cli
+
+    cfg = (
+        'default_account = "main"\n'
+        "[accounts.main]\napi_id = 12345\napi_hash = 'abcdef0123456789'\n"
+        'session = "main"\n'
+        "[accounts.work]\napi_id = 12345\napi_hash = 'abcdef0123456789'\n"
+        'session = "work"\n'
+    )
+    write_config(tmp_path, monkeypatch, cfg, state_dir=True, session=True)
+    monkeypatch.setenv("TGCLI_READONLY", "0")
+    sessions_dir = tmp_path / "state" / "sessions"
+    (sessions_dir / "work.session").write_bytes(b"s")
+    (sessions_dir / "work@mcp.session").write_bytes(b"s")
+
+    tg_work = SimpleNamespace(
+        session=SimpleNamespace(
+            filename=str(sessions_dir / "work.session"),
+            dc_id=2,
+            auth_key=AuthKey(b"\x04" * 256),
+        )
+    )
+    tg_work_mcp = SimpleNamespace(
+        session=SimpleNamespace(
+            filename=str(sessions_dir / "work@mcp.session"),
+            dc_id=2,
+            auth_key=AuthKey(b"\x05" * 256),
+        )
+    )
+    tg_main = SimpleNamespace(
+        session=SimpleNamespace(
+            filename=str(sessions_dir / "main.session"),
+            dc_id=2,
+            auth_key=AuthKey(b"\x06" * 256),
+        )
+    )
+    key = AuthKey(bytes(range(256)))
+    transfer._save_dc_auth_key(tg_work, 4, key)
+    transfer._save_dc_auth_key(tg_work_mcp, 4, key)
+    transfer._save_dc_auth_key(tg_main, 4, key)
+
+    assert cli.main(["--json", "accounts", "remove", "work", "--confirm"]) == 0
+    capsys.readouterr()
+    assert transfer._load_dc_auth_key(tg_work, 4) is None
+    assert transfer._load_dc_auth_key(tg_work_mcp, 4) is None
+    assert transfer._load_dc_auth_key(tg_main, 4) is not None
+
+
 async def test_transfer_pool_acquire_propagates_cancellation(tmp_path, monkeypatch):
     monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
     tg = SimpleNamespace(
