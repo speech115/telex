@@ -130,7 +130,6 @@ _OFFLINE_ARGV: dict[str, tuple[list[str], tuple[int, ...]]] = {
     "resolve": (["--json", "resolve", "@alice_u"], (0,)),
     "info": (["--json", "info", "@alice_u"], (0,)),
 }
-_STREAMING_OFFLINE_COMMANDS = frozenset({"events channel"})
 
 
 def test_perf_budget_covers_every_registered_command() -> None:
@@ -188,6 +187,16 @@ def test_offline_and_cached_commands_import_zero_telethon(
             username="alice_u",
             chat_ref="101",
         )
+        archive_store.upsert_message(
+            conn,
+            101,
+            {
+                "id": 1,
+                "date": "2026-12-16T00:00:00+00:00",
+                "text": "hello from archive",
+                "from": {"id": 101, "name": "Alice"},
+            },
+        )
         conn.commit()
     finally:
         conn.close()
@@ -208,7 +217,6 @@ def test_offline_and_cached_commands_import_zero_telethon(
     items = [
         (name, argv, list(allowed))
         for name, (argv, allowed) in sorted(_OFFLINE_ARGV.items())
-        if name not in _STREAMING_OFFLINE_COMMANDS
     ]
     script = "\n".join(
         [
@@ -251,6 +259,16 @@ class _BudgetClient(FakeClient):
         return await super().get_me(*args, **kwargs)
 
     async def get_input_entity(self, key):
+        if isinstance(
+            key,
+            (
+                types.InputPeerSelf,
+                types.InputPeerUser,
+                types.InputPeerChat,
+                types.InputPeerChannel,
+            ),
+        ):
+            return key
         if isinstance(key, str) and key.lower() in ("me", "self"):
             return types.InputPeerSelf()
         if isinstance(key, int) and key in self._entities:
@@ -259,8 +277,7 @@ class _BudgetClient(FakeClient):
                 return types.InputPeerUser(
                     user_id=ent.id, access_hash=ent.access_hash or 0
                 )
-        if isinstance(key, str):
-            self.wire_ops.append("get_input_entity")
+        self.wire_ops.append("get_input_entity")
         return await super().get_input_entity(key)
 
     async def get_entity(self, ref):
@@ -468,6 +485,16 @@ def test_doctor_cold_aes_backend_probe_and_macos_safety(monkeypatch) -> None:
     )
     assert doctor_cmd._has_libssl_ige() is True
     assert doctor_cmd._aes_backend() == "libssl"
+
+    monkeypatch.setattr(
+        platform, "mac_ver", lambda: ("10.14.6", ("", "", ""), "x86_64")
+    )
+    monkeypatch.setattr(
+        ctypes.util,
+        "find_library",
+        lambda name: "/usr/lib/libssl.dylib" if name == "ssl" else None,
+    )
+    assert doctor_cmd._has_libssl_ige() is True
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(
