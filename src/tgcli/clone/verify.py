@@ -8,6 +8,7 @@ prefixes), layout flags, reply links, and metadata drift.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from telethon.tl import types
@@ -220,9 +221,11 @@ async def verify_clone(tg, source: str, *, limit: int | None = None) -> dict[str
         raise PolicyError("clone is not initialized; run clone init first")
     destination = await resolve.resolve_destination(tg, clone_state.destination_peer_id)
 
-    source_msgs = await _collect_messages(tg, source_entity, limit=limit)
     dest_limit = None if limit is None else max(limit * 2, limit + 20)
-    dest_msgs = await _collect_messages(tg, destination, limit=dest_limit)
+    source_msgs, dest_msgs = await asyncio.gather(
+        _collect_messages(tg, source_entity, limit=limit),
+        _collect_messages(tg, destination, limit=dest_limit),
+    )
 
     if limit is not None and source_msgs:
         oldest_checked_src = min(m.id for m in source_msgs)
@@ -258,14 +261,16 @@ async def verify_clone(tg, source: str, *, limit: int | None = None) -> dict[str
         and clone_state.discussion_source_peer_id is not None
         and clone_state.discussion_destination_peer_id is not None
     ):
-        src_group = await tg.get_entity(
-            types.PeerChannel(clone_state.discussion_source_peer_id)
+        src_group, dst_group = await asyncio.gather(
+            tg.get_entity(types.PeerChannel(clone_state.discussion_source_peer_id)),
+            discussion.destination_group(
+                tg, clone_state.discussion_destination_peer_id
+            ),
         )
-        dst_group = await discussion.destination_group(
-            tg, clone_state.discussion_destination_peer_id
+        src_comments, dst_comments = await asyncio.gather(
+            _collect_messages(tg, src_group, limit=limit),
+            _collect_messages(tg, dst_group, limit=dest_limit),
         )
-        src_comments = await _collect_messages(tg, src_group, limit=limit)
-        dst_comments = await _collect_messages(tg, dst_group, limit=dest_limit)
         if limit is not None and src_comments:
             oldest_c = min(m.id for m in src_comments)
             min_dc = min(

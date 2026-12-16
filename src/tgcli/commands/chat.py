@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import datetime
 from pathlib import Path
@@ -69,24 +70,14 @@ def _invite_to_dict(invite: Any) -> dict[str, Any]:
 
 async def _resolve_chat(tg: Any, chat: str) -> tuple[Any, Any]:
     try:
-        entity = await chatref.resolve(tg, chat)
-        peer = await chatref.resolve_input(
-            tg, chat, expected_peer_id=chatref.marked_peer_id(entity), entity=entity
-        )
+        return await chatref.resolve_peer_fast(tg, chat)
     except (ValueError, telethon_errors.ChannelPrivateError):
         raise NotFoundError(f"dialog not found: {chat!r}") from None
-    return entity, peer
 
 
 async def _resolve_user_input(tg: Any, user_ref: str) -> Any:
     try:
-        entity = await chatref.resolve(tg, user_ref)
-        peer = await chatref.resolve_input(
-            tg,
-            user_ref,
-            expected_peer_id=chatref.marked_peer_id(entity),
-            entity=entity,
-        )
+        _, peer = await chatref.resolve_peer_fast(tg, user_ref)
     except ValueError:
         raise NotFoundError(f"user not found: {user_ref!r}") from None
     if isinstance(peer, types.InputPeerUser):
@@ -248,7 +239,11 @@ async def create_chat(
 ) -> dict[str, Any]:
     """Create a channel, supergroup, or basic group."""
     user_refs = users or []
-    input_users = [await _resolve_user_input(tg, ref) for ref in user_refs]
+    input_users = (
+        list(await asyncio.gather(*(_resolve_user_input(tg, ref) for ref in user_refs)))
+        if user_refs
+        else []
+    )
     safety.append_audit(
         "chat-create",
         account,

@@ -103,10 +103,7 @@ def _iso(value: datetime | None) -> str | None:
 
 async def _resolve_chat(tg: Any, chat: str) -> tuple[Any, Any]:
     try:
-        entity = await chatref.resolve(tg, chat)
-        peer = await chatref.resolve_input(
-            tg, chat, expected_peer_id=chatref.marked_peer_id(entity), entity=entity
-        )
+        entity, peer = await chatref.resolve_peer_fast(tg, chat)
     except (ValueError, telethon_errors.ChannelPrivateError):
         raise NotFoundError(f"dialog not found: {chat!r}") from None
     if not isinstance(peer, (types.InputPeerChannel, types.InputPeerChat)):
@@ -116,13 +113,7 @@ async def _resolve_chat(tg: Any, chat: str) -> tuple[Any, Any]:
 
 async def _resolve_user(tg: Any, user_ref: str) -> tuple[Any, Any, Any]:
     try:
-        entity = await chatref.resolve(tg, user_ref)
-        peer = await chatref.resolve_input(
-            tg,
-            user_ref,
-            expected_peer_id=chatref.marked_peer_id(entity),
-            entity=entity,
-        )
+        entity, peer = await chatref.resolve_peer_fast(tg, user_ref)
     except ValueError:
         raise NotFoundError(f"user not found: {user_ref!r}") from None
     if isinstance(peer, types.InputPeerUser):
@@ -347,10 +338,10 @@ async def add_members(
     chat_entity, chat_peer = await _resolve_chat(tg, chat)
     if fwd_limit > 0 and isinstance(chat_peer, types.InputPeerChannel):
         raise PolicyError("members add --fwd-limit applies to basic groups only")
+    resolved_users = await asyncio.gather(*(_resolve_user(tg, ref) for ref in users))
     resolved: list[tuple[dict[str, Any], Any]] = []
     seen_ids: set[int] = set()
-    for ref in users:
-        user_entity, _, input_user = await _resolve_user(tg, ref)
+    for user_entity, _, input_user in resolved_users:
         summary = _user_summary(user_entity)
         if summary["id"] in seen_ids:
             continue

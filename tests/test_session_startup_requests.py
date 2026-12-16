@@ -152,7 +152,7 @@ async def test_updates_riding_on_results_fetch_no_difference(state, monkeypatch)
     ]
 
 
-async def test_a_held_session_fetches_get_me_once_per_command(state, monkeypatch):
+async def test_a_held_session_reuses_cached_get_me_across_commands(state, monkeypatch):
     sender = _install(monkeypatch)
     async with session.hold(ACCOUNT):
         for _ in range(2):
@@ -160,7 +160,7 @@ async def test_a_held_session_fetches_get_me_once_per_command(state, monkeypatch
                 await tg.get_me()
                 await tg.get_me()
 
-    assert sender.sent == ["GetConfigRequest"] + ["GetUsersRequest"] * 3
+    assert sender.sent == ["GetConfigRequest", "GetUsersRequest"]
 
 
 def test_cli_doctor_connect_sends_only_init_and_one_get_users(

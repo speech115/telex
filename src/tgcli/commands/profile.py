@@ -44,36 +44,43 @@ async def set_profile(
         if value is not None
     ]
     safety.append_audit("profile-set", account, {"fields": fields})
-    updated: list[str] = []
 
-    if first_name is not None or last_name is not None or bio is not None:
+    async def _update_profile() -> list[str]:
+        if first_name is None and last_name is None and bio is None:
+            return []
         await tg(
             functions.account.UpdateProfileRequest(
                 first_name=first_name, last_name=last_name, about=bio
             )
         )
-        for name, value in (
-            ("first_name", first_name),
-            ("last_name", last_name),
-            ("bio", bio),
-        ):
-            if value is not None:
-                updated.append(name)
+        return [
+            name
+            for name, value in (
+                ("first_name", first_name),
+                ("last_name", last_name),
+                ("bio", bio),
+            )
+            if value is not None
+        ]
 
-    if username is not None or clear_username:
+    async def _update_username() -> list[str]:
+        if username is None and not clear_username:
+            return []
         cleaned = "" if clear_username else (username or "").strip().lstrip("@")
         try:
             await tg(functions.account.UpdateUsernameRequest(username=cleaned))
-            updated.append("username")
+            return ["username"]
         except telethon_errors.UsernameNotModifiedError:
-            pass
+            return []
         except (
             telethon_errors.UsernameOccupiedError,
             telethon_errors.UsernameInvalidError,
         ) as exc:
             raise PolicyError(str(exc)) from None
 
-    if photo_path is not None:
+    async def _update_photo() -> list[str]:
+        if photo_path is None:
+            return []
         uploaded = await transfer.upload_parts(
             tg,
             photo_path,
@@ -81,7 +88,14 @@ async def set_profile(
             file_name=photo_path.name,
         )
         await tg(functions.photos.UploadProfilePhotoRequest(file=uploaded))
-        updated.append("photo")
+        return ["photo"]
 
+    updated = [
+        *(await _update_profile()),
+        *(await _update_username()),
+        *(await _update_photo()),
+    ]
+    if updated and hasattr(tg, "_cached_me"):
+        tg._cached_me = None
     safety.append_audit("profile-set-result", account, {"updated": updated})
     return {"updated": updated}

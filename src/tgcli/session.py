@@ -243,7 +243,6 @@ async def _reuse(
                         await tg.connect()
             else:
                 await tg.connect()
-        vars(tg).pop("_cached_me", None)
     async with (
         mutation_safe_scope(tg, lock=mutation_lock) if mutation_safe else nullcontext()
     ):

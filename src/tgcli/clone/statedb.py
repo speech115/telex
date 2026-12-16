@@ -399,10 +399,18 @@ def load_meta(db_path: Path) -> dict[str, Any]:
         return _read_meta(conn)
 
 
+def _require_quick_check(conn: sqlite3.Connection, db_path: Path) -> None:
+    rows = conn.execute("PRAGMA quick_check(1)").fetchall()
+    if len(rows) != 1 or rows[0][0] != "ok":
+        raise PolicyError(
+            f"clone state {db_path.name} is corrupted; manual repair is required"
+        )
+
+
 def load_status_summary(db_path: Path) -> tuple[dict[str, Any], int]:
-    """Read the `meta` row and `id_map` count after verifying DB integrity."""
+    """Read the `meta` row and `id_map` count after a quick B-tree check."""
     with _readonly_or_migrate(db_path) as conn:
-        _require_integrity(conn, db_path)
+        _require_quick_check(conn, db_path)
         meta = _read_meta(conn)
         copied = int(conn.execute("SELECT COUNT(*) FROM id_map").fetchone()[0])
         return meta, copied
