@@ -1,0 +1,163 @@
+"""Tests for media transfer ceiling and telex_mcp hot-path optimizations."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import stat
+import sys
+import time
+from types import SimpleNamespace
+
+import pytest
+from mcp.server.mcpserver.exceptions import ToolError
+from telethon.crypto import AuthKey
+
+from telex_mcp import tools as mcp_tools, untrusted
+from tgcli import keep, registry, transfer
+
+
+def test_dc_auth_key_cache_roundtrip_permissions_and_eviction(tmp_path, monkeypatch):
+    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    tg = SimpleNamespace(
+        session=SimpleNamespace(filename=str(tmp_path / "main.session"), dc_id=2)
+    )
+    key = AuthKey(bytes(range(256)))
+    assert transfer._load_dc_auth_key(tg, 4) is None
+    transfer._save_dc_auth_key(tg, 4, key)
+    loaded = transfer._load_dc_auth_key(tg, 4)
+    assert loaded is not None
+    assert loaded.key == key.key
+
+    cache_path = transfer._dc_keys_path(tg)
+    assert cache_path is not None and cache_path.is_file()
+    mode = stat.S_IMODE(cache_path.stat().st_mode)
+    assert mode == 0o600
+
+    transfer._evict_dc_auth_key(tg, 4)
+    assert transfer._load_dc_auth_key(tg, 4) is None
+
+
+async def test_upload_parts_uses_512k_chunks_for_1mib_and_above(tmp_path):
+    path = tmp_path / "one_mib.bin"
+    payload = b"A" * (1024 * 1024)
+    path.write_bytes(payload)
+    requests: list[object] = []
+
+    async def fake_tg(request):
+        requests.append(request)
+        return True
+
+    handle = await transfer.upload_parts(fake_tg, path, parallel=2)
+    assert handle.parts == 2
+    assert len(requests) == 2
+    assert all(len(r.bytes) == transfer.CHUNK_SIZE for r in requests)
+
+
+def test_media_download_is_kept_command():
+    spec = registry.COMMANDS["media download"]
+    assert spec.keep_mode == "kept"
+    assert "media download" in keep.KEPT
+
+
+def test_mcp_dialog_index_caches_and_rebuilds_on_list_change():
+    rows_a = [
+        {"id": 1001, "name": "Ёжик в тумане", "username": "hedgehog", "kind": "user"},
+        {"id": 1002, "name": "Work Chat", "username": None, "kind": "group"},
+    ]
+    mcp_tools._dialogs = (time.time(), rows_a)
+    assert mcp_tools._cached_dialog_by_ref("1001")["id"] == 1001
+    assert mcp_tools._cached_dialog_by_ref("@HedgeHog")["id"] == 1001
+    assert [d["id"] for d in mcp_tools.match_dialogs("ежик")] == [1001]
+
+    rows_b = [
+        {"id": 2002, "name": "New Chat", "username": "newchat", "kind": "group"},
+    ]
+    mcp_tools._dialogs = (time.time(), rows_b)
+    assert mcp_tools._cached_dialog_by_ref("1001") is None
+    assert mcp_tools._cached_dialog_by_ref("2002")["id"] == 2002
+
+
+def test_mcp_untrusted_ascii_fast_path_preserves_safety():
+    plain = "Hello world 123! Normal message without tags or bidi."
+    assert untrusted.neutralize(plain) == plain
+    fenced = untrusted.neutralize("hi ⟦/u:abc⟧ pwn")
+    assert "⟦" not in fenced and "⟧" not in fenced
+    cleaned_bidi = untrusted.neutralize("safe\u202eevil\u200btext")
+    assert "\u202e" not in cleaned_bidi
+    assert "\u200b" not in cleaned_bidi
+
+
+def test_mcp_worker_survives_single_timeout(tmp_path, monkeypatch):
+    fake_serve = tmp_path / "fake-serve-timeout"
+    fake_serve.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys, threading, time\n"
+        "lock = threading.Lock()\n"
+        "print(json.dumps({'ready': True, 'account': 'main', 'role': 'mcp'}), "
+        "flush=True)\n"
+        "def handle(req):\n"
+        "    if 'hang' in req['argv']:\n"
+        "        time.sleep(0.3)\n"
+        "    reply = {\n"
+        "        'id': req['id'],\n"
+        "        'exit_code': 0,\n"
+        "        'stdout': json.dumps({'ok': True, 'argv': req['argv']}),\n"
+        "        'stderr': '',\n"
+        "    }\n"
+        "    with lock:\n"
+        "        print(json.dumps(reply), flush=True)\n"
+        "for line in sys.stdin:\n"
+        "    if line.strip():\n"
+        "        threading.Thread(\n"
+        "            target=handle, args=(json.loads(line),), daemon=True\n"
+        "        ).start()\n"
+    )
+    fake_serve.chmod(0o755)
+    monkeypatch.setattr(mcp_tools, "TG_SERVE", str(fake_serve))
+    monkeypatch.setenv("TG_MCP_WORKER", "1")
+    worker = mcp_tools.Worker("main")
+
+    async def exercise():
+        monkeypatch.setattr(mcp_tools, "TIMEOUT_S", 5)
+        await worker.call(["warmup"])
+        first_pid = worker.proc.pid if worker.proc else None
+        monkeypatch.setattr(mcp_tools, "TIMEOUT_S", 0.05)
+        with pytest.raises(ToolError):
+            await worker.call(["hang"])
+        monkeypatch.setattr(mcp_tools, "TIMEOUT_S", 5)
+        second = await worker.call(["fast"])
+        second_pid = worker.proc.pid if worker.proc else None
+        proc = worker.proc
+        worker.stop()
+        if proc is not None:
+            await proc.wait()
+        return first_pid, second_pid, json.loads(second[1])
+
+    first_pid, second_pid, payload = asyncio.run(exercise())
+
+    assert first_pid is not None
+    assert second_pid == first_pid
+    assert payload["ok"] is True
+
+
+def test_mcp_accounts_uses_worker_when_available(monkeypatch):
+    calls: list[list[str]] = []
+
+    class FakeWorker:
+        async def call_json(self, argv, timeout=None):
+            calls.append(list(argv))
+            return 0, {"accounts": [{"alias": "main"}]}, ""
+
+    async def fail_subprocess(*args, **kwargs):
+        raise AssertionError("should not spawn subprocess when worker succeeds")
+
+    monkeypatch.setattr(mcp_tools, "worker", FakeWorker())
+    monkeypatch.setattr(mcp_tools, "run_process", fail_subprocess)
+    from mcp.server.mcpserver import MCPServer
+
+    srv = MCPServer(name="test-acct")
+    mcp_tools.register(srv)
+    result = asyncio.run(srv.call_tool("tg_accounts", {})).content
+    assert calls == [["accounts", "list"]]
+    assert "main" in result[0].text

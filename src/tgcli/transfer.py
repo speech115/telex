@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import fcntl
 import hashlib
 import itertools
+import json
 import os
 from collections.abc import (
     AsyncGenerator,
@@ -24,22 +26,23 @@ from pathlib import Path
 from typing import Any
 
 from telethon import TelegramClient, errors as telethon_errors, helpers, utils
+from telethon.crypto import AuthKey
 from telethon.network import MTProtoSender
 from telethon.tl import functions, types
 from telethon.tl.alltlobjects import LAYER
 
-from tgcli import pace, tg_errors
+from tgcli import atomic, pace, tg_errors
 from tgcli.errors import ConfigError
 from tgcli.media_extract import best_photo_size, photo_best_byte_size
-from tgcli.state_paths import ensure_parent_dir, restrict_file
+from tgcli.state_paths import ensure_parent_dir, restrict_file, state_dir
 
 CHUNK_SIZE = 512 * 1024
 CLONE_TRANSFER_PARALLEL = 4
 PROGRESS_EVERY_CHUNKS = 16
 CHECKPOINT_EVERY_CHUNKS = 32
 MAX_FILE_REF_REFRESHES = 2
-MULTI_CONN_THRESHOLD = 10 * 1024 * 1024
-MULTI_CONN_MAX_SENDERS = 4
+MULTI_CONN_THRESHOLD = 2 * 1024 * 1024
+MULTI_CONN_MAX_SENDERS = 6
 
 Progress = Callable[[int, int | None], None]
 
@@ -205,8 +208,6 @@ async def download_resumable(
     Serial, so every checkpointed byte survives the run. ``checkpoint`` gets
     the byte count every ``CHECKPOINT_EVERY_CHUNKS`` chunks and on every
     exit; each record is fsynced first so it never claims unwritten bytes.
-    ``should_stop`` ends the loop after a chunk. An expired file reference is
-    refreshed through ``refresh_media`` up to ``MAX_FILE_REF_REFRESHES`` times.
     """
     report = progress or _no_progress
     ensure_parent_dir(part)
@@ -278,12 +279,79 @@ def _file_location(media: Any) -> tuple[int | None, Any]:
     return dc_id, location
 
 
-async def _open_dc_sender(tg: Any, dc_id: int) -> Any:
-    """Open an independent TCP MTProtoSender bound to ``dc_id``."""
-    if dc_id != getattr(tg.session, "dc_id", None):
-        return await tg._create_exported_sender(dc_id)
+def _dc_keys_path(tg: Any) -> Path | None:
+    session_name = getattr(tg, "_tgcli_session_name", None)
+    if not session_name:
+        filename = getattr(getattr(tg, "session", None), "filename", None)
+        if isinstance(filename, str) and filename:
+            session_name = Path(filename).stem
+    if not session_name:
+        return None
+    return state_dir() / "dc_keys" / f"{str(session_name).casefold()}.json"
+
+
+def _load_dc_auth_key(tg: Any, dc_id: int) -> AuthKey | None:
+    path = _dc_keys_path(tg)
+    if path is None or not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        encoded = raw.get(str(dc_id)) if isinstance(raw, dict) else None
+        if not isinstance(encoded, str):
+            return None
+        key_bytes = base64.b64decode(encoded.encode("ascii"), validate=True)
+        if len(key_bytes) != 256:
+            return None
+        return AuthKey(key_bytes)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _save_dc_auth_key(tg: Any, dc_id: int, auth_key: Any) -> None:
+    key_bytes = getattr(auth_key, "key", None)
+    if not isinstance(key_bytes, (bytes, bytearray)) or len(key_bytes) != 256:
+        return
+    path = _dc_keys_path(tg)
+    if path is None:
+        return
+    data: dict[str, str] = {}
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                data = {
+                    str(k): str(v)
+                    for k, v in raw.items()
+                    if isinstance(k, str) and isinstance(v, str)
+                }
+        except (OSError, ValueError):
+            data = {}
+    data[str(dc_id)] = base64.b64encode(bytes(key_bytes)).decode("ascii")
+    try:
+        ensure_parent_dir(path)
+        atomic.replace_text(path, json.dumps(data, sort_keys=True), durable=False)
+        restrict_file(path)
+    except OSError:
+        pass
+
+
+def _evict_dc_auth_key(tg: Any, dc_id: int) -> None:
+    path = _dc_keys_path(tg)
+    if path is None or not path.is_file():
+        return
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and str(dc_id) in raw:
+            raw.pop(str(dc_id), None)
+            atomic.replace_text(path, json.dumps(raw, sort_keys=True), durable=False)
+            restrict_file(path)
+    except (OSError, ValueError):
+        pass
+
+
+async def _connect_sender_with_key(tg: Any, dc_id: int, auth_key: Any) -> Any:
     dc = await tg._get_dc(dc_id)
-    sender = MTProtoSender(tg.session.auth_key, loggers=tg._log)
+    sender = MTProtoSender(auth_key, loggers=tg._log)
     await sender.connect(
         tg._connection(
             dc.ip_address,
@@ -317,6 +385,24 @@ async def _open_dc_sender(tg: Any, dc_id: int) -> Any:
     return sender
 
 
+async def _open_dc_sender(tg: Any, dc_id: int) -> Any:
+    """Open an independent TCP MTProtoSender bound to ``dc_id``."""
+    if dc_id == getattr(tg.session, "dc_id", None):
+        return await _connect_sender_with_key(tg, dc_id, tg.session.auth_key)
+    cached_key = _load_dc_auth_key(tg, dc_id)
+    if cached_key is not None:
+        try:
+            return await _connect_sender_with_key(tg, dc_id, cached_key)
+        except (
+            telethon_errors.AuthKeyUnregisteredError,
+            telethon_errors.UnauthorizedError,
+        ):
+            _evict_dc_auth_key(tg, dc_id)
+    sender = await tg._create_exported_sender(dc_id)
+    _save_dc_auth_key(tg, dc_id, getattr(sender, "auth_key", None))
+    return sender
+
+
 async def _close_senders(senders: list[Any]) -> None:
     await asyncio.gather(*(s.disconnect() for s in senders), return_exceptions=True)
 
@@ -327,6 +413,7 @@ class _TransferPool:
     def __init__(self, tg: Any) -> None:
         self.tg = tg
         self._idle: dict[int, list[Any]] = {}
+        self._export_locks: dict[int, asyncio.Lock] = {}
 
     async def acquire(self, dc_id: int | None, count: int) -> list[Any]:
         """Up to ``count`` senders on ``dc_id``; [] unless at least two open."""
@@ -334,12 +421,35 @@ class _TransferPool:
             return []
         bucket = self._idle.setdefault(dc_id, [])
         taken = [bucket.pop() for _ in range(min(count, len(bucket)))]
-        results = await asyncio.gather(
-            *(_open_dc_sender(self.tg, dc_id) for _ in range(count - len(taken))),
-            return_exceptions=True,
-        )
-        failures = [r for r in results if isinstance(r, BaseException)]
-        opened = [r for r in results if not isinstance(r, BaseException)]
+        need = count - len(taken)
+        opened: list[Any] = []
+        failures: list[BaseException] = []
+        session = getattr(self.tg, "session", None)
+        if (
+            need > 1
+            and session is not None
+            and dc_id != getattr(session, "dc_id", None)
+            and _load_dc_auth_key(self.tg, dc_id) is None
+        ):
+            lock = self._export_locks.setdefault(dc_id, asyncio.Lock())
+            async with lock:
+                if _load_dc_auth_key(self.tg, dc_id) is None:
+                    try:
+                        first = await _open_dc_sender(self.tg, dc_id)
+                        opened.append(first)
+                        need -= 1
+                    except tg_errors.RUN_ABORTING_ERRORS:
+                        raise
+                    except BaseException as exc:
+                        failures.append(exc)
+                        need = 0
+        if need > 0:
+            results = await asyncio.gather(
+                *(_open_dc_sender(self.tg, dc_id) for _ in range(need)),
+                return_exceptions=True,
+            )
+            failures.extend(r for r in results if isinstance(r, BaseException))
+            opened.extend(r for r in results if not isinstance(r, BaseException))
         if not failures and len(taken) + len(opened) >= 2:
             return taken + opened
         bucket.extend(taken)
@@ -625,7 +735,11 @@ async def upload_parts(
         raise ValueError("parallel must be positive")
     path = Path(path)
     file_size = path.stat().st_size
-    part_size = int(utils.get_appropriated_part_size(file_size) * 1024)
+    part_size = (
+        CHUNK_SIZE
+        if file_size >= 1024 * 1024
+        else int(utils.get_appropriated_part_size(file_size) * 1024)
+    )
     part_count = max(1, -(-file_size // part_size))
     file_id = helpers.generate_random_long()
     is_big = file_size > 10 * 1024 * 1024
@@ -690,11 +804,13 @@ async def upload_parts(
     name = file_name or path.name or str(file_id)
     if is_big:
         return types.InputFileBig(file_id, part_count, name)
+    with path.open("rb") as digest_handle:
+        md5_hex = hashlib.file_digest(digest_handle, "md5").hexdigest()
     return types.InputFile(
         id=file_id,
         parts=part_count,
         name=name,
-        md5_checksum=hashlib.md5(path.read_bytes()).hexdigest(),
+        md5_checksum=md5_hex,
     )
 
 

@@ -345,7 +345,6 @@ COMMANDS: dict[str, Command] = {
     ),
     "media download": _read(
         _handler("media_download"),
-        keep_mode="none",
         deadline=None,
         prepare=preflight.bounds("since"),
     ),

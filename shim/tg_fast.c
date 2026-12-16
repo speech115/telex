@@ -186,7 +186,7 @@ static bool is_kept_single(const char *cmd) {
 static bool is_kept_multi(const char *cmd, const char *sub) {
     if (!sub) return false;
     if (strcmp(cmd, "media") == 0) {
-        return strcmp(sub, "manifest") == 0;
+        return strcmp(sub, "manifest") == 0 || strcmp(sub, "download") == 0;
     }
     if (strcmp(cmd, "invite") == 0) {
         return strcmp(sub, "list") == 0;
@@ -320,9 +320,9 @@ static Target parse_target(int argc, char **argv) {
         }
     }
 
-    bool is_media_manifest =
+    bool is_media_unbounded =
         command && strcmp(command, "media") == 0 && subcommand &&
-        strcmp(subcommand, "manifest") == 0;
+        (strcmp(subcommand, "manifest") == 0 || strcmp(subcommand, "download") == 0);
     bool kept = command && (is_kept_single(command) || is_kept_multi(command, subcommand));
     bool warm_offline = command && is_warm_offline(command, subcommand);
     bool warm_write = command && is_warm_write(command, subcommand);
@@ -354,7 +354,7 @@ static Target parse_target(int argc, char **argv) {
             return t;
         }
         t.wait_sec = wait < 200.0 ? wait : 200.0;
-    } else if (is_media_manifest) {
+    } else if (is_media_unbounded) {
         t.wait_sec = 200.0;
     } else {
         t.wait_sec = 62.0;

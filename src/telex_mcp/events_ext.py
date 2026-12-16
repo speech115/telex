@@ -1217,7 +1217,7 @@ class Events(Extension):
                     code=INVALID_PARAMS,
                     message="delivery.url is required when delivery.mode is 'webhook'",
                 )
-            validate_webhook_url(callback_url)
+            await asyncio.to_thread(validate_webhook_url, callback_url)
             if not params.delivery.secret:
                 raise MCPError(
                     code=INVALID_PARAMS,
