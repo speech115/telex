@@ -369,8 +369,10 @@ async def client(
     path = session_path(account, role)
     label = session_label(account, role)
     if path in _held:
+        held_tg = _held[path]
+        vars(held_tg)["_tgcli_session_name"] = account.session
         async with _reuse(
-            _held[path],
+            held_tg,
             label,
             mutation_safe=mutation_safe,
             connect_lock=_held_locks.get(path),
@@ -395,6 +397,7 @@ async def client(
                 if updates
                 else _make_client(path, account, mutation_safe=mutation_safe)
             )
+            vars(tg)["_tgcli_session_name"] = account.session
             restrict_file(path)
             try:
                 await tg.connect()

@@ -168,10 +168,10 @@ typedef struct {
 } Target;
 
 static bool is_kept_single(const char *cmd) {
-    return strcmp(cmd, "dialogs") == 0 || strcmp(cmd, "inbox") == 0 ||
-           strcmp(cmd, "read") == 0 || strcmp(cmd, "search") == 0 ||
-           strcmp(cmd, "message") == 0 || strcmp(cmd, "info") == 0 ||
-           strcmp(cmd, "resolve") == 0;
+    return strcmp(cmd, "contacts") == 0 || strcmp(cmd, "dialogs") == 0 ||
+           strcmp(cmd, "inbox") == 0 || strcmp(cmd, "read") == 0 ||
+           strcmp(cmd, "search") == 0 || strcmp(cmd, "message") == 0 ||
+           strcmp(cmd, "info") == 0 || strcmp(cmd, "resolve") == 0;
 }
 
 static bool is_subcommand_group(const char *cmd) {

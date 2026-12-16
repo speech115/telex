@@ -13,6 +13,7 @@ from tgcli.registry import COMMANDS
 
 READS = {
     "clone verify",
+    "contacts",
     "dialogs",
     "inbox",
     "info",

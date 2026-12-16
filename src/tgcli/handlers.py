@@ -118,6 +118,7 @@ async def dialogs(tg, args, account) -> dict:
         unanswered_only=unanswered_only,
         kind=args.kind,
         exclude_kinds=exclude_kinds,
+        account_session=account.session,
     )
     if (
         not args.unread_only
@@ -193,17 +194,29 @@ async def message(tg, args, account) -> dict:
     )
 
 
+async def contacts(tg, args, account) -> dict:
+    from tgcli.commands import contacts as contacts_cmd
+
+    return await contacts_cmd.fetch_contacts(
+        tg,
+        account.session,
+        query=getattr(args, "query", None),
+        limit=args.limit,
+        include_dialogs=bool(getattr(args, "dialogs", False)),
+    )
+
+
 async def info(tg, args, account) -> dict:
     from tgcli.commands import info as info_cmd
 
     fetch = info_cmd.fetch_info_full if args.full else info_cmd.fetch_info
-    return await fetch(tg, args.chat)
+    return await fetch(tg, args.chat, account_session=account.session)
 
 
 async def resolve(tg, args, account) -> dict:
     from tgcli.commands import identity as identity_cmd
 
-    return await identity_cmd.resolve(tg, args.ref)
+    return await identity_cmd.resolve(tg, args.ref, account_session=account.session)
 
 
 async def media_manifest(tg, args, account) -> dict:

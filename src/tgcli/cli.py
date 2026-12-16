@@ -21,6 +21,7 @@ from tgcli import (
     invocations,
     output,
     pace,
+    peer_index,
     preflight,
     registry,
     remote,
@@ -196,19 +197,29 @@ def _execute_network(args, config) -> dict:
             )
     token = safety.set_audit_role(getattr(args, "session_role", None))
     try:
-        with trace.span("fast_read"):
-            from tgcli.archive import fast_read
+        with trace.span("peer_index"):
+            indexed = peer_index.try_command(args, account, config=config)
+        if indexed is not None:
+            return indexed
+        if config.archive_mode != "off":
+            with trace.span("fast_read"):
+                from tgcli.archive import fast_read
 
-            with fast_read.use_config(config):
-                cached = fast_read.try_command(args, account, config=config)
-        if cached is not None:
-            return cached
+                with fast_read.use_config(config):
+                    cached = fast_read.try_command(args, account, config=config)
+            if cached is not None:
+                return cached
         with trace.span("import_dispatch"):
             from tgcli import dispatch
         with trace.span("event_loop"):
-            with fast_read.use_config(config):
-                network = dispatch.run_network(args, account)
-                return deadline.run(network, args.timeout)
+            if config.archive_mode != "off":
+                from tgcli.archive import fast_read
+
+                with fast_read.use_config(config):
+                    network = dispatch.run_network(args, account)
+                    return deadline.run(network, args.timeout)
+            network = dispatch.run_network(args, account)
+            return deadline.run(network, args.timeout)
     finally:
         safety.reset_audit_role(token)
 
@@ -287,6 +298,8 @@ def _invocation_routing(
             reasons.append(keeper_fb)
     source = "local" if spec.needs != "network" else "live"
     if spec.needs == "network":
+        if peer_index.consume_last_hit():
+            source = "index"
         fast_read = sys.modules.get("tgcli.archive.fast_read")
         outcome = fast_read.consume_last_outcome() if fast_read is not None else None
         if outcome is not None:
@@ -294,8 +307,12 @@ def _invocation_routing(
                 source = "archive"
             elif hasattr(outcome, "reason"):
                 reasons.append(f"fast_read:{outcome.reason}")
-        elif isinstance(result_data, dict) and result_data.get("source") == "archive":
-            source = "archive"
+        elif (
+            source == "live"
+            and isinstance(result_data, dict)
+            and result_data.get("source") in ("archive", "index")
+        ):
+            source = str(result_data["source"])
     return source, transport, ";".join(reasons) if reasons else None
 
 

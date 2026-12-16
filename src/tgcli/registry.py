@@ -322,6 +322,9 @@ COMMANDS: dict[str, Command] = {
     "dialogs": _read(
         _handler("dialogs"), prepare=preflight.limit("dialogs", allow_zero=True)
     ),
+    "contacts": _read(
+        _handler("contacts"), prepare=preflight.limit("contacts", allow_zero=True)
+    ),
     "inbox": _read(_handler("inbox"), prepare=preflight.prepare_inbox),
     "info": _read(_handler("info")),
     "message": _read(_handler("message")),

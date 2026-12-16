@@ -259,7 +259,9 @@ _PEER_TARGETED_WRITES = frozenset(
     }
 )
 
-_LISTING_COMMANDS = frozenset({"dialogs", "inbox", "archive list", "archive status"})
+_LISTING_COMMANDS = frozenset(
+    {"contacts", "dialogs", "inbox", "archive list", "archive status"}
+)
 
 _PEER_AGNOSTIC_COMMANDS = frozenset(
     {

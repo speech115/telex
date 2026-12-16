@@ -189,8 +189,13 @@ def remove_account(
 
 
 def _unlink_with_backup(path: Path) -> None:
+    from tgcli import peer_index
+
     path.unlink(missing_ok=True)
     Path(str(path) + ".bak").unlink(missing_ok=True)
+    stem = path.name.removesuffix(".bak").removesuffix(".session")
+    if stem and "@" not in stem:
+        peer_index.clear_index(stem)
 
 
 def _remove_late_roles(

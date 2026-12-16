@@ -180,6 +180,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="bypass fresh local archive cache and fetch directly from Telegram",
     )
 
+    p_contacts = sub.add_parser(
+        "contacts",
+        help="Search cached contacts and dialogs with --live fallback",
+        parents=[global_flags],
+    )
+    p_contacts.add_argument("query", nargs="?", help="name, @username, or exact phone")
+    p_contacts.add_argument("--limit", type=int, default=50)
+    p_contacts.add_argument(
+        "--dialogs",
+        action="store_true",
+        help="include non-contact dialogs (groups, channels, recent DMs)",
+    )
+    p_contacts.add_argument(
+        "--live",
+        action="store_true",
+        help="refresh contacts directly from Telegram, bypassing local index TTL",
+    )
+
     p_inbox = sub.add_parser(
         "inbox",
         help="Read recent messages across matching dialogs",
@@ -277,6 +295,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_info = sub.add_parser("info", help="Show dialog metadata", parents=[global_flags])
     p_info.add_argument("chat", help="@username, t.me link, or dialog id")
     p_info.add_argument("--full", action="store_true")
+    p_info.add_argument(
+        "--live",
+        action="store_true",
+        help="bypass fresh local peer index and fetch directly from Telegram",
+    )
 
     p_resolve = sub.add_parser(
         "resolve",
@@ -284,6 +307,11 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[global_flags],
     )
     p_resolve.add_argument("ref", help="+phone, @username, t.me link, or dialog id")
+    p_resolve.add_argument(
+        "--live",
+        action="store_true",
+        help="bypass fresh local peer index and resolve directly on Telegram",
+    )
 
     p_media = sub.add_parser(
         "media", help="Inspect or download message media", parents=[global_flags]

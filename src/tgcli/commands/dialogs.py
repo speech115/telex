@@ -1,6 +1,6 @@
 from collections.abc import Collection
 
-from tgcli import safety
+from tgcli import peer_index, safety
 from tgcli.messages import body_text
 from tgcli.read_receipts import watermarks_from_dialog
 
@@ -51,8 +51,10 @@ async def fetch_dialogs(
     unanswered_only: bool = False,
     kind: str | None = None,
     exclude_kinds: Collection[str] | None = None,
+    account_session: str | None = None,
 ) -> dict:
     dialogs = []
+    seen_entities: list[tuple[object, str | None]] = []
     more = False
     denied = safety.denied_peers()
     excluded = frozenset(exclude_kinds or ())
@@ -79,6 +81,9 @@ async def fetch_dialogs(
             break
         watermarks = watermarks_from_dialog(getattr(dialog, "dialog", None))
         top = getattr(dialog, "message", None)
+        last_at = dialog.date.isoformat() if dialog.date else None
+        if account_session and getattr(dialog, "entity", None) is not None:
+            seen_entities.append((dialog.entity, last_at))
         dialogs.append(
             {
                 "id": dialog.id,
@@ -87,7 +92,7 @@ async def fetch_dialogs(
                 "username": getattr(dialog.entity, "username", None),
                 "unread": dialog.unread_count,
                 "mentions": mentions,
-                "last_message_at": dialog.date.isoformat() if dialog.date else None,
+                "last_message_at": last_at,
                 "last_message_out": last_message_out,
                 "last_message_preview": format_preview(body_text(top))
                 if top is not None
@@ -106,4 +111,8 @@ async def fetch_dialogs(
                 if remaining_on_server > len(denied) - skipped_denied:
                     more = True
                     break
+    if account_session and seen_entities:
+        peer_index.record_dialogs_entities(
+            account_session, seen_entities, mark_synced=(unfiltered and not more)
+        )
     return {"dialogs": dialogs, "more": more}
