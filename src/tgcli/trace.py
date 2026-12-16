@@ -90,6 +90,7 @@ class SpanRecorder:
 
     __slots__ = (
         "started_ns",
+        "parse_ns",
         "_lock",
         "_spans_ns",
         "_stack",
@@ -97,10 +98,12 @@ class SpanRecorder:
         "_rpc_intervals",
         "_pace_intervals",
         "_rpcs",
+        "_last_end_ns",
     )
 
     def __init__(self, *, started_ns: int | None = None, parse_ns: int = 0) -> None:
         self.started_ns = time.perf_counter_ns() if started_ns is None else started_ns
+        self.parse_ns = max(0, parse_ns)
         self._lock = threading.Lock()
         self._spans_ns: dict[str, int] = {}
         self._stack: list[list[Any]] = []
@@ -108,8 +111,9 @@ class SpanRecorder:
         self._rpc_intervals: list[tuple[int, int]] = []
         self._pace_intervals: list[tuple[int, int]] = []
         self._rpcs: list[dict[str, Any]] = []
-        if parse_ns > 0:
-            self._spans_ns["parse"] = parse_ns
+        self._last_end_ns: int | None = None
+        if self.parse_ns > 0:
+            self._spans_ns["parse"] = self.parse_ns
 
     def add_span_ns(self, name: str, duration_ns: int) -> None:
         if duration_ns <= 0:
@@ -118,9 +122,13 @@ class SpanRecorder:
             self._spans_ns[name] = self._spans_ns.get(name, 0) + duration_ns
 
     @contextlib.contextmanager
-    def span(self, name: str) -> Generator[None]:
+    def span(self, name: str, *, start_ns: int | None = None) -> Generator[None]:
         """Record an exclusive phase span (nested child spans are subtracted)."""
-        frame: list[Any] = [name, time.perf_counter_ns(), 0]
+        frame: list[Any] = [
+            name,
+            time.perf_counter_ns() if start_ns is None else start_ns,
+            0,
+        ]
         with self._lock:
             self._stack.append(frame)
         try:
@@ -136,6 +144,7 @@ class SpanRecorder:
                         self._stack.remove(frame)
                 self_ns = max(0, total_ns - frame[2])
                 self._spans_ns[name] = self._spans_ns.get(name, 0) + self_ns
+                self._last_end_ns = end_ns
                 if self._stack:
                     self._stack[-1][2] += total_ns
 
@@ -228,7 +237,11 @@ class SpanRecorder:
         account: str | None = None,
     ) -> dict[str, Any]:
         """Finalize spans and compute wall_ms and closure_ratio."""
-        end_ns = time.perf_counter_ns()
+        end_ns = (
+            self._last_end_ns
+            if self._last_end_ns is not None
+            else time.perf_counter_ns()
+        )
         wall_ns = max(1, end_ns - self.started_ns)
         with self._lock:
             span_sum_ns = sum(self._spans_ns.values())

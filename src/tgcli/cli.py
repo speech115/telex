@@ -313,7 +313,9 @@ def _run_command(
     """Execute one prepared command, logging invocation metadata in finally."""
     with trace.activate(started_ns=started_ns, parse_ns=parse_ns) as rec:
         lifecycle_ctx = (
-            rec.span("lifecycle") if rec is not None else contextlib.nullcontext()
+            rec.span("lifecycle", start_ns=rec.started_ns + rec.parse_ns)
+            if rec is not None
+            else contextlib.nullcontext()
         )
         lifecycle_ctx.__enter__()
         with trace.span("preflight"):
