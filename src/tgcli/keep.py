@@ -333,8 +333,7 @@ def target(argv: list[str]) -> Target | None:
         if command in _KEPT_GROUPS and subcommand is not None
         else command
     )
-    preview = matched == "send" and "--dry-run" in head and "--json" in head
-    if matched not in KEPT and not preview:
+    if matched not in KEPT:
         return None
     if "--timeout" not in chosen and matched in _NO_DEFAULT_TIMEOUT:
         timeout: float | None = None

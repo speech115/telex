@@ -124,32 +124,6 @@ def _request_kinds(client) -> list[str]:
     return [type(request).__name__ for request in client.requests]
 
 
-@pytest.mark.parametrize("case", ["unique", "duplicate", "renamed"])
-def test_send_previews_only_an_unambiguous_current_name(
-    config_env, monkeypatch, capsys, tmp_path, case
-):
-    user = types.User(USER_ID, first_name=NAME, access_hash=41)
-    entities = [user]
-    if case == "duplicate":
-        entities.append(types.User(4243, first_name=NAME, access_hash=42))
-    client = SessionFileClient(tmp_path / "s", entities, accessible=entities)
-    if case == "renamed":
-        user.first_name = "Different Person"
-    make_session_fake(monkeypatch, client)
-    media = tmp_path / "sample.mp4"
-    media.write_bytes(b"sample")
-    code = main(["send", "--json", "--dry-run", NAME, "--file", str(media)])
-    result = json.loads(capsys.readouterr().out)
-    if case == "unique":
-        assert code == 0
-        assert result["to"]["id"] == USER_ID
-        assert result["dry_run"] is True
-    else:
-        assert code == 2
-        assert "numeric" in result["error"]["message"]
-    assert set(_request_kinds(client)) <= {"GetUsersRequest"}
-
-
 @pytest.mark.parametrize("argv", COMMANDS, ids=lambda argv: argv[0])
 def test_a_name_whose_every_peer_refuses_is_not_found(
     config_env, monkeypatch, capsys, tmp_path, argv

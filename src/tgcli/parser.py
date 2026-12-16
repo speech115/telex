@@ -368,15 +368,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="file path to send (repeatable for albums, max 10)",
     )
     p_send.add_argument("--caption")
-    p_send.add_argument(
-        "--dry-run", action="store_true", help="validate without uploading or sending"
-    )
-    p_send.add_argument(
-        "--timings", action="store_true", help="include --dry-run preparation timings"
-    )
-    p_send.add_argument(
-        "--expect-username", help="require this recipient username before upload"
-    )
     p_send.add_argument("--topic", type=int)
     p_send.add_argument("--silent", action="store_true")
     p_send.add_argument(
