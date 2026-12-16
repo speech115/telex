@@ -107,7 +107,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     for a in accounts:
         _reject_forbidden(a)
 
-    tg_bin = _installed_tg_shim()
+    tg_bin = args.binary or _installed_tg_shim()
     tg_py = _installed_tg_py()
     tg_serve = _installed_tg_serve()
 
@@ -288,16 +288,22 @@ def cmd_probe(args: argparse.Namespace) -> int:
 
 def cmd_shim_parity(args: argparse.Namespace) -> int:
     _reject_forbidden(args.account)
-    tg_shim = _installed_tg_shim()
-    tg_py = _installed_tg_py()
+    if args.samples < 1:
+        raise SystemExit("--samples must be >= 1")
+    tg_shim = args.shim_binary or _installed_tg_shim()
+    tg_py = args.py_binary or _installed_tg_py()
     argv = list(args.tg_args)
     if argv and argv[0] == "--":
         argv = argv[1:]
     if args.account and "--account" not in argv:
         argv = ["--account", args.account, *argv]
 
-    runs_shim = [_run_bin(tg_shim, argv) for _ in range(args.samples)]
-    runs_py = [_run_bin(tg_py, argv) for _ in range(args.samples)]
+    _run_bin(tg_py, argv)
+    runs_shim: list[dict[str, Any]] = []
+    runs_py: list[dict[str, Any]] = []
+    for _ in range(args.samples):
+        runs_shim.append(_run_bin(tg_shim, argv))
+        runs_py.append(_run_bin(tg_py, argv))
     runs_direct = (
         [_run_bin(tg_py, argv, env=_safe_env({"TGCLI_KEEP": "0"})) for _ in range(1)]
         if args.include_direct
@@ -313,6 +319,8 @@ def cmd_shim_parity(args: argparse.Namespace) -> int:
     )
     report = {
         "argv": argv,
+        "shim_binary": tg_shim,
+        "py_binary": tg_py,
         "parity_ok": parity_ok,
         "shim_exit": runs_shim[0]["exit_code"],
         "py_exit": runs_py[0]["exit_code"],
@@ -408,6 +416,8 @@ async def _run_diff_oracle(
             results["mismatches"].append(
                 {"check": "read_ids", "cli": cli_ids, "raw": raw_ids}
             )
+        from tgcli.rich_message import render_text
+
         cli_by_id = {m["id"]: m for m in (cli_read["json"] or {}).get("messages", [])}
         text_diffs = []
         for rm in raw_msgs:
@@ -415,6 +425,8 @@ async def _run_diff_oracle(
             if not cm:
                 continue
             raw_text = rm.text or rm.message or ""
+            if not raw_text and getattr(rm, "rich_message", None) is not None:
+                raw_text = render_text(rm.rich_message)
             if cm.get("text", "") != raw_text:
                 text_diffs.append(
                     {
@@ -470,6 +482,11 @@ async def _run_diff_oracle(
                 ),
                 None,
             )
+            if photo_msg is None:
+                photos = await tg.get_messages(
+                    entity, limit=1, filter=tl_types.InputMessagesFilterPhotos()
+                )
+                photo_msg = photos[0] if photos else None
             if photo_msg is not None:
                 cli_dir = scratch_dir / "cli_media"
                 raw_dir = scratch_dir / "raw_media"
@@ -487,7 +504,11 @@ async def _run_diff_oracle(
                     ]
                 )
                 raw_path = Path(await tg.download_media(photo_msg, file=str(raw_dir)))
-                cli_path_str = (cli_dl["json"] or {}).get("path")
+                cli_json = cli_dl["json"] or {}
+                cli_path_str = cli_json.get("path")
+                if not cli_path_str and isinstance(cli_json.get("items"), list):
+                    first_item = cli_json["items"][0] if cli_json["items"] else {}
+                    cli_path_str = first_item.get("path")
                 cli_path = Path(cli_path_str) if cli_path_str else None
                 size_match = bool(
                     cli_path
@@ -525,8 +546,12 @@ async def _run_diff_oracle(
                     "sha256_match": sha_match,
                 }
             else:
+                results["mismatches"].append(
+                    {"check": "photo_download", "error": "no photo found in chat"}
+                )
                 results["checks"]["photo_download"] = {
-                    "skipped": "no photo message in sampled window"
+                    "exit_code": 1,
+                    "error": "no photo found in chat",
                 }
 
     results["lock_wait_ms"] = metrics["lock_wait_ms"]
@@ -586,6 +611,7 @@ def main() -> int:
         "doctor", help="Read-only health check for tg, tg-py, tg-serve, and sessions"
     )
     d.add_argument("--accounts", default="main")
+    d.add_argument("--binary", default=None)
     d.add_argument("--connect", action="store_true")
     d.add_argument("--evidence")
     d.set_defaults(func=cmd_doctor)
@@ -607,6 +633,8 @@ def main() -> int:
         help="Compare native C shim (tg) vs Python (tg-py) output and latency",
     )
     sp.add_argument("--account", default="main")
+    sp.add_argument("--shim-binary", default=None)
+    sp.add_argument("--py-binary", default=None)
     sp.add_argument("--samples", type=int, default=3)
     sp.add_argument("--include-direct", action="store_true")
     sp.add_argument("--evidence")
