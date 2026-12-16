@@ -107,14 +107,14 @@ _OFFLINE_ARGV: dict[str, tuple[list[str], tuple[int, ...]]] = {
     "accounts list": (["--json", "accounts", "list"], (0,)),
     "accounts show": (["--json", "accounts", "show", "main"], (0,)),
     "accounts remove": (["--json", "accounts", "remove", "main"], (0, 2)),
-    "archive list": (["--json", "archive", "list"], (0, 4)),
-    "archive read": (["--json", "archive", "read", "me"], (0, 4)),
-    "archive search": (["--json", "archive", "search", "hi"], (0, 4)),
-    "archive status": (["--json", "archive", "status"], (0, 4)),
+    "archive list": (["--json", "archive", "list"], (0,)),
+    "archive read": (["--json", "archive", "read", "101"], (0,)),
+    "archive search": (["--json", "archive", "search", "hello"], (0,)),
+    "archive status": (["--json", "archive", "status"], (0,)),
     "archive transcribe": (["--json", "archive", "transcribe"], (0, 2, 4)),
     "archive prune-media": (
         ["--json", "archive", "prune-media", "--dry-run"],
-        (0, 4),
+        (0,),
     ),
     "clone status": (["--json", "clone", "status"], (0,)),
     "doctor": (["--json", "doctor"], (0,)),
@@ -130,6 +130,7 @@ _OFFLINE_ARGV: dict[str, tuple[list[str], tuple[int, ...]]] = {
     "resolve": (["--json", "resolve", "@alice_u"], (0,)),
     "info": (["--json", "info", "@alice_u"], (0,)),
 }
+_STREAMING_OFFLINE_COMMANDS = frozenset({"events channel"})
 
 
 def test_perf_budget_covers_every_registered_command() -> None:
@@ -159,6 +160,11 @@ def test_perf_budget_transport_matches_keep_and_registry() -> None:
 def test_offline_and_cached_commands_import_zero_telethon(
     config_env, monkeypatch
 ) -> None:
+    import ast
+    from pathlib import Path
+
+    from tgcli.archive import store as archive_store
+
     monkeypatch.setenv("TGCLI_READONLY", "1")
     monkeypatch.setenv("TGCLI_KEEP", "0")
     alice = types.User(
@@ -168,16 +174,46 @@ def test_offline_and_cached_commands_import_zero_telethon(
     assert row is not None
     peer_index.upsert_peers("main", [row], mark_synced="contacts")
 
+    account_dir = archive_store.ensure_account_dir(
+        archive_store.default_archive_root(), "main"
+    )
+    conn = archive_store.connect(archive_store.db_path_for(account_dir))
+    try:
+        archive_store.ensure_meta(conn, account_user_id=777, account_alias="main")
+        archive_store.add_scope(
+            conn,
+            peer_id=101,
+            kind="user",
+            title="Alice",
+            username="alice_u",
+            chat_ref="101",
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    events_src = Path(registry.__file__).parent / "commands" / "events.py"
+    events_tree = ast.parse(events_src.read_text(encoding="utf-8"))
+    for node in ast.walk(events_tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not (
+                    alias.name == "telethon" or alias.name.startswith("telethon.")
+                ), f"events.py imports {alias.name}"
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            assert not (
+                node.module == "telethon" or node.module.startswith("telethon.")
+            ), f"events.py imports from {node.module}"
+
     items = [
         (name, argv, list(allowed))
         for name, (argv, allowed) in sorted(_OFFLINE_ARGV.items())
-        if name != "events channel"
+        if name not in _STREAMING_OFFLINE_COMMANDS
     ]
     script = "\n".join(
         [
             "import json, sys",
             "from tgcli import cli",
-            "from tgcli.commands import events as _events_mod",
             f"cases = {json.dumps(items)!r}",
             "for name, argv, allowed in json.loads(cases):",
             "    rc = cli.main(argv)",
@@ -204,7 +240,15 @@ class _BudgetClient(FakeClient):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._tgcli_session_name = "main"
+        me_obj = kwargs.get("me")
+        self._mb_entity_cache = SimpleNamespace(
+            self_id=me_obj.id if me_obj is not None else 777
+        )
         self.wire_ops: list[str] = []
+
+    async def get_me(self, *args, **kwargs):
+        self.wire_ops.append("get_me")
+        return await super().get_me(*args, **kwargs)
 
     async def get_input_entity(self, key):
         if isinstance(key, str) and key.lower() in ("me", "self"):
@@ -215,6 +259,8 @@ class _BudgetClient(FakeClient):
                 return types.InputPeerUser(
                     user_id=ent.id, access_hash=ent.access_hash or 0
                 )
+        if isinstance(key, str):
+            self.wire_ops.append("get_input_entity")
         return await super().get_input_entity(key)
 
     async def get_entity(self, ref):
@@ -232,6 +278,10 @@ class _BudgetClient(FakeClient):
     def iter_dialogs(self, *args, **kwargs):
         self.wire_ops.append("iter_dialogs")
         return super().iter_dialogs(*args, **kwargs)
+
+    def iter_participants(self, *args, **kwargs):
+        self.wire_ops.append("iter_participants")
+        return super().iter_participants(*args, **kwargs)
 
     async def edit_message(self, entity, message_id, text, *args, **kwargs):
         self.wire_ops.append("edit_message")
@@ -391,6 +441,11 @@ def test_doctor_cold_aes_backend_probe_and_macos_safety(monkeypatch) -> None:
 
     monkeypatch.delitem(sys.modules, "telethon.crypto.aes", raising=False)
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    monkeypatch.setattr(
+        ctypes.cdll,
+        "LoadLibrary",
+        lambda path: SimpleNamespace(AES_ige_encrypt=object()),
+    )
 
     looked_up: list[str] = []
     monkeypatch.setattr(sys, "platform", "darwin")
@@ -411,13 +466,29 @@ def test_doctor_cold_aes_backend_probe_and_macos_safety(monkeypatch) -> None:
         "find_library",
         lambda name: "/usr/lib/libssl.46.dylib" if name == "libssl.46" else None,
     )
+    assert doctor_cmd._has_libssl_ige() is True
+    assert doctor_cmd._aes_backend() == "libssl"
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(
+        ctypes.util,
+        "find_library",
+        lambda name: "/usr/lib/libssl.so.3" if name == "ssl" else None,
+    )
+    assert doctor_cmd._has_libssl_ige() is True
+
     monkeypatch.setattr(
         ctypes.cdll,
         "LoadLibrary",
-        lambda path: SimpleNamespace(AES_ige_encrypt=object()),
+        lambda path: SimpleNamespace(),
     )
-    assert doctor_cmd._has_libssl_ige() is True
-    assert doctor_cmd._aes_backend() == "libssl"
+    assert doctor_cmd._has_libssl_ige() is False
+
+    def _raise_oserror(path: str):
+        raise OSError("missing")
+
+    monkeypatch.setattr(ctypes.cdll, "LoadLibrary", _raise_oserror)
+    assert doctor_cmd._has_libssl_ige() is False
 
     monkeypatch.setattr(
         importlib.util, "find_spec", lambda name: object() if name == "cryptg" else None
