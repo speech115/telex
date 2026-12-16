@@ -429,6 +429,8 @@ COMMANDS: dict[str, Command] = {
 
 def lookup(args: argparse.Namespace) -> Command:
     key = command_key(args)
+    if key == "send" and getattr(args, "dry_run", False):
+        return _read(_handler("send"), keep_mode="none", prepare=preflight.prepare_send)
     try:
         return COMMANDS[key]
     except KeyError:

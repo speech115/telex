@@ -122,6 +122,29 @@ def test_the_first_read_starts_a_keeper_and_later_reads_reuse_its_connection(
     assert client.connects == 1, "the session was opened once"
 
 
+def test_send_preview_reuses_only_the_matching_read_session(
+    env, monkeypatch, started, capsys
+):
+    client = ConnectingClient(entities={"@alice": ns(id=7, username="alice")})
+    install(monkeypatch, client)
+    path = env / "video.mp4"
+    path.write_bytes(b"video")
+    argv = ["--json", "send", "@alice", "--file", str(path)]
+    for _ in range(2):
+        assert keep.try_kept([*argv, "--dry-run"]) == 0
+        assert json.loads(capsys.readouterr().out)["dry_run"] is True
+    assert client.connects == 1
+    for args in (
+        argv,
+        [*argv, "--caption=--dry-run"],
+        [*argv, "--dry-run", "--account", "other"],
+        [*argv, "--dry-run", "--file", "relative.mp4"],
+        ["--json", "send", "@alice", "--", "--dry-run"],
+    ):
+        assert keep.ask("main", request(args)) == {"declined": True}
+    assert client.call_requests == []
+
+
 def test_a_kept_read_prints_and_exits_like_the_command_itself(
     env, monkeypatch, started, capsys
 ):

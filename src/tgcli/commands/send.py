@@ -1,6 +1,7 @@
 """Send new messages and forward existing ones."""
 
 import mimetypes
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -17,11 +18,31 @@ def _target_to_dict(entity) -> dict:
     return {"id": entity.id, "name": chatref.display_name(entity)}
 
 
-async def _entity(tg, chat: str):
+async def _entity(tg, chat: str, *, resolve=chatref.resolve):
     try:
-        return await chatref.resolve(tg, chat)
+        return await resolve(tg, chat)
     except ValueError:
         raise NotFoundError(f"dialog not found: {chat!r}") from None
+
+
+def _readable_file(item: str) -> Path:
+    resolved = Path(item).expanduser()
+    if not resolved.is_file():
+        raise NotFoundError(f"file not found: {item}")
+    try:
+        with resolved.open("rb") as stream:
+            stream.read(1)
+    except OSError:
+        raise PolicyError(f"file is not readable: {item}") from None
+    return resolved.resolve()
+
+
+def _verify_username(entity, expected: str | None) -> None:
+    username = getattr(entity, "username", None)
+    if expected is not None and (
+        not username or username.casefold() != expected.lstrip("@").casefold()
+    ):
+        raise PolicyError("recipient username does not match --expect-username")
 
 
 async def _input_peer(
@@ -162,6 +183,9 @@ async def send_message(
     text: str | None = None,
     *,
     account: str,
+    dry_run: bool = False,
+    timings: bool = False,
+    expect_username: str | None = None,
     reply_to: int | None = None,
     file: str | list[str] | None = None,
     caption: str | None = None,
@@ -177,6 +201,7 @@ async def send_message(
     poll_correct: int | None = None,
     poll_public: bool = False,
 ) -> dict:
+    started = time.monotonic()
     raw_files = _normalize_files(file)
     paths: list[Path] = []
     if poll is not None:
@@ -190,11 +215,7 @@ async def send_message(
             raise PolicyError("send --file takes --caption, not positional text")
         if len(raw_files) > 10:
             raise PolicyError("send accepts at most 10 --file paths per album")
-        for item in raw_files:
-            resolved = Path(item).expanduser()
-            if not resolved.is_file():
-                raise NotFoundError(f"file not found: {item}")
-            paths.append(resolved.resolve())
+        paths = [_readable_file(item) for item in raw_files]
         body = caption or ""
     else:
         if caption is not None:
@@ -204,7 +225,8 @@ async def send_message(
         body = text
 
     message, entities = markup.render(body, fmt)
-    entity = await _entity(tg, chat)
+    entity = await _entity(tg, chat, resolve=chatref.resolve_send)
+    _verify_username(entity, expect_username)
     peer = await _input_peer(
         tg, chat, expected_peer_id=chatref.marked_peer_id(entity), entity=entity
     )
@@ -214,6 +236,23 @@ async def send_message(
         )
         reply_to = discussion_root
         topic = None
+
+    if dry_run:
+        result = {
+            "dry_run": True,
+            "to": {
+                **_target_to_dict(entity),
+                "username": getattr(entity, "username", None),
+            },
+            "files": [
+                {"path": str(path), "size_bytes": path.stat().st_size} for path in paths
+            ],
+        }
+        if timings:
+            result["timings_ms"] = {
+                "prepare": round((time.monotonic() - started) * 1000, 3)
+            }
+        return result
 
     reply_header = confirm.reply_header(reply_to, topic)
     silent_flag = silent or None
