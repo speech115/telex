@@ -1,6 +1,7 @@
 """Telegram tools over tgcli on its own session role, via `tg-serve` when running."""
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -82,6 +83,47 @@ def _resolve_account(account: str | None) -> str:
     return account
 
 
+_READ_SINGLE_COMMANDS = frozenset(
+    {
+        "contacts",
+        "dialogs",
+        "doctor",
+        "inbox",
+        "info",
+        "message",
+        "read",
+        "resolve",
+        "search",
+        "status",
+    }
+)
+_READ_MULTI_COMMANDS = frozenset(
+    {
+        ("accounts", "list"),
+        ("accounts", "show"),
+        ("archive", "list"),
+        ("archive", "read"),
+        ("archive", "search"),
+        ("archive", "status"),
+        ("clone", "status"),
+        ("clone", "verify"),
+        ("invite", "list"),
+        ("media", "download"),
+        ("media", "manifest"),
+        ("members", "list"),
+        ("members", "requests"),
+    }
+)
+
+
+def _is_read_argv(args: list[str]) -> bool:
+    if not args:
+        return False
+    if args[0] in _READ_SINGLE_COMMANDS:
+        return True
+    return len(args) >= 2 and (args[0], args[1]) in _READ_MULTI_COMMANDS
+
+
 class Worker:
     """Multiplexed `tg-serve` holding one account's session role.
 
@@ -95,6 +137,7 @@ class Worker:
         self.failed_at = 0.0
         self._start_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
+        self._consecutive_timeouts = 0
         self._reader_task: asyncio.Task | None = None
         self._pending: dict[int, asyncio.Future] = {}
         self._next_id = 0
@@ -161,6 +204,10 @@ class Worker:
                 self.stop()
 
     def stop(self) -> None:
+        self._consecutive_timeouts = 0
+        if self._reader_task is not None and not self._reader_task.done():
+            self._reader_task.cancel()
+        self._reader_task = None
         if self.proc and self.proc.returncode is None:
             self.proc.kill()
         self.proc, self.failed_at = None, time.time()
@@ -188,8 +235,21 @@ class Worker:
             async with self._write_lock:
                 stdin.write(json.dumps(req, separators=(",", ":")).encode() + b"\n")
                 await stdin.drain()
-            return await asyncio.wait_for(fut, TIMEOUT_S)
-        except (TimeoutError, json.JSONDecodeError, ConnectionError, OSError):
+            reply = await asyncio.wait_for(fut, TIMEOUT_S)
+            self._consecutive_timeouts = 0
+            return reply
+        except TimeoutError:
+            self._pending.pop(req_id, None)
+            if not fut.done():
+                fut.cancel()
+            if not _is_read_argv(args):
+                self.stop()
+            else:
+                self._consecutive_timeouts += 1
+                if self._consecutive_timeouts >= 2:
+                    self.stop()
+            raise ToolError(f"tg {args[0]} did not finish") from None
+        except (json.JSONDecodeError, ConnectionError, OSError):
             self._pending.pop(req_id, None)
             self.stop()
             raise ToolError(f"tg {args[0]} did not finish") from None
@@ -233,6 +293,14 @@ def _worker_for(account: str) -> Worker:
         found = Worker(account)
         _workers[account] = found
     return found
+
+
+def stop_all_workers() -> None:
+    """Stop the default worker and every extra-account worker on shutdown."""
+    worker.stop()
+    for extra in list(_workers.values()):
+        extra.stop()
+    _workers.clear()
 
 
 def _fallback_lock(account: str) -> asyncio.Lock:
@@ -296,9 +364,17 @@ async def tg(*argv: str | int | None, account: str | None = None) -> dict | list
     return result
 
 
+_DialogIndex = tuple[
+    dict[int, dict],
+    dict[str, dict],
+    list[tuple[dict, str, str, tuple[str, ...]]],
+]
 _dialogs: tuple[float, list[dict]] = (0.0, [])
 _extra_dialogs: dict[str, tuple[float, list[dict]]] = {}
+_dialog_indexes: dict[int, tuple[list[dict], _DialogIndex]] = {}
 _refresh_locks: dict[str, asyncio.Lock] = {}
+_WS_RE = re.compile(r"\s+")
+_WORD_SPLIT_RE = re.compile(r"[\W_]+")
 SELF = frozenset({"me", "self", "я", "избранное", "saved messages"})
 REF = re.compile(r"^(@\w+|https?://\S+|t\.me/\S+|\+?\d[\d ]{4,}|-?\d+)$")
 _INT_REF = re.compile(r"^-?\d+$")
@@ -322,9 +398,33 @@ _TME_RESERVED = frozenset(
 
 
 def _norm(text: str) -> str:
-    return (
-        re.sub(r"\s+", " ", text.replace("ё", "е").replace("Ё", "Е")).strip().casefold()
-    )
+    return _WS_RE.sub(" ", text.replace("ё", "е").replace("Ё", "Е")).strip().casefold()
+
+
+def _index_for(rows: list[dict]) -> _DialogIndex:
+    key = id(rows)
+    cached = _dialog_indexes.get(key)
+    if cached is not None and cached[0] is rows and len(cached[1][2]) == len(rows):
+        return cached[1]
+    by_id: dict[int, dict] = {}
+    by_username: dict[str, dict] = {}
+    entries: list[tuple[dict, str, str, tuple[str, ...]]] = []
+    for d in rows:
+        did = d.get("id")
+        if isinstance(did, int) and not isinstance(did, bool):
+            by_id.setdefault(did, d)
+        raw_user = d.get("username")
+        if isinstance(raw_user, str) and raw_user:
+            by_username.setdefault(raw_user.casefold(), d)
+        name_norm = _norm(d.get("name") or "")
+        user_norm = _norm(raw_user or "")
+        tokens = tuple(_WORD_SPLIT_RE.split(f"{name_norm} {user_norm}"))
+        entries.append((d, name_norm, user_norm, tokens))
+    if len(_dialog_indexes) > 32:
+        _dialog_indexes.clear()
+    built = (by_id, by_username, entries)
+    _dialog_indexes[key] = (rows, built)
+    return built
 
 
 def _dialogs_cache(account: str | None = None) -> tuple[float, list[dict]]:
@@ -422,36 +522,32 @@ def match_dialogs(chat: str, *, account: str | None = None) -> list[dict]:
     if not wanted:
         return []
     _, rows = _dialogs_cache(account)
-    names = [
-        (d, _norm(d.get("name") or ""), _norm(d.get("username") or "")) for d in rows
-    ]
-    exact = [d for d, name, user in names if wanted in (name, user)]
+    _, _, entries = _index_for(rows)
+    exact = [d for d, name, user, _ in entries if wanted in (name, user)]
     if exact:
         return exact
     words = wanted.split()
     starts = [
         d
-        for d, name, user in names
-        if all(
-            any(part.startswith(w) for part in re.split(r"[\W_]+", f"{name} {user}"))
-            for w in words
-        )
+        for d, _, _, tokens in entries
+        if all(any(part.startswith(w) for part in tokens) for w in words)
     ]
     return starts or [
-        d for d, name, user in names if all(w in f"{name} {user}" for w in words)
+        d for d, name, user, _ in entries if all(w in f"{name} {user}" for w in words)
     ]
 
 
 def _cached_dialog_by_ref(stripped: str, *, account: str | None = None) -> dict | None:
     """Find a dialog in the local cache by numeric id, t.me link, or @username."""
     cached_at, rows = _dialogs_cache(account)
+    if not rows:
+        return None
+    by_id, by_username, _ = _index_for(rows)
     if _INT_REF.fullmatch(stripped):
-        target_id = int(stripped)
-        return next((d for d in rows if d.get("id") == target_id), None)
+        return by_id.get(int(stripped))
     priv = _TME_PRIVATE_CHAT.fullmatch(stripped)
     if priv:
-        target_id = int(f"-100{priv.group(1)}")
-        return next((d for d in rows if d.get("id") == target_id), None)
+        return by_id.get(int(f"-100{priv.group(1)}"))
     username: str | None = None
     if stripped.startswith("@"):
         username = stripped[1:]
@@ -462,10 +558,7 @@ def _cached_dialog_by_ref(stripped: str, *, account: str | None = None) -> dict 
     if username:
         if time.time() - cached_at > DIALOG_CACHE_S:
             return None
-        wanted = username.casefold()
-        return next(
-            (d for d in rows if (d.get("username") or "").casefold() == wanted), None
-        )
+        return by_username.get(username.casefold())
     return None
 
 
@@ -632,23 +725,29 @@ def prune(value):
             bool(value.get("media_kind"))
             and value.get("media") in REDUNDANT_MEDIA_TYPES
         )
-        kept = {
-            k: _compact_utc(k, prune(v))
-            for k, v in value.items()
-            if not (drop_media and k == "media")
-        }
-        return {
-            k: v
-            for k, v in kept.items()
-            if (
-                (k in KEEP_EMPTY_LISTS and isinstance(v, list))
-                or (k in KEEP_FALSE_KEYS and v is False)
-                or (
-                    not any(v is e or v == e and type(v) is type(e) for e in EMPTY)
-                    and not (k in ZERO_COUNTS and v == 0)
-                )
-            )
-        }
+        result: dict[str, Any] = {}
+        for k, raw in value.items():
+            if drop_media and k == "media":
+                continue
+            v = _compact_utc(k, prune(raw))
+            if v is None or v == "":
+                continue
+            if v is False:
+                if k in KEEP_FALSE_KEYS:
+                    result[k] = v
+                continue
+            if isinstance(v, list):
+                if v or k in KEEP_EMPTY_LISTS:
+                    result[k] = v
+                continue
+            if isinstance(v, dict):
+                if v:
+                    result[k] = v
+                continue
+            if v == 0 and type(v) is int and k in ZERO_COUNTS:
+                continue
+            result[k] = v
+        return result
     if isinstance(value, list):
         return [prune(v) for v in value]
     return value
@@ -691,10 +790,15 @@ def _hoist_senders(
             if k == "from" and isinstance(v, dict) and v.get("id") is not None:
                 sender_id = v["id"]
                 sid = str(sender_id)
-                info = {sk: sv for sk, sv in v.items() if sk != "id"}
-                if info:
-                    existing = senders.get(sid)
-                    senders[sid] = info if existing is None else {**info, **existing}
+                existing = senders.get(sid)
+                if existing is None:
+                    info = {sk: sv for sk, sv in v.items() if sk != "id"}
+                    if info:
+                        senders[sid] = info
+                else:
+                    for sk, sv in v.items():
+                        if sk != "id" and sk not in existing:
+                            existing[sk] = sv
                 entry["from_id"] = sender_id
             else:
                 entry[k] = v
@@ -939,6 +1043,20 @@ def _register_inbox_tool(server: MCPServer) -> None:
         )
 
 
+async def _accounts_list() -> dict | list:
+    raw_res = await worker.call_json(["accounts", "list"])
+    if raw_res is not None:
+        code, result, _ = raw_res
+        if not code:
+            return result
+    code, stdout, stderr = await run_process(["accounts", "list"], with_session=False)
+    if code:
+        raise ToolError(
+            stderr.decode(errors="replace").strip()[-800:] or f"tg exit {code}"
+        )
+    return json.loads(stdout) if stdout.strip() else {}
+
+
 def _register_read_tools(server: MCPServer) -> None:
     @server.tool(annotations=READ, structured_output=False)
     async def tg_accounts() -> str:
@@ -947,14 +1065,7 @@ def _register_read_tools(server: MCPServer) -> None:
         Use this when the user has multiple accounts and you need a valid alias
         for the optional `account` parameter; omit `account` for the default.
         """
-        code, stdout, stderr = await run_process(
-            ["accounts", "list"], with_session=False
-        )
-        if code:
-            raise ToolError(
-                stderr.decode(errors="replace").strip()[-800:] or f"tg exit {code}"
-            )
-        return out(json.loads(stdout) if stdout.strip() else {})
+        return out(await _accounts_list())
 
     @server.tool(annotations=READ, structured_output=False)
     async def tg_dialogs(
@@ -1199,8 +1310,15 @@ def _register_read_tools(server: MCPServer) -> None:
                     message_id,
                     account=acct,
                 )
+            if target.stat().st_size > MAX_IMAGE_BYTES:
+                target.unlink(missing_ok=True)
+                with contextlib.suppress(OSError):
+                    base_dir.rmdir()
+                return [out(shown_only, note)]
             data = target.read_bytes()
-            target.unlink()
+            target.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                base_dir.rmdir()
             image_format = image_type(data)
             if not image_format or len(data) > MAX_IMAGE_BYTES:
                 return [out(shown_only, note)]

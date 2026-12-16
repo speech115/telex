@@ -661,11 +661,21 @@ async def _elicit_action(
         lines = [title]
         if acct != tools.ACCOUNT:
             lines.append(f"Аккаунт: {_inline(acct, 64)}")
-        refs: list[str] = []
-        for label, peer_query in peers or ():
-            resolved_label, ref = await tools.describe_chat(
-                str(peer_query), strict=True, account=acct
+        peer_list = list(peers or ())
+        resolved_peers = (
+            await asyncio.gather(
+                *(
+                    tools.describe_chat(str(peer_query), strict=True, account=acct)
+                    for _, peer_query in peer_list
+                )
             )
+            if peer_list
+            else []
+        )
+        refs: list[str] = []
+        for (label, _), (resolved_label, ref) in zip(
+            peer_list, resolved_peers, strict=True
+        ):
             lines.append(f"{label}: {_inline(resolved_label)}")
             if ref is not None:
                 refs.append(ref)

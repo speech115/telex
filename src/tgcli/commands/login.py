@@ -8,7 +8,7 @@ from pathlib import Path
 
 from telethon import errors as telethon_errors
 
-from tgcli import authclient, desktop, login_state, safety
+from tgcli import authclient, desktop, login_state, safety, session_paths
 from tgcli.commands.accounts import _append_config_block
 from tgcli.config import (
     Account,
@@ -190,6 +190,7 @@ async def _finish_authorized(
         )
     else:
         backup = login_state.promote(login_id, dest, keep_backup=keep_backup)
+        session_paths.clear_dc_auth_keys(dest)
         _discard_if_account_removed(alias, dest, backup, method=method, role=role)
     if role is None:
         from tgcli import peer_index

@@ -125,9 +125,13 @@ def new_nonce() -> str:
 
 def neutralize(text: str) -> str:
     """Make invisible characters visible and break any fence-lookalike."""
+    if text.isascii():
+        return text
     text = _INVISIBLE.sub(lambda m: f"\\u{ord(m.group()):04x}", text)
-    for char in _FENCE_CHARS:
-        text = text.replace(char, _FENCE_REPLACEMENTS[char])
+    if "⟦" in text:
+        text = text.replace("⟦", "[")
+    if "⟧" in text:
+        text = text.replace("⟧", "]")
     return text
 
 
@@ -144,25 +148,48 @@ def fence(text: str, nonce: str) -> str:
     return f"{OPEN.format(nonce=nonce)}{text}{CLOSE.format(nonce=nonce)}"
 
 
+def _render_path(segments: tuple[str, ...]) -> str:
+    return "$" + "".join(segments)
+
+
 def wrap(payload: Any, nonce: str | None = None) -> tuple[Any, Report]:
     """Return a copy of ``payload`` with every untrusted string fenced."""
-    report = Report(nonce=nonce or new_nonce())
-    return _walk(payload, "$", None, report), report
+    actual_nonce = nonce or new_nonce()
+    report = Report(nonce=actual_nonce)
+    open_tag = OPEN.format(nonce=actual_nonce)
+    close_tag = CLOSE.format(nonce=actual_nonce)
+    return _walk(payload, (), None, report, open_tag, close_tag), report
 
 
-def _walk(value: Any, path: str, key: str | None, report: Report) -> Any:
+def _walk(
+    value: Any,
+    segments: tuple[str, ...],
+    key: str | None,
+    report: Report,
+    open_tag: str,
+    close_tag: str,
+) -> Any:
     if isinstance(value, dict):
-        return {k: _walk(v, f"{path}.{k}", k, report) for k, v in value.items()}
+        return {
+            k: _walk(v, (*segments, f".{k}"), k, report, open_tag, close_tag)
+            for k, v in value.items()
+        }
     if isinstance(value, list):
-        return [_walk(v, f"{path}[{i}]", key, report) for i, v in enumerate(value)]
+        return [
+            _walk(v, (*segments, f"[{i}]"), key, report, open_tag, close_tag)
+            for i, v in enumerate(value)
+        ]
     if isinstance(value, str) and key in UNTRUSTED_KEYS:
         cleaned = neutralize(value)
         if cleaned != value:
-            report.neutralized.append(path)
-        for signal in detect(value):
-            report.signals.append({"path": path, "signal": signal})
+            report.neutralized.append(_render_path(segments))
+        signals = detect(value)
+        if signals:
+            path = _render_path(segments)
+            for signal in signals:
+                report.signals.append({"path": path, "signal": signal})
         report.wrapped += 1
-        return fence(cleaned, report.nonce)
+        return f"{open_tag}{cleaned}{close_tag}"
     return value
 
 

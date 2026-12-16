@@ -272,7 +272,7 @@ def http_app(server: MCPServer, public_url: str, port: int):
             warm.cancel()
             await events_ext.shutdown()
             await tasks.shutdown()
-            tools.worker.stop()
+            tools.stop_all_workers()
 
     app.router.lifespan_context = lifespan
     for route in app.router.routes:

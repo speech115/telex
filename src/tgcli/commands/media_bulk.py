@@ -207,44 +207,49 @@ async def download_media_bulk(
             batch.add(task.result())
         return batch.hard_error is not None
 
+    from tgcli import transfer
+
     used_paths: set[Path] = set()
-    async for message_id, attachment_index, found in _candidates(
-        tg,
-        entity,
-        message_ids=message_ids,
-        kind=kind,
-        since=since,
-        preloaded_messages=preloaded_messages,
-    ):
-        if len(batch.items) >= effective_limit:
-            break
-        if isinstance(found, NotFoundError):
-            batch.add(_Failed({"message_id": message_id, "error": str(found)}, None))
-            continue
-        source = media.MediaSource(
-            chat=None if private_channel_id is not None else chat,
-            message_id=message_id,
-            private_channel_id=private_channel_id,
-            attachment_index=attachment_index,
-        )
-        unprefixed = media.safe_filename(found.filename, message_id)
-        path = output_dir / f"{message_id}-{unprefixed}"
-        if path in used_paths and attachment_index is not None:
-            path = output_dir / f"{message_id}-{attachment_index + 1}-{unprefixed}"
-        used_paths.add(path)
-        media._adopt_checkpoint(
-            source,
-            [output_dir / unprefixed, output_dir / f"media-{message_id}.bin"],
-            path,
-        )
-        wave.append(_Job(source, found, path))
-        if len(wave) >= BULK_MEDIA_CONCURRENCY or (
-            len(batch.items) + len(wave) >= effective_limit
+    async with transfer.transfer_pool(tg):
+        async for message_id, attachment_index, found in _candidates(
+            tg,
+            entity,
+            message_ids=message_ids,
+            kind=kind,
+            since=since,
+            preloaded_messages=preloaded_messages,
         ):
-            if await flush():
+            if len(batch.items) >= effective_limit:
                 break
-    if batch.hard_error is None:
-        await flush()
+            if isinstance(found, NotFoundError):
+                batch.add(
+                    _Failed({"message_id": message_id, "error": str(found)}, None)
+                )
+                continue
+            source = media.MediaSource(
+                chat=None if private_channel_id is not None else chat,
+                message_id=message_id,
+                private_channel_id=private_channel_id,
+                attachment_index=attachment_index,
+            )
+            unprefixed = media.safe_filename(found.filename, message_id)
+            path = output_dir / f"{message_id}-{unprefixed}"
+            if path in used_paths and attachment_index is not None:
+                path = output_dir / f"{message_id}-{attachment_index + 1}-{unprefixed}"
+            used_paths.add(path)
+            media._adopt_checkpoint(
+                source,
+                [output_dir / unprefixed, output_dir / f"media-{message_id}.bin"],
+                path,
+            )
+            wave.append(_Job(source, found, path))
+            if len(wave) >= BULK_MEDIA_CONCURRENCY or (
+                len(batch.items) + len(wave) >= effective_limit
+            ):
+                if await flush():
+                    break
+        if batch.hard_error is None:
+            await flush()
 
     data = {
         "dialog": {"id": entity.id, "name": dialog_name(entity, chat)},

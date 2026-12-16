@@ -39,6 +39,7 @@ KEPT = frozenset(
         "info",
         "resolve",
         "media manifest",
+        "media download",
         "invite list",
         "members list",
         "members requests",
@@ -90,7 +91,7 @@ WARM_WRITES = frozenset(
 SERVED_READS = KEPT | WARM_OFFLINE
 SERVED_COMMANDS = SERVED_READS | WARM_WRITES
 _KEPT_GROUPS = frozenset(cmd.split()[0] for cmd in SERVED_COMMANDS if " " in cmd)
-_NO_DEFAULT_TIMEOUT = frozenset({"media manifest"})
+_NO_DEFAULT_TIMEOUT = frozenset({"media manifest", "media download"})
 
 DEFAULT_IDLE_SECONDS = 300
 DEFAULT_TIMEOUT_SECONDS = 60.0
