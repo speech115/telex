@@ -15,7 +15,7 @@ from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from contextvars import ContextVar
 from pathlib import Path
 
-from tgcli import state_paths
+from tgcli import state_paths, trace
 
 FLOOD_SLEEP_THRESHOLD = 30
 FLOOD_MAX_RETRIES = 2
@@ -284,7 +284,8 @@ class Pace:
         self._last = start
         self._last_weight = max(int(weight), 1)
         if start > now:
-            await self._sleep(start - now)
+            with trace.pace_span():
+                await self._sleep(start - now)
         if self._hourly_budget is not None and weight > 0:
             stamp = self._clock()
             self._window.append((stamp, weight))

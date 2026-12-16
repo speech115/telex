@@ -25,6 +25,7 @@ from tgcli import (
     registry,
     remote,
     safety,
+    trace,
 )
 from tgcli.config import load_config, resolve_account
 from tgcli.errors import CommandTimeoutError, PartialFailure, TgcliError
@@ -168,35 +169,46 @@ def _execute(
 
     A clone command goes to the `[clone] remote` host when there is one.
     """
-    host = remote.clone_host(spec, config)
+    with trace.span("config"):
+        host = remote.clone_host(spec, config)
     if host is not None:
-        return remote.run(host, argv, args.timeout)
+        with trace.span("remote_ssh"):
+            return remote.run(host, argv, args.timeout)
     if spec.needs == "none":
-        return spec.run(args)
-    cfg = config if config is not None else load_config()
+        with trace.handler_span():
+            return spec.run(args)
+    with trace.span("config"):
+        cfg = config if config is not None else load_config()
     if spec.needs == "config":
-        return spec.run(args, cfg)
+        with trace.handler_span():
+            return spec.run(args, cfg)
     return _execute_network(args, cfg)
 
 
 def _execute_network(args, config) -> dict:
     """Own account resolution, audit context, and one network invocation."""
-    from tgcli.archive import fast_read
-
-    account = resolve_account(config, args.account)
-    args.account = account.alias
-    if args.verbose:
-        _logger().debug("resolved account=%s command=%s", account.alias, args.command)
+    with trace.span("config"):
+        account = resolve_account(config, args.account)
+        args.account = account.alias
+        if args.verbose:
+            _logger().debug(
+                "resolved account=%s command=%s", account.alias, args.command
+            )
     token = safety.set_audit_role(getattr(args, "session_role", None))
     try:
-        with fast_read.use_config(config):
-            cached = fast_read.try_command(args, account, config=config)
-            if cached is not None:
-                return cached
-            from tgcli import dispatch
+        with trace.span("fast_read"):
+            from tgcli.archive import fast_read
 
-            network = dispatch.run_network(args, account)
-            return deadline.run(network, args.timeout)
+            with fast_read.use_config(config):
+                cached = fast_read.try_command(args, account, config=config)
+        if cached is not None:
+            return cached
+        with trace.span("import_dispatch"):
+            from tgcli import dispatch
+        with trace.span("event_loop"):
+            with fast_read.use_config(config):
+                network = dispatch.run_network(args, account)
+                return deadline.run(network, args.timeout)
     finally:
         safety.reset_audit_role(token)
 
@@ -295,120 +307,156 @@ def _run_command(
     argv: list[str],
     config=None,
     direct_json: bool = False,
+    started_ns: int | None = None,
+    parse_ns: int = 0,
 ) -> tuple[int, dict | remote.Reply | None, TgcliError | None, str]:
     """Execute one prepared command, logging invocation metadata in finally."""
-    _apply_global_defaults(args)
-    pace.reset(getattr(args, "max_runtime", None))
-    verbose_diagnostics = (
-        _enable_verbose_diagnostics() if not direct_json and args.verbose else []
-    )
-    started = time.monotonic()
-    exit_code = 1
-    error_code = None
-    error_site = error_type = None
-    retry_after = None
-    result_data: dict | remote.Reply | None = None
-    envelope: TgcliError | None = None
-    stdout_text = ""
-    try:
-        term = contextlib.nullcontext() if direct_json else _honest_termination()
-        with term:
-            with deadline.armed(args.timeout):
-                preflight.prepare(parser, args, spec)
-                data = _execute(args, spec, argv, config=config)
-            result_data = data
-            if not direct_json:
-                _emit(args, spec, data)
-            exit_code = data.exit_code if isinstance(data, remote.Reply) else 0
-    except SystemExit:
-        error_code = "USAGE"
+    with trace.activate(started_ns=started_ns, parse_ns=parse_ns) as rec:
+        lifecycle_ctx = (
+            rec.span("lifecycle") if rec is not None else contextlib.nullcontext()
+        )
+        lifecycle_ctx.__enter__()
+        with trace.span("preflight"):
+            _apply_global_defaults(args)
+            pace.reset(getattr(args, "max_runtime", None))
+            verbose_diagnostics = (
+                _enable_verbose_diagnostics()
+                if not direct_json and args.verbose
+                else []
+            )
+        started = time.monotonic()
         exit_code = 1
-        if direct_json or args.json:
-            envelope = UsageError("invalid arguments")
-    except BrokenPipeError as err:
-        if direct_json:
+        error_code = None
+        error_site = error_type = None
+        retry_after = None
+        result_data: dict | remote.Reply | None = None
+        envelope: TgcliError | None = None
+        stdout_text = ""
+        try:
+            term = contextlib.nullcontext() if direct_json else _honest_termination()
+            with term:
+                with deadline.armed(args.timeout):
+                    with trace.span("preflight"):
+                        preflight.prepare(parser, args, spec)
+                    data = _execute(args, spec, argv, config=config)
+                result_data = data
+                if not direct_json:
+                    with trace.span("emit"):
+                        _emit(args, spec, data)
+                exit_code = data.exit_code if isinstance(data, remote.Reply) else 0
+        except SystemExit:
+            error_code = "USAGE"
+            exit_code = 1
+            if direct_json or args.json:
+                envelope = UsageError("invalid arguments")
+        except BrokenPipeError as err:
+            if direct_json:
+                error_code = "RUNTIME"
+                error_site, error_type = _error_site(err), type(err).__name__
+                exit_code = 1
+                envelope = TgcliError(str(err) or type(err).__name__)
+            else:
+                _silence_stdout()
+                error_code = "BROKEN_PIPE"
+                exit_code = 0
+        except PartialFailure as err:
+            error_code = err.code
+            exit_code = err.exit_code
+            retry_after = err.cause.details.get("retry_after")
+            with trace.span("emit"):
+                if direct_json:
+                    stdout_text = output._json_line(err.data)
+                else:
+                    with _tolerate_hangup():
+                        if args.json:
+                            output.emit_json(err.data)
+                        else:
+                            output.emit_error(err, as_json=False)
+        except deadline.AlarmFired:
+            envelope = CommandTimeoutError("invocation deadline exceeded")
+            error_code = envelope.code
+            exit_code = envelope.exit_code
+        except _TerminationSignal as err:
+            error_code = "TERMINATED"
+            exit_code = 128 + err.signum
+            raise
+        except TgcliError as err:
+            error_code = err.code
+            error_site = _error_site(err)
+            exit_code = err.exit_code
+            retry_after = err.details.get("retry_after")
+            envelope = err
+        except Exception as err:
             error_code = "RUNTIME"
             error_site, error_type = _error_site(err), type(err).__name__
             exit_code = 1
-            envelope = TgcliError(str(err) or type(err).__name__)
-        else:
-            _silence_stdout()
-            error_code = "BROKEN_PIPE"
-            exit_code = 0
-    except PartialFailure as err:
-        error_code = err.code
-        exit_code = err.exit_code
-        retry_after = err.cause.details.get("retry_after")
-        if direct_json:
-            stdout_text = output._json_line(err.data)
-        else:
-            with _tolerate_hangup():
-                if args.json:
-                    output.emit_json(err.data)
-                else:
-                    output.emit_error(err, as_json=False)
-    except deadline.AlarmFired:
-        envelope = CommandTimeoutError("invocation deadline exceeded")
-        error_code = envelope.code
-        exit_code = envelope.exit_code
-    except _TerminationSignal as err:
-        error_code = "TERMINATED"
-        exit_code = 128 + err.signum
-        raise
-    except TgcliError as err:
-        error_code = err.code
-        error_site = _error_site(err)
-        exit_code = err.exit_code
-        retry_after = err.details.get("retry_after")
-        envelope = err
-    except Exception as err:
-        error_code = "RUNTIME"
-        error_site, error_type = _error_site(err), type(err).__name__
-        exit_code = 1
-        if not direct_json and args.verbose:
-            import traceback
+            if not direct_json and args.verbose:
+                import traceback
 
-            sys.stderr.write(mask_phones_in_text(traceback.format_exc()))
-        envelope = TgcliError(str(err) or type(err).__name__)
-    except BaseException as err:
-        interrupted = isinstance(err, KeyboardInterrupt)
-        error_code = "INTERRUPTED" if interrupted else "UNHANDLED"
-        exit_code = 130 if interrupted else 1
-        raise
-    finally:
-        duration_ms = int((time.monotonic() - started) * 1000)
-        if not direct_json and args.verbose:
-            _logger().debug(
-                "completed command=%s exit_code=%s duration_ms=%s",
-                args.command,
-                exit_code,
-                duration_ms,
-            )
-        if not direct_json and envelope is not None:
-            with _tolerate_hangup():
-                output.emit_error(envelope, as_json=args.json)
-        stop_reason = (
-            result_data.get("stop_reason") if isinstance(result_data, dict) else None
-        )
-        source, transport, fallback_reason = _invocation_routing(spec, result_data)
-        invocations.log_invocation(
-            command=command_path(parser, args),
-            account=args.account,
-            role=getattr(args, "session_role", None),
-            exit_code=exit_code,
-            error=error_code,
-            error_site=error_site,
-            error_type=error_type,
-            duration_ms=duration_ms,
-            retry_after=retry_after,
-            stop_reason=stop_reason,
-            source=source,
-            transport=transport,
-            fallback_reason=fallback_reason,
-        )
-        if verbose_diagnostics:
-            _restore_diagnostics(verbose_diagnostics)
-    return exit_code, result_data, envelope, stdout_text
+                sys.stderr.write(mask_phones_in_text(traceback.format_exc()))
+            envelope = TgcliError(str(err) or type(err).__name__)
+        except BaseException as err:
+            interrupted = isinstance(err, KeyboardInterrupt)
+            error_code = "INTERRUPTED" if interrupted else "UNHANDLED"
+            exit_code = 130 if interrupted else 1
+            raise
+        finally:
+            duration_ms = int((time.monotonic() - started) * 1000)
+            if not direct_json and args.verbose:
+                _logger().debug(
+                    "completed command=%s exit_code=%s duration_ms=%s",
+                    args.command,
+                    exit_code,
+                    duration_ms,
+                )
+            if not direct_json and envelope is not None:
+                with trace.span("emit"):
+                    with _tolerate_hangup():
+                        output.emit_error(envelope, as_json=args.json)
+            with trace.span("journal"):
+                stop_reason = (
+                    result_data.get("stop_reason")
+                    if isinstance(result_data, dict)
+                    else None
+                )
+                source, transport, fallback_reason = _invocation_routing(
+                    spec, result_data
+                )
+                command_name = command_path(parser, args)
+                invocations.log_invocation(
+                    command=command_name,
+                    account=args.account,
+                    role=getattr(args, "session_role", None),
+                    exit_code=exit_code,
+                    error=error_code,
+                    error_site=error_site,
+                    error_type=error_type,
+                    duration_ms=duration_ms,
+                    retry_after=retry_after,
+                    stop_reason=stop_reason,
+                    source=source,
+                    transport=transport,
+                    fallback_reason=fallback_reason,
+                )
+            lifecycle_ctx.__exit__(None, None, None)
+            if rec is not None:
+                trace.emit(
+                    rec.snapshot(
+                        command=command_name,
+                        command_class=trace.command_class_for(
+                            command_name,
+                            spec.kind,
+                            remote_clone=isinstance(result_data, remote.Reply),
+                        ),
+                        transport=transport,
+                        source=source,
+                        exit_code=exit_code,
+                        account=args.account,
+                    )
+                )
+            if verbose_diagnostics:
+                _restore_diagnostics(verbose_diagnostics)
+        return exit_code, result_data, envelope, stdout_text
 
 
 def run_parsed_json(
@@ -452,14 +500,22 @@ def main(
     argv: list[str] | None = None, *, parser: argparse.ArgumentParser | None = None
 ) -> int:
     """Run one invocation. `tg-serve` passes the parser it built once."""
+    started_ns = time.perf_counter_ns()
     parser = parser or shared_tree()
     tokens = sys.argv[1:] if argv is None else argv
     parsed = _parse(parser, tokens)
     if isinstance(parsed, int):
         return parsed
     spec = registry.lookup(parsed)
+    parse_ns = time.perf_counter_ns() - started_ns
     exit_code, _, _, _ = _run_command(
-        parsed, spec, parser, argv=tokens, direct_json=False
+        parsed,
+        spec,
+        parser,
+        argv=tokens,
+        direct_json=False,
+        started_ns=started_ns,
+        parse_ns=parse_ns,
     )
     return exit_code
 
