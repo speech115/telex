@@ -535,14 +535,24 @@ def _listen_marker(name: str, active: bool) -> Generator[None]:
         marker_path.unlink(missing_ok=True)
 
 
-def _stop_event(shutdown_event: threading.Event | None) -> threading.Event:
-    """The event that ends this run: given, or set by SIGTERM on the main thread."""
+@contextlib.contextmanager
+def _stop_event(
+    shutdown_event: threading.Event | None, *signals: int
+) -> Generator[threading.Event, None, None]:
+    """Yield the stop event and restore any process signal handlers on exit."""
     if shutdown_event is not None:
-        return shutdown_event
+        yield shutdown_event
+        return
     stop = threading.Event()
+    previous: list[tuple[int, Any]] = []
     if threading.current_thread() is threading.main_thread():
-        signal.signal(signal.SIGTERM, lambda signum, frame: stop.set())
-    return stop
+        for signum in signals:
+            previous.append((signum, signal.signal(signum, lambda _s, _f: stop.set())))
+    try:
+        yield stop
+    finally:
+        for signum, handler in previous:
+            signal.signal(signum, handler)
 
 
 def keep(
@@ -573,9 +583,9 @@ def keep(
             return KEEP_BUSY
         parser = shared_parser if shared_parser is not None else build_parser()
         path = keep_mod.socket_path(name)
-        stop = _stop_event(shutdown_event)
         keep_mod.release_path(name).unlink(missing_ok=True)
         with (
+            _stop_event(shutdown_event, signal.SIGTERM) as stop,
             _holding(account, role, updates=listener is not None) as tg,
             _listen_marker(name, listener is not None),
         ):
@@ -1239,25 +1249,25 @@ def listen(
             "listen: TGCLI_READONLY blocks archive sync, a local write; "
             "use TGCLI_NO_SEND=1 to keep Telegram writes off"
         )
-    stop = _stop_event(shutdown_event)
     mark = keep_mod.fingerprint()
     lock = session.session_path(account, role).with_suffix(".lock")
-    while keep_mod.fingerprint() == mark and not stop.is_set():
-        code = keep(
-            account.alias,
-            role,
-            math.inf,
-            listener,
-            shared_parser=shared_parser,
-            shutdown_event=stop,
-        )
-        if code != KEEP_BUSY:
-            if stop.is_set() or keep_mod.fingerprint() != mark:
-                break
-            _let_borrower_in(lock)
-        elif keep_mod.alive(name):
-            keep_mod.release_path(name).touch()
-        stop.wait(LISTEN_RETRY_SECONDS)
+    with _stop_event(shutdown_event, signal.SIGTERM) as stop:
+        while keep_mod.fingerprint() == mark and not stop.is_set():
+            code = keep(
+                account.alias,
+                role,
+                math.inf,
+                listener,
+                shared_parser=shared_parser,
+                shutdown_event=stop,
+            )
+            if code != KEEP_BUSY:
+                if stop.is_set() or keep_mod.fingerprint() != mark:
+                    break
+                _let_borrower_in(lock)
+            elif keep_mod.alive(name):
+                keep_mod.release_path(name).touch()
+            stop.wait(LISTEN_RETRY_SECONDS)
     return 0
 
 
@@ -1325,70 +1335,69 @@ def daemon(
             fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return KEEP_BUSY
-        stop = shutdown_event if shutdown_event is not None else threading.Event()
-        if threading.current_thread() is threading.main_thread():
-            signal.signal(signal.SIGTERM, lambda signum, frame: stop.set())
-            signal.signal(signal.SIGINT, lambda signum, frame: stop.set())
-        mark = keep_mod.fingerprint()
-        parser = build_parser()
-        workers: dict[str, threading.Thread] = {}
-        worker_started: dict[str, str] = {}
-        worker_restarts: dict[str, int] = {}
-        from tgcli import events as events_mod
+        with _stop_event(shutdown_event, signal.SIGTERM, signal.SIGINT) as stop:
+            mark = keep_mod.fingerprint()
+            parser = build_parser()
+            workers: dict[str, threading.Thread] = {}
+            worker_started: dict[str, str] = {}
+            worker_restarts: dict[str, int] = {}
+            from tgcli import events as events_mod
 
-        bus = events_mod.EventBus()
-        last_shim_meta: str | None = None
-        with _DAEMON_ERRORS_LOCK:
-            for key_entry in [k for k in _DAEMON_WORKER_ERRORS if k[0] == role]:
-                _DAEMON_WORKER_ERRORS.pop(key_entry, None)
-        with _own_loop("tg-daemon-loop"), output.thread_local_streams():
-            loop.run(bus.start_unix())
-            try:
-                while not stop.is_set() and keep_mod.fingerprint() == mark:
-                    try:
-                        config = load_config()
-                    except TgcliError as exc:
-                        output.note(f"daemon: config error: {exc}")
-                    else:
-                        last_shim_meta = _write_shim_meta(config, last_shim_meta)
-                        for account in config.accounts.values():
-                            if stop.is_set():
-                                break
-                            existing = workers.get(account.alias)
-                            if (
-                                existing is not None and existing.is_alive()
-                            ) or not session.session_path(account, role).is_file():
-                                continue
-                            if existing is not None:
-                                worker_restarts[account.alias] = (
-                                    worker_restarts.get(account.alias, 0) + 1
+            bus = events_mod.EventBus()
+            last_shim_meta: str | None = None
+            with _DAEMON_ERRORS_LOCK:
+                for key_entry in [k for k in _DAEMON_WORKER_ERRORS if k[0] == role]:
+                    _DAEMON_WORKER_ERRORS.pop(key_entry, None)
+            with _own_loop("tg-daemon-loop"), output.thread_local_streams():
+                loop.run(bus.start_unix())
+                try:
+                    while not stop.is_set() and keep_mod.fingerprint() == mark:
+                        try:
+                            config = load_config()
+                        except TgcliError as exc:
+                            output.note(f"daemon: config error: {exc}")
+                        else:
+                            last_shim_meta = _write_shim_meta(config, last_shim_meta)
+                            for account in config.accounts.values():
+                                if stop.is_set():
+                                    break
+                                existing = workers.get(account.alias)
+                                if (
+                                    existing is not None and existing.is_alive()
+                                ) or not session.session_path(account, role).is_file():
+                                    continue
+                                if existing is not None:
+                                    worker_restarts[account.alias] = (
+                                        worker_restarts.get(account.alias, 0) + 1
+                                    )
+                                worker_started[account.alias] = datetime.now(
+                                    UTC
+                                ).isoformat(timespec="seconds")
+                                workers[account.alias] = thread = threading.Thread(
+                                    target=_run_daemon_account,
+                                    args=(account.alias, role),
+                                    kwargs={
+                                        "clone_sync": clone_sync
+                                        or account.alias in clone_sync_accounts,
+                                        "shared_parser": parser,
+                                        "event_bus": bus,
+                                        "shutdown_event": stop,
+                                    },
+                                    name=f"tg-daemon-{account.alias}",
+                                    daemon=True,
                                 )
-                            worker_started[account.alias] = datetime.now(UTC).isoformat(
-                                timespec="seconds"
-                            )
-                            workers[account.alias] = thread = threading.Thread(
-                                target=_run_daemon_account,
-                                args=(account.alias, role),
-                                kwargs={
-                                    "clone_sync": clone_sync
-                                    or account.alias in clone_sync_accounts,
-                                    "shared_parser": parser,
-                                    "event_bus": bus,
-                                    "shutdown_event": stop,
-                                },
-                                name=f"tg-daemon-{account.alias}",
-                                daemon=True,
-                            )
-                            thread.start()
-                    _write_daemon_health(role, workers, worker_started, worker_restarts)
-                    stop.wait(DAEMON_SCAN_SECONDS)
-                stop.set()
-                for thread in workers.values():
-                    thread.join(timeout=10)
-            finally:
-                with contextlib.suppress(OSError):
-                    keep_mod.daemon_health_path(role).unlink(missing_ok=True)
-                loop.run(bus.close())
+                                thread.start()
+                        _write_daemon_health(
+                            role, workers, worker_started, worker_restarts
+                        )
+                        stop.wait(DAEMON_SCAN_SECONDS)
+                    stop.set()
+                    for thread in workers.values():
+                        thread.join(timeout=10)
+                finally:
+                    with contextlib.suppress(OSError):
+                        keep_mod.daemon_health_path(role).unlink(missing_ok=True)
+                    loop.run(bus.close())
     return 0
 
 

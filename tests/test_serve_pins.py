@@ -466,6 +466,10 @@ def test_listen_lends_the_session_after_each_keep(env, monkeypatch):
 
 
 def test_daemon_notes_config_errors_and_keeps_scanning(env, monkeypatch, capsys):
+    import signal
+
+    prev_sigint = signal.getsignal(signal.SIGINT)
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
     stop = threading.Event()
     calls: list[int] = []
 
@@ -479,6 +483,13 @@ def test_daemon_notes_config_errors_and_keeps_scanning(env, monkeypatch, capsys)
 
     assert serve.daemon(shutdown_event=stop) == 0
 
+    assert signal.getsignal(signal.SIGINT) is prev_sigint
+    assert signal.getsignal(signal.SIGTERM) is prev_sigterm
+    with serve._stop_event(None, signal.SIGINT, signal.SIGTERM) as managed_stop:
+        assert signal.getsignal(signal.SIGINT) is not prev_sigint
+        assert not managed_stop.is_set()
+    assert signal.getsignal(signal.SIGINT) is prev_sigint
+    assert signal.getsignal(signal.SIGTERM) is prev_sigterm
     assert len(calls) == 2
     assert "daemon: config error: broken toml" in capsys.readouterr().err
 
