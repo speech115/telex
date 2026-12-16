@@ -122,7 +122,9 @@ def _has_libssl_ige() -> bool:
     if sys.platform == "darwin":
         release = platform.mac_ver()[0]
         parts = [int(p) for p in release.split(".") if p.isdigit()]
-        if len(parts) >= 2 and (parts[0] > 10 or (parts[0] == 10 and parts[1] > 14)):
+        if len(parts) < 2:
+            return False
+        if parts[0] > 10 or (parts[0] == 10 and parts[1] > 14):
             lib = (
                 ctypes.util.find_library("libssl.46")
                 or ctypes.util.find_library("libssl.44")

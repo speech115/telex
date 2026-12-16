@@ -288,6 +288,8 @@ def cmd_probe(args: argparse.Namespace) -> int:
 
 def cmd_shim_parity(args: argparse.Namespace) -> int:
     _reject_forbidden(args.account)
+    if args.samples < 1:
+        raise SystemExit("--samples must be >= 1")
     tg_shim = args.shim_binary or _installed_tg_shim()
     tg_py = args.py_binary or _installed_tg_py()
     argv = list(args.tg_args)
