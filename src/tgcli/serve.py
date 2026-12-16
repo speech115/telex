@@ -27,6 +27,7 @@ import json
 import math
 import os
 import select
+import selectors
 import signal
 import socket
 import sqlite3
@@ -168,6 +169,24 @@ def _handle_request(
     )
 
 
+def _resolve_request_cwd(args: argparse.Namespace, cwd: object) -> None:
+    """Resolve relative file path flags against the caller's cwd without chdir."""
+    if not isinstance(cwd, str) or not cwd or not os.path.isabs(cwd):
+        return
+    for attr in ("file", "photo", "output"):
+        val = getattr(args, attr, None)
+        if isinstance(val, str) and val and not os.path.isabs(val):
+            setattr(args, attr, os.path.join(cwd, val))
+        elif isinstance(val, list):
+            resolved = [
+                os.path.join(cwd, item)
+                if isinstance(item, str) and item and not os.path.isabs(item)
+                else item
+                for item in val
+            ]
+            setattr(args, attr, resolved)
+
+
 def _fast_invoke_kept_json(
     argv: list[str],
     parser: argparse.ArgumentParser,
@@ -176,7 +195,7 @@ def _fast_invoke_kept_json(
     config: Config | None = None,
     raw: bool = False,
 ) -> dict | None:
-    """Direct execution path for kept `--json` reads inside `tg-serve`."""
+    """Direct execution path for `--json` commands inside `tg-serve`."""
     if cli.HELP_TOKENS.intersection(argv):
         return None
     if parsed is None:
@@ -184,11 +203,7 @@ def _fast_invoke_kept_json(
             parsed = _quiet_parse(parser, argv)
         except SystemExit:
             return None
-    if (
-        command_path(parser, parsed) not in keep_mod.SERVED_READS
-        or not getattr(parsed, "json", False)
-        or getattr(parsed, "verbose", False)
-    ):
+    if not getattr(parsed, "json", False) or getattr(parsed, "verbose", False):
         return None
     spec = registry.lookup(parsed)
     if spec.emit == "none":
@@ -218,7 +233,13 @@ def invoke(
         output.redirect_stderr(err),
         output.redirect_stdin(io.StringIO(stdin)),
     ):
-        code = cli.main(argv, parser=parser)
+        if parsed is not None and not stdin:
+            spec = registry.lookup(parsed)
+            code, _, _, _ = cli._run_command(
+                parsed, spec, parser, argv=argv, config=config, direct_json=False
+            )
+        else:
+            code = cli.main(argv, parser=parser)
     return {"exit_code": code, "stdout": out.getvalue(), "stderr": err.getvalue()}
 
 
@@ -327,7 +348,12 @@ def _parse_for_serve(
         parsed = _quiet_parse(parser, argv)
     except (SystemExit, TgcliError):
         return None, False
-    return parsed, command_path(parser, parsed) in keep_mod.SERVED_READS
+    cmd = command_path(parser, parsed)
+    spec = registry.COMMANDS.get(cmd)
+    is_read = cmd in keep_mod.SERVED_READS or (
+        spec is not None and spec.kind in ("read", "local-read")
+    )
+    return parsed, is_read
 
 
 def serve(
@@ -357,7 +383,10 @@ def serve(
         with scope:
             if handle is _DEFAULT_HANDLE:
                 reply = _handle_request(
-                    request_obj, prefix, parser, parsed_argv=parsed_argv
+                    request_obj,
+                    prefix,
+                    parser,
+                    parsed_argv=parsed_argv,
                 )
             else:
                 reply = handle(line, prefix, parser)
@@ -432,9 +461,10 @@ _KEEPER_LIMITS: threading.local = threading.local()
 def _keeper_limits(
     offline_slots: threading.Semaphore | None,
     on_kept: Callable[[], None] | None,
+    rw: _RWGate | None = None,
 ) -> Generator[None]:
     prev = getattr(_KEEPER_LIMITS, "current", None)
-    _KEEPER_LIMITS.current = (offline_slots, on_kept)
+    _KEEPER_LIMITS.current = (offline_slots, on_kept, rw)
     try:
         yield
     finally:
@@ -605,6 +635,7 @@ class _Keeper:
         self.idle_mono = self.mono
         self.in_flight = 0
         self.offline_slots = threading.BoundedSemaphore(WARM_OFFLINE_MAX_WORKERS)
+        self.rw = _RWGate()
         self.stopping = threading.Event()
         self.wake_r, self.wake_w = os.pipe()
         self.tick_thread: threading.Thread | None = None
@@ -728,7 +759,7 @@ class _Keeper:
             with (
                 loop.cancellable() as token,
                 _cancel_on_hangup(conn, token),
-                _keeper_limits(self.offline_slots, self._touch_kept),
+                _keeper_limits(self.offline_slots, self._touch_kept, self.rw),
             ):
                 return answer(request, self.parser, self.name, self.mark)
         except KeyboardInterrupt:
@@ -1389,39 +1420,99 @@ def _hung_up(conn: socket.socket) -> bool:
         conn.setblocking(True)
 
 
+class _HangupMonitor:
+    """Single shared selector thread watching in-flight client sockets for hangup."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._selector = selectors.DefaultSelector()
+        self._wake_r, self._wake_w = os.pipe()
+        os.set_blocking(self._wake_r, False)
+        os.set_blocking(self._wake_w, False)
+        self._selector.register(self._wake_r, selectors.EVENT_READ, data=None)
+        self._entries: dict[int, tuple[socket.socket, loop.CancelToken]] = {}
+        self._thread = threading.Thread(
+            target=self._loop, name="tg-keep-hangup", daemon=True
+        )
+        self._thread.start()
+
+    def _wake(self) -> None:
+        with contextlib.suppress(OSError):
+            os.write(self._wake_w, b"w")
+
+    def register(self, conn: socket.socket, token: loop.CancelToken) -> int | None:
+        try:
+            fd = conn.fileno()
+        except OSError:
+            return None
+        if fd < 0:
+            return None
+        with self._lock:
+            self._entries[fd] = (conn, token)
+            with contextlib.suppress(KeyError, ValueError, OSError):
+                self._selector.unregister(fd)
+            try:
+                self._selector.register(fd, selectors.EVENT_READ, data=fd)
+            except (ValueError, OSError):
+                self._entries.pop(fd, None)
+                return None
+        self._wake()
+        return fd
+
+    def unregister(self, fd: int | None) -> None:
+        if fd is None:
+            return
+        with self._lock:
+            self._entries.pop(fd, None)
+            with contextlib.suppress(KeyError, ValueError, OSError):
+                self._selector.unregister(fd)
+        self._wake()
+
+    def _loop(self) -> None:
+        while True:
+            try:
+                events = self._selector.select(timeout=1.0)
+            except (OSError, ValueError):
+                continue
+            for key, _ in events:
+                if key.data is None:
+                    with contextlib.suppress(OSError):
+                        os.read(self._wake_r, 4096)
+                    continue
+                fd = int(key.data)
+                with self._lock:
+                    entry = self._entries.pop(fd, None)
+                    with contextlib.suppress(KeyError, ValueError, OSError):
+                        self._selector.unregister(fd)
+                if entry is not None:
+                    conn, token = entry
+                    with contextlib.suppress(OSError):
+                        conn.recv(1, socket.MSG_DONTWAIT)
+                    token.cancel()
+
+
+_HANGUP_MONITOR_LOCK = threading.Lock()
+_HANGUP_MONITOR: _HangupMonitor | None = None
+
+
+def _hangup_monitor() -> _HangupMonitor:
+    global _HANGUP_MONITOR
+    if _HANGUP_MONITOR is None:
+        with _HANGUP_MONITOR_LOCK:
+            if _HANGUP_MONITOR is None:
+                _HANGUP_MONITOR = _HangupMonitor()
+    return _HANGUP_MONITOR
+
+
 @contextlib.contextmanager
 def _cancel_on_hangup(conn: socket.socket, token: loop.CancelToken) -> Generator[None]:
-    """Cancel this request's loop task when its caller closes the socket.
-
-    The caller sends nothing after its request, so a read that returns is
-    the caller closing: it was interrupted, killed, or ran out of its
-    `--timeout`. Cancelling the per-request token turns into KeyboardInterrupt
-    only on this worker thread, so sibling kept reads continue undisturbed
-    and this request's journal row says INTERRUPTED.
-    """
-    done = threading.Event()
-    guard = threading.Lock()
-
-    def watch() -> None:
-        try:
-            conn.recv(1)
-        except OSError:
-            pass
-        with guard:
-            if not done.is_set():
-                token.cancel()
-
-    conn.settimeout(None)
-    watcher = threading.Thread(target=watch, name="tg-keep-watch", daemon=True)
-    watcher.start()
+    """Cancel this request's loop task when its caller closes the socket."""
+    monitor = _hangup_monitor()
+    fd = monitor.register(conn, token)
     try:
         yield
     finally:
-        with guard:
-            done.set()
-        with contextlib.suppress(OSError):
-            conn.shutdown(socket.SHUT_RD)
-        watcher.join(timeout=1)
+        monitor.unregister(fd)
 
 
 def _read_request(conn: socket.socket) -> object:
@@ -1465,13 +1556,18 @@ def answer(
     if any(env.get(n) != os.environ.get(n) for n in keep_mod.SHARED_ENV):
         return _DECLINED, False
     limits = getattr(_KEEPER_LIMITS, "current", None)
-    offline_slots, on_kept = limits if limits is not None else (None, None)
+    if limits is not None:
+        offline_slots, on_kept, rw = limits
+    else:
+        offline_slots, on_kept, rw = None, None, None
     transport = "shim" if request.get("transport") == "shim" else "keeper"
+    req_cwd = request.get("cwd")
     with env_mod.override(env), invocations.use_transport(transport):
         matched = _parse_kept(parser, argv, name)
         if matched is None:
             return _DECLINED, False
         parsed, config, cmd = matched
+        _resolve_request_cwd(parsed, req_cwd)
         if cmd in keep_mod.WARM_OFFLINE:
             if offline_slots is not None and not offline_slots.acquire(blocking=False):
                 return _DECLINED, False
@@ -1481,17 +1577,26 @@ def answer(
                 )
                 if fast is not None:
                     return fast, False
-                return invoke(argv, parser), False
+                return invoke(argv, parser, parsed=parsed, config=config), False
             finally:
                 if offline_slots is not None:
                     offline_slots.release()
+        is_write = cmd in keep_mod.WARM_WRITES
+        gate = (
+            (rw.write() if is_write else rw.read())
+            if rw is not None
+            else contextlib.nullcontext()
+        )
         if on_kept is not None:
             on_kept()
         try:
-            fast = _fast_invoke_kept_json(argv, parser, parsed=parsed, config=config)
-            if fast is not None:
-                return fast, False
-            return invoke(argv, parser), False
+            with gate:
+                fast = _fast_invoke_kept_json(
+                    argv, parser, parsed=parsed, config=config
+                )
+                if fast is not None:
+                    return fast, False
+                return invoke(argv, parser, parsed=parsed, config=config), False
         finally:
             if on_kept is not None:
                 on_kept()
@@ -1503,12 +1608,12 @@ def _parse_kept(
     try:
         args = _quiet_parse(parser, argv)
         cmd = command_path(parser, args)
-        if cmd not in keep_mod.SERVED_READS:
+        if cmd not in keep_mod.SERVED_COMMANDS:
             return None
         config = load_config()
         if remote.clone_host(registry.lookup(args), config) is not None:
             return None
-        if cmd in keep_mod.KEPT:
+        if cmd in keep_mod.KEPT or cmd in keep_mod.WARM_WRITES:
             account = resolve_account(config, getattr(args, "account", None))
             if (
                 keep_mod.key(account.session, getattr(args, "session_role", None))

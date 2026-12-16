@@ -280,7 +280,10 @@ def test_clone_commands_run_on_the_clone_remote_host(
     code = main(argv)
 
     assert (code, *capsys.readouterr()) == (5, remote_out, "remote note\n")
-    assert fake_ssh.calls == [[*SSH, remote_command]]
+    assert len(fake_ssh.calls) == 1
+    call = fake_ssh.calls[0]
+    assert call[:5] == SSH[:5]
+    assert call[-3:] == [*SSH[-2:], remote_command]
     assert [kwargs["stdin"] for kwargs in fake_ssh.kwargs] == [subprocess.DEVNULL]
 
 

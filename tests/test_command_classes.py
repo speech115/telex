@@ -170,21 +170,38 @@ def test_kept_commands_match_registry_keep_mode_and_native_shim():
     assert c_flags == set(keep._VALUE_FLAGS)
     for cmd in keep.KEPT - py_single:
         group, sub = cmd.split()
-        assert f'strcmp(command, "{group}")' in shim_src
-        assert f'strcmp(subcommand, "{sub}")' in shim_src
+        assert (
+            f'strcmp(cmd, "{group}")' in shim_src
+            or f'strcmp(command, "{group}")' in shim_src
+        )
+        assert (
+            f'strcmp(sub, "{sub}")' in shim_src
+            or f'strcmp(subcommand, "{sub}")' in shim_src
+        )
+
+    def _c_pair_set(body: str) -> set[str]:
+        found: set[str] = set()
+        for m in re.finditer(
+            r'if\s*\(strcmp\(cmd,\s*"([^"]+)"\)\s*==\s*0\)\s*return true;', body
+        ):
+            found.add(m.group(1))
+        for m in re.finditer(
+            r'if\s*\(strcmp\(cmd,\s*"([^"]+)"\)\s*==\s*0\)\s*\{([^}]+)\}', body
+        ):
+            group, block = m.group(1), m.group(2)
+            for sub in re.findall(r'strcmp\(sub,\s*"([^"]+)"\)', block):
+                found.add(f"{group} {sub}")
+        return found
+
+    assert _c_pair_set(_c_body("is_kept_multi(")) == keep.KEPT - py_single
 
     assert keep.WARM_OFFLINE <= set(COMMANDS)
     assert all(COMMANDS[key].kind == "local-read" for key in keep.WARM_OFFLINE)
-    warm_body = _c_body("is_warm_offline(")
-    c_warm: set[str] = set()
-    for m in re.finditer(
-        r'if\s*\(strcmp\(cmd,\s*"([^"]+)"\)\s*==\s*0\)\s*return true;', warm_body
-    ):
-        c_warm.add(m.group(1))
-    for m in re.finditer(
-        r'if\s*\(strcmp\(cmd,\s*"([^"]+)"\)\s*==\s*0\)\s*\{([^}]+)\}', warm_body
-    ):
-        group, block = m.group(1), m.group(2)
-        for sub in re.findall(r'strcmp\(sub,\s*"([^"]+)"\)', block):
-            c_warm.add(f"{group} {sub}")
-    assert c_warm == set(keep.WARM_OFFLINE)
+    assert _c_pair_set(_c_body("is_warm_offline(")) == set(keep.WARM_OFFLINE)
+
+    assert keep.WARM_WRITES <= set(COMMANDS)
+    assert all(
+        COMMANDS[key].kind == "write" and COMMANDS[key].needs == "network"
+        for key in keep.WARM_WRITES
+    )
+    assert _c_pair_set(_c_body("is_warm_write(")) == set(keep.WARM_WRITES)

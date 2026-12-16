@@ -68,8 +68,19 @@ static bool buf_append_char(Buf *b, char c) {
 
 static bool buf_append_json_str(Buf *b, const char *s, size_t n) {
     if (!buf_append_char(b, '"')) return false;
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)s[i];
+    size_t i = 0;
+    while (i < n) {
+        size_t start = i;
+        while (i < n) {
+            unsigned char c = (unsigned char)s[i];
+            if (c < 0x20 || c == '"' || c == '\\') break;
+            i++;
+        }
+        if (i > start) {
+            if (!buf_append_bytes(b, s + start, i - start)) return false;
+        }
+        if (i >= n) break;
+        unsigned char c = (unsigned char)s[i++];
         switch (c) {
             case '"':
                 if (!buf_append_bytes(b, "\\\"", 2)) return false;
@@ -92,15 +103,12 @@ static bool buf_append_json_str(Buf *b, const char *s, size_t n) {
             case '\t':
                 if (!buf_append_bytes(b, "\\t", 2)) return false;
                 break;
-            default:
-                if (c < 0x20) {
-                    char esc[7];
-                    snprintf(esc, sizeof(esc), "\\u%04x", c);
-                    if (!buf_append_bytes(b, esc, 6)) return false;
-                } else {
-                    if (!buf_append_char(b, (char)c)) return false;
-                }
+            default: {
+                char esc[7];
+                snprintf(esc, sizeof(esc), "\\u%04x", c);
+                if (!buf_append_bytes(b, esc, 6)) return false;
                 break;
+            }
         }
     }
     return buf_append_char(b, '"');
@@ -164,6 +172,7 @@ typedef struct {
     const char *role;
     double wait_sec;
     bool warm_offline;
+    bool warm_write;
     bool ok;
 } Target;
 
@@ -174,9 +183,26 @@ static bool is_kept_single(const char *cmd) {
            strcmp(cmd, "info") == 0 || strcmp(cmd, "resolve") == 0;
 }
 
+static bool is_kept_multi(const char *cmd, const char *sub) {
+    if (!sub) return false;
+    if (strcmp(cmd, "media") == 0) {
+        return strcmp(sub, "manifest") == 0;
+    }
+    if (strcmp(cmd, "invite") == 0) {
+        return strcmp(sub, "list") == 0;
+    }
+    if (strcmp(cmd, "members") == 0) {
+        return strcmp(sub, "list") == 0 || strcmp(sub, "requests") == 0;
+    }
+    return false;
+}
+
 static bool is_subcommand_group(const char *cmd) {
     return strcmp(cmd, "media") == 0 || strcmp(cmd, "accounts") == 0 ||
-           strcmp(cmd, "clone") == 0 || strcmp(cmd, "archive") == 0;
+           strcmp(cmd, "clone") == 0 || strcmp(cmd, "archive") == 0 ||
+           strcmp(cmd, "chat") == 0 || strcmp(cmd, "invite") == 0 ||
+           strcmp(cmd, "members") == 0 || strcmp(cmd, "dialog") == 0 ||
+           strcmp(cmd, "bot") == 0 || strcmp(cmd, "profile") == 0;
 }
 
 static bool is_warm_offline(const char *cmd, const char *sub) {
@@ -191,6 +217,42 @@ static bool is_warm_offline(const char *cmd, const char *sub) {
     if (strcmp(cmd, "archive") == 0) {
         return strcmp(sub, "status") == 0 || strcmp(sub, "search") == 0 ||
                strcmp(sub, "read") == 0 || strcmp(sub, "list") == 0;
+    }
+    return false;
+}
+
+static bool is_warm_write(const char *cmd, const char *sub) {
+    if (strcmp(cmd, "send") == 0) return true;
+    if (strcmp(cmd, "edit") == 0) return true;
+    if (strcmp(cmd, "delete") == 0) return true;
+    if (strcmp(cmd, "forward") == 0) return true;
+    if (strcmp(cmd, "react") == 0) return true;
+    if (strcmp(cmd, "pin") == 0) return true;
+    if (strcmp(cmd, "vote") == 0) return true;
+    if (!sub) return false;
+    if (strcmp(cmd, "bot") == 0) {
+        return strcmp(sub, "click") == 0;
+    }
+    if (strcmp(cmd, "profile") == 0) {
+        return strcmp(sub, "set") == 0;
+    }
+    if (strcmp(cmd, "dialog") == 0) {
+        return strcmp(sub, "mark-read") == 0 || strcmp(sub, "mark-unread") == 0 ||
+               strcmp(sub, "mute") == 0 || strcmp(sub, "pin") == 0 ||
+               strcmp(sub, "archive") == 0;
+    }
+    if (strcmp(cmd, "chat") == 0) {
+        return strcmp(sub, "join") == 0 || strcmp(sub, "leave") == 0 ||
+               strcmp(sub, "create") == 0 || strcmp(sub, "edit") == 0;
+    }
+    if (strcmp(cmd, "invite") == 0) {
+        return strcmp(sub, "create") == 0 || strcmp(sub, "revoke") == 0;
+    }
+    if (strcmp(cmd, "members") == 0) {
+        return strcmp(sub, "add") == 0 || strcmp(sub, "ban") == 0 ||
+               strcmp(sub, "unban") == 0 || strcmp(sub, "admin-set") == 0 ||
+               strcmp(sub, "admin-revoke") == 0 || strcmp(sub, "approve") == 0 ||
+               strcmp(sub, "reject") == 0;
     }
     return false;
 }
@@ -261,13 +323,15 @@ static Target parse_target(int argc, char **argv) {
     bool is_media_manifest =
         command && strcmp(command, "media") == 0 && subcommand &&
         strcmp(subcommand, "manifest") == 0;
+    bool kept = command && (is_kept_single(command) || is_kept_multi(command, subcommand));
     bool warm_offline = command && is_warm_offline(command, subcommand);
-    if (!command ||
-        (!is_kept_single(command) && !is_media_manifest && !warm_offline)) {
+    bool warm_write = command && is_warm_write(command, subcommand);
+    if (!command || (!kept && !warm_offline && !warm_write)) {
         return t;
     }
 
     t.warm_offline = warm_offline;
+    t.warm_write = warm_write;
     if (warm_offline) {
         double wait = 2.0;
         if (timeout_str) {
@@ -513,8 +577,11 @@ static bool parse_json_string(const char **pp, Buf *out) {
                     return false;
             }
         } else {
-            if (out && !buf_append_char(out, *p)) return false;
-            p++;
+            const char *start = p;
+            while (*p && *p != '"' && *p != '\\') p++;
+            if (out && p > start) {
+                if (!buf_append_bytes(out, start, (size_t)(p - start))) return false;
+            }
         }
     }
     if (*p != '"') return false;
@@ -810,6 +877,11 @@ static int try_fast_path(
     }
     if (!buf_append_str(&req, "},\"fingerprint\":")) goto fail_req;
     if (!buf_append_json_str(&req, fp, strlen(fp))) goto fail_req;
+    char cwd_buf[PATH_MAX];
+    if (getcwd(cwd_buf, sizeof(cwd_buf)) != NULL && cwd_buf[0] != '\0') {
+        if (!buf_append_str(&req, ",\"cwd\":")) goto fail_req;
+        if (!buf_append_json_str(&req, cwd_buf, strlen(cwd_buf))) goto fail_req;
+    }
     if (!buf_append_str(&req, ",\"transport\":\"shim\"}\n")) goto fail_req;
 
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -870,6 +942,16 @@ static int try_fast_path(
         } else {
             close(fd);
             free(resp.data);
+            if (t.warm_write) {
+                const char *msg = has_json_flag(argc, argv)
+                    ? "{\"error\":{\"code\":\"RUNTIME\",\"message\":\"keeper connection dropped after write was sent; not retrying\"}}\n"
+                    : "error: keeper connection dropped after write was sent; not retrying\n";
+                if (has_json_flag(argc, argv)) {
+                    (void)write_all(STDOUT_FILENO, msg, strlen(msg), NULL);
+                }
+                (void)write_all(STDERR_FILENO, msg, strlen(msg), NULL);
+                return 1;
+            }
             *fallback_reason = "recv_failed";
             return -1;
         }
@@ -878,6 +960,16 @@ static int try_fast_path(
 
     if (!resp.data || resp.len == 0) {
         free(resp.data);
+        if (t.warm_write) {
+            const char *msg = has_json_flag(argc, argv)
+                ? "{\"error\":{\"code\":\"RUNTIME\",\"message\":\"keeper closed connection after write was sent; not retrying\"}}\n"
+                : "error: keeper closed connection after write was sent; not retrying\n";
+            if (has_json_flag(argc, argv)) {
+                (void)write_all(STDOUT_FILENO, msg, strlen(msg), NULL);
+            }
+            (void)write_all(STDERR_FILENO, msg, strlen(msg), NULL);
+            return 1;
+        }
         *fallback_reason = "empty_reply";
         return -1;
     }
@@ -888,6 +980,16 @@ static int try_fast_path(
     if (!parsed || reply.declined || !reply.has_exit_code) {
         free(reply.out_buf.data);
         free(reply.err_buf.data);
+        if (t.warm_write && (!parsed || (!reply.declined && !reply.has_exit_code))) {
+            const char *msg = has_json_flag(argc, argv)
+                ? "{\"error\":{\"code\":\"RUNTIME\",\"message\":\"invalid keeper reply after write was sent; not retrying\"}}\n"
+                : "error: invalid keeper reply after write was sent; not retrying\n";
+            if (has_json_flag(argc, argv)) {
+                (void)write_all(STDOUT_FILENO, msg, strlen(msg), NULL);
+            }
+            (void)write_all(STDERR_FILENO, msg, strlen(msg), NULL);
+            return 1;
+        }
         *fallback_reason = (!parsed || !reply.has_exit_code) ? "bad_reply" : "declined";
         return -1;
     }

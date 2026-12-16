@@ -17,6 +17,7 @@ from tgcli.state_paths import (
 _ACTIVE_TRANSPORT: ContextVar[str | None] = ContextVar(
     "tgcli_active_transport", default=None
 )
+_ENSURED_DIRS: set[str] = set()
 
 
 @contextmanager
@@ -74,11 +75,17 @@ def log_invocation(
         "transport": transport,
         "fallback_reason": fallback_reason,
     }
-    path = state_dir() / "invocations.jsonl"
+    root = state_dir()
+    path = root / "invocations.jsonl"
     try:
-        ensure_state_dir()
+        root_key = str(root)
+        needs_check = root_key not in _ENSURED_DIRS or not path.exists()
+        if needs_check:
+            ensure_state_dir()
+            _ENSURED_DIRS.add(root_key)
         with open_private_append(path) as handle:
-            restrict_file(path)
+            if needs_check:
+                restrict_file(path)
             handle.write(
                 json.dumps(
                     {key: value for key, value in entry.items() if value is not None}
@@ -86,4 +93,5 @@ def log_invocation(
                 + "\n"
             )
     except OSError as exc:
+        _ENSURED_DIRS.discard(str(root))
         note(f"warning: invocation journal not written: {exc}")

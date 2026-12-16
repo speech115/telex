@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from itertools import chain
 from pathlib import Path
 
-from tgcli import atomic, safety, session, state_paths
+from tgcli import atomic, safety, session_paths, state_paths
 from tgcli.config import (
     Account,
     Config,
@@ -32,7 +32,7 @@ def show_account(config: Config, alias: str) -> dict:
     account = config.accounts.get(alias)
     if account is None:
         raise NotFoundError(f"unknown account alias: {alias!r}")
-    path = session.session_path(account)
+    path = session_paths.session_path(account)
     bak = Path(str(path) + ".bak")
     exists = path.is_file()
     bytes_count: int | None = None
@@ -42,14 +42,14 @@ def show_account(config: Config, alias: str) -> dict:
         bytes_count = stat.st_size
         modified = datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat()
     roles = []
-    for role_name in session.list_roles(account):
-        role_path = session.session_path(account, role=role_name)
+    for role_name in session_paths.list_roles(account):
+        role_path = session_paths.session_path(account, role=role_name)
         roles.append(
             {
                 "name": role_name,
                 "session": str(role_path),
                 "exists": role_path.is_file(),
-                "locked": session.lock_held(role_path) is True,
+                "locked": session_paths.lock_held(role_path) is True,
                 "authorized": None,
             }
         )
@@ -60,7 +60,7 @@ def show_account(config: Config, alias: str) -> dict:
         "exists": exists,
         "bytes": bytes_count,
         "modified": modified,
-        "locked": session.lock_held(path) is True,
+        "locked": session_paths.lock_held(path) is True,
         "backup": str(bak) if bak.is_file() else None,
         "authorized": None,
         "roles": roles,
@@ -142,9 +142,9 @@ def remove_account(
             "edit default_account in config first"
         )
     account = config.accounts[alias]
-    path = session.session_path(account)
+    path = session_paths.session_path(account)
     bak = Path(str(path) + ".bak")
-    role_paths = session.role_session_files(account)
+    role_paths = session_paths.role_session_files(account)
     state_paths.ensure_state_dir("sessions")
     with _lock_sessions((path, *chain.from_iterable(role_paths.values()))):
         session_existed = path.is_file()
@@ -204,10 +204,12 @@ def _remove_late_roles(
     """Roles a concurrent login promoted after the first scan. Scanning again
     once the config block is gone pairs with the login's own config re-check
     after it promotes: whichever runs second sees the other's write."""
+    from tgcli import session
+
     known_paths = set(chain.from_iterable(known.values()))
     late = {
         role: [role_path for role_path in role_paths if role_path not in known_paths]
-        for role, role_paths in session.role_session_files(account).items()
+        for role, role_paths in session_paths.role_session_files(account).items()
     }
     late = {role: role_paths for role, role_paths in late.items() if role_paths}
     if not late:
@@ -250,7 +252,7 @@ def _remove_role(
     account = config.accounts[alias]
     paths = [
         role_path
-        for name, role_paths in session.role_session_files(account).items()
+        for name, role_paths in session_paths.role_session_files(account).items()
         if name.casefold() == role.casefold()
         for role_path in role_paths
     ]
@@ -275,6 +277,8 @@ def _lock_sessions(paths: Iterable[Path]) -> Generator[None]:
     """Hold every session's lock. On a case-insensitive filesystem two role
     spellings share one lock file, and a second flock on it from this
     process would report it busy, so a lock already held is not taken twice."""
+    from tgcli import session
+
     held: list[Path] = []
     with ExitStack() as locks:
         for path in paths:

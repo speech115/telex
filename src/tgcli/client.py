@@ -174,6 +174,17 @@ def _enforce_entity_allowed(obj: Any) -> None:
             safety.enforce_peer_allowed(utils.get_peer_id(obj))
 
 
+_MUTATION_SAFE: ContextVar[bool] = ContextVar("tgcli_mutation_safe", default=False)
+
+
+def set_mutation_safe(active: bool):
+    return _MUTATION_SAFE.set(active)
+
+
+def reset_mutation_safe(token) -> None:
+    _MUTATION_SAFE.reset(token)
+
+
 class Client(TelegramClient):
     _cached_me: types.User | None = None
     _cooldown_path: Path | None = None
@@ -199,7 +210,8 @@ class Client(TelegramClient):
                         retry_after=left,
                     )
         req_name = type(request).__name__
-        if self._request_retries != 0:
+        no_resend = _MUTATION_SAFE.get() or self._request_retries == 0
+        if not no_resend:
             tracked = [*cids, functions.InvokeWithoutUpdatesRequest.CONSTRUCTOR_ID]
             before = {cid: self._flood_waited_requests.get(cid) for cid in tracked}
             started = time.time()

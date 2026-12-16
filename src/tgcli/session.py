@@ -12,10 +12,19 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
 from tgcli import __version__, keep, pace, trace
-from tgcli.config import Account, validate_role_name
+from tgcli.config import Account
 from tgcli.errors import ConfigError
 from tgcli.output import note
-from tgcli.state_paths import create_private, ensure_state_dir, restrict_file, state_dir
+from tgcli.session_paths import (
+    _role_stem as _role_stem,
+    list_roles as list_roles,
+    lock_file_held as lock_file_held,
+    lock_held as lock_held,
+    role_session_files as role_session_files,
+    session_label as session_label,
+    session_path as session_path,
+)
+from tgcli.state_paths import create_private, ensure_state_dir, restrict_file
 
 if TYPE_CHECKING:
     from telethon import TelegramClient
@@ -29,119 +38,6 @@ def _client_factory() -> Any:
     from tgcli.client import Client as real_client
 
     return real_client
-
-
-def _role_stem(account: Account, role: str) -> str:
-    """``<session>@<role>`` stem, reusing an on-disk casefold match when present."""
-    validate_role_name(role)
-    wanted = f"{account.session}@{role}".casefold()
-    directory = state_dir() / "sessions"
-    if directory.is_dir():
-        for path in directory.glob("*.session"):
-            if path.stem.casefold() == wanted:
-                return path.stem
-    return f"{account.session}@{role}"
-
-
-def session_path(account: Account, role: str | None = None) -> Path:
-    if role is None:
-        stem = account.session
-    else:
-        stem = _role_stem(account, role)
-    sessions_dir = state_dir() / "sessions"
-    path = sessions_dir / f"{stem}.session"
-    if path.resolve().parent != sessions_dir.resolve():
-        raise ConfigError(
-            f"session {stem!r} would resolve outside the sessions directory"
-        )
-    return path
-
-
-def list_roles(account: Account) -> list[str]:
-    """Role names authorized beside the primary, sorted case-insensitively."""
-    directory = state_dir() / "sessions"
-    if not directory.is_dir():
-        return []
-    prefix = f"{account.session}@".casefold()
-    roles: list[str] = []
-    for path in directory.glob("*.session"):
-        stem = path.stem
-        if stem.casefold().startswith(prefix) and "@" in stem:
-            roles.append(stem.split("@", 1)[1])
-    roles.sort(key=str.casefold)
-    return roles
-
-
-def role_session_files(account: Account) -> dict[str, list[Path]]:
-    """Every role's `.session` paths, including a role left with only its
-    `.session.bak`: a promote interrupted between moving the old session to
-    the backup and installing the new one leaves just the backup, which is
-    still a full-access key. A case-sensitive filesystem can hold one logical
-    role under several spellings of the account or the role; each is a key,
-    so a role maps to all of them, keyed by its first spelling."""
-    directory = state_dir() / "sessions"
-    if not directory.is_dir():
-        return {}
-    prefix = f"{account.session}@".casefold()
-    spelling: dict[str, str] = {}
-    found: dict[str, list[Path]] = {}
-    files = [*directory.glob("*.session"), *directory.glob("*.session.bak")]
-    for path in sorted(files):
-        name = path.name.removesuffix(".bak")
-        stem = name.removesuffix(".session")
-        if not stem.casefold().startswith(prefix):
-            continue
-        role = spelling.setdefault(
-            stem.split("@", 1)[1].casefold(), stem.split("@", 1)[1]
-        )
-        paths = found.setdefault(role, [])
-        if directory / name not in paths:
-            paths.append(directory / name)
-    return dict(sorted(found.items(), key=lambda item: item[0].casefold()))
-
-
-def session_label(account: Account, role: str | None = None) -> str:
-    if role is None:
-        return account.session
-    return _role_stem(account, role)
-
-
-def lock_file_held(lock_path: Path) -> bool | None:
-    """Probe whether another process holds `lock_path` right now.
-
-    Tries LOCK_EX|LOCK_NB and releases immediately on success — never waits,
-    never keeps the lock. Returns None when the probe is impossible (the lock
-    path cannot be opened): `accounts show` reports that as not locked, while
-    `doctor` treats an unprobeable lock as unhealthy — callers decide.
-    """
-    try:
-        handle = lock_path.open("w")
-    except OSError:
-        return None
-    try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        fcntl.flock(handle, fcntl.LOCK_UN)
-        return False
-    except BlockingIOError:
-        return True
-    finally:
-        handle.close()
-
-
-def lock_held(session_file: Path) -> bool | None:
-    """Probe whether another process holds this session's lock. Side-effect
-    aware: a missing session is never locked and creates no lock file
-    (the CLI contract), because opening the lock path would create it.
-
-    A held flock with no session file at all (a login in flight) is a
-    different question; this one stays scoped to "does this account's
-    session look locked".
-    """
-    if not session_file.is_file():
-        return False
-    if keep.alive(session_file.stem.casefold()):
-        return False
-    return lock_file_held(session_file.with_suffix(".lock"))
 
 
 BUSY_WAIT_SECONDS = 120.0
@@ -301,8 +197,11 @@ def _mutation_lock_for(tg: Any) -> asyncio.Lock:
 @asynccontextmanager
 async def mutation_safe_scope(tg: Any, *, lock: asyncio.Lock | None = None):
     """Serialize mutation-safe retry suppression on a shared client."""
+    from tgcli import client as client_mod
+
     guard = lock if lock is not None else _mutation_lock_for(tg)
     async with guard:
+        token = client_mod.set_mutation_safe(True)
         prev_retries = getattr(tg, "_request_retries", None)
         prev_flood = getattr(tg, "flood_sleep_threshold", None)
         prev_call = vars(tg).get("_call")
@@ -313,6 +212,7 @@ async def mutation_safe_scope(tg: Any, *, lock: asyncio.Lock | None = None):
         try:
             yield tg
         finally:
+            client_mod.reset_mutation_safe(token)
             if prev_retries is not None:
                 tg._request_retries = prev_retries
             if prev_flood is not None:

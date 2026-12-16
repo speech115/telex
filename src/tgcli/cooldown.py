@@ -11,14 +11,22 @@ from typing import cast
 
 from tgcli import atomic, state_paths
 
+_CACHE: dict[Path, tuple[int, int, dict[str, float]]] = {}
+
 
 def cooldown_path(session_stem: str) -> Path:
     return state_paths.state_dir() / "cooldowns" / f"{session_stem}.json"
 
 
 def _load(path: Path) -> dict[str, float]:
-    if not path.is_file():
+    try:
+        st = path.stat()
+    except OSError:
+        _CACHE.pop(path, None)
         return {}
+    cached = _CACHE.get(path)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
@@ -33,6 +41,7 @@ def _load(path: Path) -> dict[str, float]:
             and not isinstance(value, bool)
         ):
             loaded[key] = float(value)
+    _CACHE[path] = (st.st_mtime_ns, st.st_size, loaded)
     return loaded
 
 
@@ -40,10 +49,11 @@ def remaining(
     path: Path, constructor_id: int, *, now: float | None = None
 ) -> int | None:
     """Whole seconds left on a recorded cooldown for ``constructor_id``."""
-    if not path.is_file():
+    data = _load(path)
+    if not data:
         return None
     current = time.time() if now is None else now
-    deadline = _load(path).get(str(constructor_id))
+    deadline = data.get(str(constructor_id))
     if deadline is None or deadline <= current:
         return None
     return max(math.ceil(deadline - current), 1)
@@ -51,12 +61,13 @@ def remaining(
 
 def active_cooldowns(path: Path, *, now: float | None = None) -> dict[str, int]:
     """Every active cooldown on ``path`` as ``{constructor_id: remaining_seconds}``."""
-    if not path.is_file():
+    data = _load(path)
+    if not data:
         return {}
     current = time.time() if now is None else now
     return {
         key: max(math.ceil(deadline - current), 1)
-        for key, deadline in _load(path).items()
+        for key, deadline in data.items()
         if deadline > current
     }
 
@@ -73,6 +84,7 @@ def record(
     state_paths.ensure_parent_dir(path)
     atomic.replace_text(path, json.dumps(data, sort_keys=True))
     state_paths.restrict_file(path)
+    _CACHE.pop(path, None)
 
 
 def request_constructor_id(request: object) -> int | None:
