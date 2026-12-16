@@ -164,18 +164,25 @@ def test_chatref_resolve_input_uses_peer_index_without_network(config_env) -> No
         async def get_input_entity(self, ref):
             raise AssertionError(f"should not call network for {ref!r}")
 
-    peer = asyncio.run(chatref.resolve_input(_NoNetClient(), "@elena_v"))
-    assert isinstance(peer, types.InputPeerUser)
-    assert peer.user_id == 303
-    assert peer.access_hash == 999
-
     peer_id = asyncio.run(chatref.resolve_input(_NoNetClient(), "303"))
     assert isinstance(peer_id, types.InputPeerUser)
     assert peer_id.user_id == 303
+    assert peer_id.access_hash == 999
 
-    peer_phone = asyncio.run(chatref.resolve_input(_NoNetClient(), "+79995556677"))
-    assert isinstance(peer_phone, types.InputPeerUser)
-    assert peer_phone.user_id == 303
+    class _MustHitNet:
+        _tgcli_session_name = "main"
+
+        def __init__(self):
+            self.seen: list[object] = []
+
+        async def get_input_entity(self, ref):
+            self.seen.append(ref)
+            return types.InputPeerUser(user_id=303, access_hash=999)
+
+    net = _MustHitNet()
+    asyncio.run(chatref.resolve_input(net, "@elena_v"))
+    asyncio.run(chatref.resolve_input(net, "+79995556677"))
+    assert net.seen == ["@elena_v", "+79995556677"]
 
 
 def test_bare_username_not_shadowed_and_stale_duplicate_name_rejected(
@@ -324,3 +331,51 @@ def test_partial_dialog_sync_and_stranger_exclusion_and_phone_matching(
     assert cli.main(["--json", "contacts", "--dialogs"]) == 0
     all_out = json.loads(capsys.readouterr().out)
     assert 7 not in [c["id"] for c in all_out["contacts"]]
+
+
+def test_reassigned_phone_and_tme_username_verification_and_truncation_flag(
+    config_env, monkeypatch, capsys
+) -> None:
+    from datetime import UTC, datetime
+
+    from tgcli.commands import contacts as contacts_cmd
+
+    old_owner = types.User(
+        id=1, access_hash=10, first_name="OldOwner", phone="79991234567", contact=True
+    )
+    old_owner_no_phone = types.User(
+        id=1, access_hash=10, first_name="OldOwner", phone=None, contact=False
+    )
+    new_owner = types.User(
+        id=2, access_hash=20, first_name="NewOwner", phone="79991234567", contact=True
+    )
+    peer_index.record_entity("main", old_owner)
+    peer_index.record_entity("main", new_owner)
+    assert peer_index.lookup_row("main", "+79991234567") is None
+
+    peer_index.record_entity("main", old_owner_no_phone)
+    found = peer_index.lookup_row("main", "+79991234567")
+    assert found is not None and int(found["peer_id"]) == 2
+
+    assert peer_index.lookup_username("t.me/alice_u/123") == "alice_u"
+    assert peer_index.lookup_username("t.me/@alice_u") == "alice_u"
+
+    monkeypatch.setattr(contacts_cmd, "_DIALOGS_SYNC_LIMIT", 2)
+    dlgs = [
+        SimpleNamespace(
+            id=10 + i,
+            name=f"U{i}",
+            entity=types.User(id=10 + i, access_hash=i, first_name=f"U{i}"),
+            unread_count=0,
+            is_group=False,
+            is_channel=False,
+            date=datetime(2026, 1, 1, tzinfo=UTC),
+            message=None,
+            dialog=None,
+        )
+        for i in range(3)
+    ]
+    make_session_fake(monkeypatch, _ContactsFake([], dialogs=dlgs))
+    assert cli.main(["--json", "contacts", "--dialogs", "--limit", "50"]) == 0
+    trunc = json.loads(capsys.readouterr().out)
+    assert trunc["more"] is True

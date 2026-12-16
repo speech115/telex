@@ -222,6 +222,8 @@ def entity_to_row(
     now: float | None = None,
 ) -> dict[str, Any] | None:
     """Project a Telethon entity into an index row without importing Telethon."""
+    if getattr(entity, "min", False):
+        return None
     ids = _marked_id_for_entity(entity)
     if ids is None:
         return None
@@ -240,11 +242,13 @@ def entity_to_row(
         )
     username = getattr(entity, "username", None)
     phone = norm_phone(getattr(entity, "phone", None))
-    contact_flag = (
-        bool(is_contact)
-        if is_contact is not None
-        else bool(getattr(entity, "contact", False))
-    )
+    contact_attr = getattr(entity, "contact", None)
+    if is_contact is not None:
+        contact_val: int | None = 1 if is_contact else 0
+    elif isinstance(contact_attr, bool):
+        contact_val = 1 if contact_attr else 0
+    else:
+        contact_val = None
     return {
         "peer_id": peer_id,
         "entity_id": entity_id,
@@ -255,7 +259,7 @@ def entity_to_row(
         "username": str(username) if username else None,
         "username_norm": norm_text(str(username)) if username else None,
         "phone": phone,
-        "is_contact": 1 if contact_flag else 0,
+        "is_contact": contact_val,
         "is_bot": 1 if getattr(entity, "bot", False) else 0,
         "in_dialogs": 1 if in_dialogs else 0,
         "last_message_at": last_message_at,
@@ -268,10 +272,10 @@ def upsert_peers(
     rows: Sequence[dict[str, Any]],
     *,
     mark_synced: str | None = None,
-    contacts_hash: int | None = None,
     self_peer_id: int | None = None,
     replace_contacts: bool = False,
     replace_dialogs: bool = False,
+    preserve_contact: bool = False,
 ) -> None:
     """Upsert peer rows and optional sync timestamps in one WAL transaction."""
     now = time.time()
@@ -279,6 +283,11 @@ def upsert_peers(
         conn = _open_rw(session_name)
     except (OSError, sqlite3.Error):
         return
+    is_contact_expr = (
+        "MAX(peers.is_contact, excluded.is_contact)"
+        if preserve_contact
+        else "excluded.is_contact"
+    )
     try:
         with conn:
             if replace_contacts:
@@ -287,15 +296,15 @@ def upsert_peers(
                 conn.execute("UPDATE peers SET in_dialogs = 0 WHERE in_dialogs = 1")
             if rows:
                 conn.executemany(
-                    """
+                    f"""
                     INSERT INTO peers (
                         peer_id, entity_id, access_hash, kind, name, name_norm,
                         username, username_norm, phone, is_contact, is_bot,
                         in_dialogs, last_message_at, updated_at
                     ) VALUES (
                         :peer_id, :entity_id, :access_hash, :kind, :name, :name_norm,
-                        :username, :username_norm, :phone, :is_contact, :is_bot,
-                        :in_dialogs, :last_message_at, :updated_at
+                        :username, :username_norm, :phone, COALESCE(:is_contact, 0),
+                        :is_bot, :in_dialogs, :last_message_at, :updated_at
                     )
                     ON CONFLICT(peer_id) DO UPDATE SET
                         entity_id = excluded.entity_id,
@@ -311,11 +320,8 @@ def upsert_peers(
                         END,
                         username = excluded.username,
                         username_norm = excluded.username_norm,
-                        phone = COALESCE(excluded.phone, peers.phone),
-                        is_contact = CASE
-                            WHEN excluded.is_contact = 1 THEN 1
-                            ELSE peers.is_contact
-                        END,
+                        phone = excluded.phone,
+                        is_contact = {is_contact_expr},
                         is_bot = excluded.is_bot,
                         in_dialogs = MAX(peers.in_dialogs, excluded.in_dialogs),
                         last_message_at = COALESCE(
@@ -329,12 +335,6 @@ def upsert_peers(
                 conn.execute(
                     "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
                     (f"{mark_synced}_synced_at", str(now)),
-                )
-            if contacts_hash is not None:
-                conn.execute(
-                    "INSERT OR REPLACE INTO meta(key, value) "
-                    "VALUES ('contacts_hash', ?)",
-                    (str(contacts_hash),),
                 )
             if self_peer_id is not None:
                 conn.execute(
@@ -380,6 +380,7 @@ def record_dialogs_entities(
             mark_synced="dialogs" if mark_synced else None,
             self_peer_id=self_id,
             replace_dialogs=mark_synced,
+            preserve_contact=True,
         )
 
 
@@ -495,7 +496,8 @@ def search_contacts(
             "SELECT peer_id, entity_id, kind, name, name_norm, username, "
             "username_norm, phone, is_contact, is_bot, in_dialogs, last_message_at "
             f"FROM peers WHERE {where} "
-            "ORDER BY is_contact DESC, last_message_at DESC, name_norm ASC"
+            "ORDER BY is_contact DESC, COALESCE(last_message_at, '') DESC, "
+            "name_norm ASC, peer_id ASC"
         ).fetchall()
     except sqlite3.Error:
         return None
@@ -538,6 +540,12 @@ def _parse_lookup_key(ref: str | int) -> tuple[str, Any]:
     if _VALID_USERNAME_RE.fullmatch(stripped):
         return "username", norm_text(stripped)
     return "name", norm_text(stripped)
+
+
+def lookup_username(ref: str | int) -> str | None:
+    """Return the normalized username key if `_parse_lookup_key` treats ref as one."""
+    kind, key = _parse_lookup_key(ref)
+    return str(key) if kind == "username" and key else None
 
 
 def lookup_row(
@@ -585,11 +593,15 @@ def lookup_row(
                 (key, cutoff),
             ).fetchone()
         elif kind == "phone":
-            row = conn.execute(
-                "SELECT * FROM peers WHERE phone = ? AND updated_at >= ? "
-                "ORDER BY updated_at DESC LIMIT 1",
-                (key, cutoff),
-            ).fetchone()
+            matches = conn.execute(
+                "SELECT * FROM peers WHERE phone = ? LIMIT 2",
+                (key,),
+            ).fetchall()
+            row = (
+                matches[0]
+                if len(matches) == 1 and float(matches[0]["updated_at"]) >= cutoff
+                else None
+            )
         else:
             matches = conn.execute(
                 "SELECT * FROM peers WHERE name_norm = ? LIMIT 2",
@@ -666,12 +678,12 @@ def try_command(
     raw_ref = args.ref if command == "resolve" else args.chat
     kind, key = _parse_lookup_key(raw_ref)
     if kind == "id" and key in denied:
-        raise PolicyError(f"peer {key} is denied by safety policy")
+        raise PolicyError(f"peer {key} is blocked by safety policy")
     row = lookup_row(account.session, raw_ref)
     if row is None:
         return None
     if int(row["peer_id"]) in denied:
-        raise PolicyError(f"peer {row['peer_id']} is denied by safety policy")
+        raise PolicyError(f"peer {row['peer_id']} is blocked by safety policy")
     _LAST_INDEX_HIT.set(True)
     if command == "resolve":
         return row_to_resolve_result(row)

@@ -8,7 +8,7 @@ from telethon.tl import functions
 
 from tgcli import peer_index, safety
 
-_DIALOGS_SYNC_LIMIT = 200
+_DIALOGS_SYNC_LIMIT = 500
 
 
 async def fetch_contacts(
@@ -37,6 +37,7 @@ async def fetch_contacts(
     combined: dict[int, dict[str, Any]] = {
         int(row["peer_id"]): row for row in contact_rows
     }
+    truncated_dialogs = False
     if include_dialogs:
         seen_dialogs: list[tuple[Any, str | None]] = []
         async for dialog in tg.iter_dialogs(limit=_DIALOGS_SYNC_LIMIT + 1):
@@ -47,6 +48,7 @@ async def fetch_contacts(
                 )
                 seen_dialogs.append((entity, last_at))
         complete = len(seen_dialogs) <= _DIALOGS_SYNC_LIMIT
+        truncated_dialogs = not complete
         capped = seen_dialogs[:_DIALOGS_SYNC_LIMIT]
         peer_index.record_dialogs_entities(
             account_session, capped, mark_synced=complete
@@ -70,19 +72,18 @@ async def fetch_contacts(
 
     ordered = sorted(
         combined.values(),
-        key=lambda row: (
-            0 if row["is_contact"] else 1,
-            "" if not row["last_message_at"] else "",
-            row["name_norm"] or "",
-        ),
+        key=lambda row: (row["name_norm"] or "", int(row["peer_id"])),
     )
     ordered.sort(key=lambda row: row["last_message_at"] or "", reverse=True)
     ordered.sort(key=lambda row: 0 if row["is_contact"] else 1)
 
-    return peer_index.filter_contact_rows(
+    result = peer_index.filter_contact_rows(
         ordered,
         query,
         limit=limit,
         denied=safety.denied_peers(),
         source="live",
     )
+    if truncated_dialogs:
+        result["more"] = True
+    return result

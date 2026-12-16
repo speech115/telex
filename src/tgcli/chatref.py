@@ -153,13 +153,11 @@ async def _cached_peers(tg, ref) -> list[tuple[Any, Callable[[Any], bool]]]:
         if isinstance(ref, int) and ref < 0 and await _input_peer_id(tg, peer) != ref:
             return []
         return [(peer, lambda entity: True)]
-    indexed = _indexed_input_peer(tg, ref)
-    if indexed is not None:
-        parsed_username, is_invite = (
-            utils.parse_username(ref) if isinstance(ref, str) else (None, False)
-        )
-        username = parsed_username if parsed_username and not is_invite else None
-        return [(indexed, _with_username(username))]
+    username = peer_index.lookup_username(ref)
+    if username is not None:
+        indexed = _indexed_input_peer(tg, ref)
+        if indexed is not None:
+            return [(indexed, _with_username(username))]
     session = getattr(tg, "session", None)
     if session is None:
         return []
@@ -197,7 +195,10 @@ async def resolve_input(
             peer = utils.get_input_peer(entity)
         except TypeError:
             peer = None
-    if peer is None:
+    if peer is None and (
+        isinstance(ref, int)
+        or (isinstance(ref, str) and ref.strip().casefold() in ("me", "self"))
+    ):
         peer = _indexed_input_peer(tg, ref)
     if peer is None:
         peer = await tg.get_input_entity(ref)

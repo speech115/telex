@@ -185,9 +185,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Search cached contacts and dialogs with --live fallback",
         parents=[global_flags],
     )
-    p_contacts.add_argument(
-        "query", nargs="?", help="name, @username, or phone substring"
-    )
+    p_contacts.add_argument("query", nargs="?", help="name, @username, or exact phone")
     p_contacts.add_argument("--limit", type=int, default=50)
     p_contacts.add_argument(
         "--dialogs",
