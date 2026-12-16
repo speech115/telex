@@ -98,3 +98,18 @@ def connect_readonly_sqlite(path: Path, *, timeout: float = 2.0) -> sqlite3.Conn
     )
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def connect_private_sqlite(path: Path, *, timeout: float = 2.0) -> sqlite3.Connection:
+    """Open or create a private 0600 SQLite DB with WAL mode and Row factory."""
+    import sqlite3
+
+    ensure_parent_dir(path)
+    create_private(path)
+    conn = sqlite3.connect(str(path), timeout=timeout)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute(f"PRAGMA busy_timeout={int(timeout * 1000)}")
+    restrict_file(path)
+    return conn

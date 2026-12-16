@@ -12,7 +12,7 @@ from typing import Any
 from telethon import utils
 from telethon.tl import types
 
-from tgcli import safety
+from tgcli import peer_index, safety
 from tgcli.client import cached_peers, has_username
 from tgcli.errors import PolicyError
 from tgcli.tg_errors import unless_refused
@@ -113,6 +113,34 @@ async def resolve_with[T](
     return entity, (await fetch(entity))[0]
 
 
+def _input_peer_from_row(row: dict[str, Any]) -> types.TLObject | None:
+    kind = row["kind"]
+    entity_id = int(row["entity_id"])
+    access_hash = row.get("access_hash")
+    if kind in ("user", "bot"):
+        if access_hash is None:
+            return None
+        return types.InputPeerUser(user_id=entity_id, access_hash=int(access_hash))
+    if kind == "channel" or int(row["peer_id"]) <= -1000000000000:
+        if access_hash is None:
+            return None
+        return types.InputPeerChannel(
+            channel_id=entity_id, access_hash=int(access_hash)
+        )
+    return types.InputPeerChat(chat_id=entity_id)
+
+
+def _indexed_input_peer(tg: Any, ref: int | str) -> types.TLObject | None:
+    session_name = getattr(tg, "_tgcli_session_name", None)
+    if not session_name:
+        return None
+    row = peer_index.lookup_row(session_name, ref, require_access_hash=True)
+    if row is None:
+        return None
+    safety.enforce_peer_allowed(int(row["peer_id"]))
+    return _input_peer_from_row(row)
+
+
 async def _cached_peers(tg, ref) -> list[tuple[Any, Callable[[Any], bool]]]:
     if isinstance(ref, int) or ref.lower() in ("me", "self"):
         if not hasattr(tg, "get_input_entity"):
@@ -123,6 +151,12 @@ async def _cached_peers(tg, ref) -> list[tuple[Any, Callable[[Any], bool]]]:
         if isinstance(ref, int) and ref < 0 and await _input_peer_id(tg, peer) != ref:
             return []
         return [(peer, lambda entity: True)]
+    indexed = _indexed_input_peer(tg, ref)
+    if indexed is not None:
+        username = (
+            ref.lstrip("@") if isinstance(ref, str) and ref.startswith("@") else None
+        )
+        return [(indexed, _with_username(username))]
     session = getattr(tg, "session", None)
     if session is None:
         return []
@@ -160,6 +194,8 @@ async def resolve_input(
             peer = utils.get_input_peer(entity)
         except TypeError:
             peer = None
+    if peer is None:
+        peer = _indexed_input_peer(tg, ref)
     if peer is None:
         peer = await tg.get_input_entity(ref)
     if isinstance(peer, types.TLObject):

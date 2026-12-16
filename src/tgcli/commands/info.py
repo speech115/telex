@@ -1,7 +1,7 @@
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
-from tgcli import chatref
+from tgcli import chatref, peer_index
 from tgcli.errors import NotFoundError
 
 
@@ -44,8 +44,14 @@ def _info_from_entity(entity, chat: str) -> dict:
     }
 
 
-async def fetch_info(tg, chat: str) -> dict:
+async def fetch_info(tg, chat: str, *, account_session: str | None = None) -> dict:
     entity = await _entity(tg, chat)
+    if account_session:
+        peer_index.record_entity(
+            account_session,
+            entity,
+            is_self=chat.strip().casefold() in ("me", "self"),
+        )
     return _info_from_entity(entity, chat)
 
 
@@ -104,7 +110,7 @@ def _capabilities(entity) -> dict[str, bool | None]:
     }
 
 
-async def fetch_info_full(tg, chat: str) -> dict:
+async def fetch_info_full(tg, chat: str, *, account_session: str | None = None) -> dict:
     async def fetch(peer):
         if isinstance(peer, types.InputPeerChannel):
             response = await tg(functions.channels.GetFullChannelRequest(channel=peer))
@@ -127,6 +133,12 @@ async def fetch_info_full(tg, chat: str) -> dict:
         entity, full = await chatref.resolve_with(tg, chat, fetch)
     except (ValueError, telethon_errors.ChannelPrivateError):
         raise NotFoundError(f"dialog not found: {chat!r}") from None
+    if account_session:
+        peer_index.record_entity(
+            account_session,
+            entity,
+            is_self=chat.strip().casefold() in ("me", "self"),
+        )
     base = _info_from_entity(entity, chat)
     return {
         **base,

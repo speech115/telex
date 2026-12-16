@@ -3,7 +3,7 @@
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
-from tgcli import chatref, safety
+from tgcli import chatref, peer_index, safety
 from tgcli.errors import NotFoundError
 
 
@@ -61,7 +61,7 @@ def _entity_from_resolved_peer(response):
     return next((item for item in pool if item.id == wanted_id), None)
 
 
-async def resolve(tg, ref: str) -> dict:
+async def resolve(tg, ref: str, *, account_session: str | None = None) -> dict:
     stripped = ref.lstrip()
     if _is_phone(stripped):
         phone = stripped[1:]
@@ -75,9 +75,17 @@ async def resolve(tg, ref: str) -> dict:
         marked = chatref.marked_peer_id(entity)
         if marked is not None:
             safety.enforce_peer_allowed(marked)
+        if account_session:
+            peer_index.record_entity(account_session, entity)
         return {"peer": peer_to_dict(entity)}
     try:
         entity = await chatref.resolve(tg, ref)
     except (ValueError, telethon_errors.ChannelPrivateError):
         raise NotFoundError(f"dialog not found: {ref!r}") from None
+    if account_session:
+        peer_index.record_entity(
+            account_session,
+            entity,
+            is_self=stripped.casefold() in ("me", "self"),
+        )
     return {"peer": peer_to_dict(entity)}

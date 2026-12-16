@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 KEPT = frozenset(
     {
+        "contacts",
         "dialogs",
         "inbox",
         "read",
