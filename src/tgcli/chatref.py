@@ -81,20 +81,25 @@ async def resolve(tg, chat):
     return entity
 
 
-def _entity_from_row(row: dict[str, Any]) -> types.TLObject:
+def _entity_from_row(row: dict[str, Any], *, is_self: bool = False) -> types.TLObject:
     kind = row["kind"]
     entity_id = int(row["entity_id"])
     access_hash = row.get("access_hash")
     name = str(row.get("name") or "")
     username = row.get("username")
     if kind in ("user", "bot"):
+        parts = name.split(" ", 1) if name else []
+        first_name = parts[0] if parts else None
+        last_name = parts[1] if len(parts) > 1 else None
         return types.User(
             id=entity_id,
             access_hash=int(access_hash) if access_hash is not None else 0,
-            first_name=name or None,
+            first_name=first_name,
+            last_name=last_name,
             username=username,
             bot=bool(row.get("is_bot")),
             contact=bool(row.get("is_contact")),
+            is_self=is_self,
         )
     if kind == "channel" or int(row["peer_id"]) <= -1000000000000:
         return types.Channel(
@@ -133,29 +138,41 @@ def _indexed_entity_and_peer(
     input_peer = _input_peer_from_row(row)
     if input_peer is None:
         return None
-    return _entity_from_row(row), input_peer
+    cached_me = getattr(tg, "_cached_me", None)
+    me_id = marked_peer_id(cached_me) if cached_me is not None else None
+    is_self = (isinstance(ref, str) and ref.strip().casefold() in ("me", "self")) or (
+        me_id is not None and peer_id == me_id
+    )
+    if not is_self:
+        self_row = peer_index.lookup_row(session_name, "me")
+        if self_row is not None and int(self_row["peer_id"]) == peer_id:
+            is_self = True
+    return _entity_from_row(row, is_self=is_self), input_peer
 
 
 async def resolve_peer_fast(tg: Any, chat: str | int) -> tuple[Any, Any]:
-    """Resolve `(entity, input_peer)` in 0 RPCs from fresh peer_index, else live.
+    """Resolve `(entity, input_peer)` in 0 RPCs for immutable ids/me, else live.
 
-    Falls back to `resolve` + `resolve_input` on miss and records the resolved
-    entity into `peer_index` so subsequent calls hit 0 RPCs.
+    Mutable handles (`@username`, bare usernames, display names) always go
+    through live `resolve` so writes never target a reassigned handle.
     """
     ref = parse(chat) if isinstance(chat, str) else chat
     if isinstance(ref, int):
         safety.enforce_peer_allowed(ref)
-    if isinstance(ref, str) and ref.strip().casefold() in ("me", "self"):
-        cached_me = getattr(tg, "_cached_me", None)
-        if cached_me is not None:
-            safety.enforce_peer_allowed(marked_peer_id(cached_me))
-            return cached_me, types.InputPeerSelf()
-    hit = _indexed_entity_and_peer(tg, ref)
-    if hit is not None:
-        entity, peer = hit
-        if isinstance(ref, str) and ref.strip().casefold() in ("me", "self"):
-            return entity, types.InputPeerSelf()
-        return entity, peer
+    is_self_ref = isinstance(ref, str) and ref.strip().casefold() in ("me", "self")
+    cached_me = getattr(tg, "_cached_me", None)
+    if cached_me is not None and (
+        is_self_ref or (isinstance(ref, int) and marked_peer_id(cached_me) == ref)
+    ):
+        safety.enforce_peer_allowed(marked_peer_id(cached_me))
+        return cached_me, types.InputPeerSelf()
+    if isinstance(ref, int) or is_self_ref:
+        hit = _indexed_entity_and_peer(tg, ref)
+        if hit is not None:
+            entity, peer = hit
+            if is_self_ref or getattr(entity, "is_self", False):
+                return entity, types.InputPeerSelf()
+            return entity, peer
     entity = await resolve(tg, chat)
     peer = await resolve_input(
         tg, chat, expected_peer_id=marked_peer_id(entity), entity=entity
@@ -165,7 +182,7 @@ async def resolve_peer_fast(tg: Any, chat: str | int) -> tuple[Any, Any]:
         peer_index.record_entity(
             session_name,
             entity,
-            is_self=isinstance(ref, str) and ref.strip().casefold() in ("me", "self"),
+            is_self=is_self_ref or bool(getattr(entity, "is_self", False)),
         )
     return entity, peer
 

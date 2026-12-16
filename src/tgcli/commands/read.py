@@ -166,21 +166,25 @@ async def fetch_messages(
             discussion_entity, target_peer, reply_to = await resolve_discussion_target(
                 tg, base_peer, comments_of
             )
+            found = []
+            async for message in tg.iter_messages(
+                target_peer,
+                limit=limit,
+                offset_id=before_id or 0,
+                min_id=after_id or 0,
+                offset_date=until,
+                reply_to=reply_to,
+                wait_time=pace.INTERACTIVE_PAGE_WAIT,
+            ):
+                if (
+                    since is not None
+                    and message.date is not None
+                    and message.date < since
+                ):
+                    break
+                found.append(message)
         except (ValueError, telethon_errors.ChannelPrivateError):
             raise NotFoundError(f"dialog not found: {chat!r}") from None
-        found = []
-        async for message in tg.iter_messages(
-            target_peer,
-            limit=limit,
-            offset_id=before_id or 0,
-            min_id=after_id or 0,
-            offset_date=until,
-            reply_to=reply_to,
-            wait_time=pace.INTERACTIVE_PAGE_WAIT,
-        ):
-            if since is not None and message.date is not None and message.date < since:
-                break
-            found.append(message)
         entity = discussion_entity
         watermarks = None
     else:

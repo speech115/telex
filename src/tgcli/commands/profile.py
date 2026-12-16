@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -91,9 +90,10 @@ async def set_profile(
         await tg(functions.photos.UploadProfilePhotoRequest(file=uploaded))
         return ["photo"]
 
-    profile_res, username_res, photo_res = await asyncio.gather(
-        _update_profile(), _update_username(), _update_photo()
-    )
-    updated = [*profile_res, *username_res, *photo_res]
+    updated = [
+        *(await _update_profile()),
+        *(await _update_username()),
+        *(await _update_photo()),
+    ]
     safety.append_audit("profile-set-result", account, {"updated": updated})
     return {"updated": updated}

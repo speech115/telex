@@ -56,29 +56,66 @@ class _CountingClient(FakeClient):
 
 
 def test_cached_peer_writes_hit_single_rpc(config_env, monkeypatch, capsys) -> None:
+    import json
+
     alice = types.User(
-        id=101, access_hash=111, first_name="Alice", username="alice_u", contact=True
+        id=101,
+        access_hash=111,
+        first_name="Alice",
+        last_name="Smith",
+        username="alice_u",
+        contact=True,
+    )
+    bob = types.User(
+        id=202,
+        access_hash=222,
+        first_name="New",
+        username="alice_u",
+        contact=False,
+    )
+    me = types.User(
+        id=777, access_hash=777, first_name="Self", username="self_u", is_self=True
     )
     peer_index.record_entity("main", alice)
-    fake = _CountingClient(entities={"@alice_u": alice})
+    peer_index.record_entity("main", me, is_self=True)
+    fake = _CountingClient(entities={"@alice_u": bob, "alice_u": bob, "101": alice})
     make_session_fake(monkeypatch, fake)
 
-    assert cli.main(["--json", "send", "@alice_u", "hi"]) == 0
-    capsys.readouterr()
+    assert cli.main(["--json", "send", "101", "hi"]) == 0
+    sent_id = json.loads(capsys.readouterr().out)
+    assert sent_id["to"] == {"id": 101, "name": "Alice"}
     assert fake.get_entity_calls == []
     assert [type(r).__name__ for r in fake.call_requests] == ["SendMessageRequest"]
 
     fake.call_requests.clear()
-    assert cli.main(["--json", "dialog", "mark-read", "@alice_u"]) == 0
+    assert cli.main(["--json", "send", "777", "note"]) == 0
+    sent_self = json.loads(capsys.readouterr().out)
+    assert sent_self["to"] == {"id": 777, "name": "Saved Messages"}
+    assert fake.get_entity_calls == []
+
+    fake.call_requests.clear()
+    assert cli.main(["--json", "dialog", "mark-read", "101"]) == 0
     capsys.readouterr()
     assert fake.get_entity_calls == []
     assert [type(r).__name__ for r in fake.call_requests] == ["ReadHistoryRequest"]
 
     fake.call_requests.clear()
-    assert cli.main(["--json", "dialog", "pin", "@alice_u"]) == 0
+    assert cli.main(["--json", "dialog", "pin", "101"]) == 0
     capsys.readouterr()
     assert fake.get_entity_calls == []
     assert [type(r).__name__ for r in fake.call_requests] == ["ToggleDialogPinRequest"]
+
+    fake.call_requests.clear()
+    assert cli.main(["--json", "send", "@alice_u", "hi"]) == 0
+    sent_handle = json.loads(capsys.readouterr().out)
+    assert sent_handle["to"]["id"] == 202
+    assert fake.get_entity_calls == ["@alice_u"]
+
+    fake.get_entity_calls.clear()
+    assert cli.main(["--json", "send", "alice_u", "hi"]) == 0
+    sent_bare = json.loads(capsys.readouterr().out)
+    assert sent_bare["to"]["id"] == 202
+    assert fake.get_entity_calls == ["alice_u"]
 
 
 def test_read_me_skips_get_peer_dialogs_and_comments_of_skips_extra_resolve(
@@ -88,7 +125,7 @@ def test_read_me_skips_get_peer_dialogs_and_comments_of_skips_extra_resolve(
         id=777, access_hash=777, first_name="Self", username="self_u", is_self=True
     )
     chan = types.Channel(
-        id=300,
+        id=1234567890,
         title="News",
         photo=types.ChatPhotoEmpty(),
         date=datetime(2026, 12, 16, tzinfo=UTC),
@@ -131,7 +168,10 @@ def test_read_me_skips_get_peer_dialogs_and_comments_of_skips_extra_resolve(
 
     fake.call_requests.clear()
     fake.get_entity_calls.clear()
-    assert cli.main(["--json", "read", "@news_c", "--comments-of", "5", "--live"]) == 0
+    assert (
+        cli.main(["--json", "read", "-1001234567890", "--comments-of", "5", "--live"])
+        == 0
+    )
     capsys.readouterr()
     assert fake.get_entity_calls == []
     assert [type(r).__name__ for r in fake.call_requests] == [

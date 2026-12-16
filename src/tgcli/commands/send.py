@@ -376,8 +376,15 @@ async def forward_message(
     copy: bool = False,
     silent: bool = False,
 ) -> dict:
+    async def _resolve_source():
+        ent = await _entity(tg, from_chat)
+        peer = await _input_peer(
+            tg, from_chat, expected_peer_id=chatref.marked_peer_id(ent), entity=ent
+        )
+        return ent, peer
+
     (source, source_peer), (destination, destination_peer) = await asyncio.gather(
-        _resolve_target(tg, from_chat),
+        _resolve_source(),
         _resolve_target(tg, chat),
     )
     message = await tg.get_messages(source_peer, ids=message_id)
