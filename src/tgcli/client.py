@@ -285,7 +285,7 @@ class Client(TelegramClient):
             if cached is not None:
                 _enforce_entity_allowed(cached)
                 return cached
-            if _is_display_name(entity):
+            if is_display_name(entity):
                 found = await self._by_display_name(entity)
                 _enforce_entity_allowed(found)
                 return found
@@ -297,7 +297,7 @@ class Client(TelegramClient):
         cursor_bypass = id(peer) in _CURSOR_PEER_IDS.get()
         if not cursor_bypass:
             _enforce_entity_allowed(peer)
-        if isinstance(peer, str) and _is_display_name(peer):
+        if isinstance(peer, str) and is_display_name(peer):
             entity = await self._by_display_name(peer)
             if not cursor_bypass:
                 _enforce_entity_allowed(entity)
@@ -331,7 +331,7 @@ class Client(TelegramClient):
         return fresh
 
 
-def _is_display_name(ref: str) -> bool:
+def is_display_name(ref: str) -> bool:
     if utils.parse_phone(ref) or ref.lower() in ("me", "self"):
         return False
     username, is_invite = utils.parse_username(ref)
@@ -355,7 +355,7 @@ def cached_peers(
     session: Any, ref: str
 ) -> list[tuple[types.TypeInputPeer, str | None]]:
     """Peers the session file maps `ref` to, each with the username to confirm."""
-    if _is_display_name(ref):
+    if is_display_name(ref):
         return [(_input_peer(*row), None) for row in _rows_named(session, ref)]
     username, is_invite = utils.parse_username(ref)
     if not username or is_invite:

@@ -74,6 +74,96 @@ class UnknownChatClient(SendClient):
         raise ValueError(f"Cannot find any entity corresponding to {chat!r}")
 
 
+@pytest.mark.parametrize("flag", ["--readonly", "TGCLI_READONLY", "TGCLI_NO_SEND"])
+def test_send_dry_run_checks_file_without_upload(
+    config_env, monkeypatch, run_json, tmp_path, flag
+):
+    client = SendClient()
+    make_session_fake(monkeypatch, client)
+    path = tmp_path / "video.mp4"
+    path.write_bytes(b"video")
+    argv = ["send", "@alice", "--file", str(path), "--dry-run", "--timings"]
+    if flag.startswith("TGCLI_"):
+        monkeypatch.setenv(flag, "1")
+    else:
+        argv.append(flag)
+    result = run_json(argv)
+    assert result["dry_run"] is True
+    assert result["to"]["id"] == 7
+    assert result["files"] == [{"path": str(path), "size_bytes": 5}]
+    assert result["timings_ms"]["prepare"] >= 0
+    assert not client.requests and not client.upload_requests
+    assert not safety.audit_path().exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_send_username_mismatch_blocks_before_upload(
+    config_env, monkeypatch, capsys, tmp_path, dry_run
+):
+    client = SendClient()
+    make_session_fake(monkeypatch, client)
+    path = tmp_path / "video.mp4"
+    path.write_bytes(b"video")
+    argv = ["send", "@alice", "--file", str(path), "--expect-username", "bob", "--json"]
+    if dry_run:
+        argv.append("--dry-run")
+    assert main(argv) == 2
+    assert "username" in json.loads(capsys.readouterr().out)["error"]["message"]
+    assert not client.requests and not client.upload_requests
+
+
+@pytest.mark.parametrize("actual_id", [7, 8])
+def test_send_dry_run_verifies_numeric_id_and_username(
+    config_env, monkeypatch, capsys, actual_id
+):
+    class NumericClient(SendClient):
+        async def get_entity(self, chat):
+            assert chat == 7
+            return types.User(id=actual_id, first_name="Alice", username="alice")
+
+    client = NumericClient()
+    make_session_fake(monkeypatch, client)
+    code = main(
+        ["send", "7", "hi", "--dry-run", "--expect-username", "@ALICE", "--json"]
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert code == (0 if actual_id == 7 else 2)
+    if actual_id == 7:
+        assert result["to"] == {"id": 7, "name": "Alice", "username": "alice"}
+        assert "timings_ms" not in result
+    assert not client.requests and not client.upload_requests
+
+
+def test_send_dry_run_missing_file_fails_without_network(
+    config_env, monkeypatch, capsys, tmp_path
+):
+    client = SendClient()
+    make_session_fake(monkeypatch, client)
+    assert (
+        main(
+            [
+                "send",
+                "@alice",
+                "--file",
+                str(tmp_path / "missing.mp4"),
+                "--dry-run",
+                "--json",
+            ]
+        )
+        == 4
+    )
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "NOT_FOUND"
+    assert not client.requests and not client.upload_requests
+
+
+def test_send_timings_requires_dry_run(config_env, monkeypatch, capsys):
+    client = SendClient()
+    make_session_fake(monkeypatch, client)
+    assert main(["send", "@alice", "hi", "--timings", "--json"]) != 0
+    capsys.readouterr()
+    assert not client.requests and not client.upload_requests
+
+
 class AlreadySentClient(SendClient):
     """An earlier attempt was delivered: Telegram refuses the reused random_id."""
 

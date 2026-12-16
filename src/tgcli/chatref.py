@@ -13,7 +13,7 @@ from telethon import utils
 from telethon.tl import types
 
 from tgcli import safety
-from tgcli.client import cached_peers, has_username
+from tgcli.client import cached_peers, has_username, is_display_name
 from tgcli.errors import PolicyError
 from tgcli.tg_errors import unless_refused
 
@@ -78,6 +78,31 @@ async def resolve(tg, chat):
     if isinstance(ref, int) and ref < 0:
         if actual is not None and actual != ref:
             raise ValueError("resolved peer does not match the marked dialog id")
+    return entity
+
+
+async def resolve_send(tg, chat: str):
+    ref = parse(chat)
+    if isinstance(ref, int):
+        entity = await resolve(tg, ref)
+        if marked_peer_id(entity) != ref:
+            raise PolicyError("recipient ID does not match requested ID")
+        return entity
+    if not is_display_name(ref):
+        return await resolve(tg, ref)
+    session = getattr(tg, "session", None)
+    if session is None:
+        return await resolve(tg, ref)
+    matches = cached_peers(session, ref)
+    if not matches:
+        raise ValueError("unknown display name")
+    if len(matches) > 1:
+        raise PolicyError("ambiguous display name; use a numeric dialog ID")
+    peer, _ = matches[0]
+    safety.enforce_peer_allowed(marked_peer_id(peer))
+    entity = await resolve(tg, peer)
+    if not await _same_peer(tg, entity, peer) or utils.get_display_name(entity) != ref:
+        raise PolicyError("display name changed; verify the numeric dialog ID")
     return entity
 
 
