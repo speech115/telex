@@ -168,18 +168,6 @@ def _handle_request(
     )
 
 
-def _file_preview(args: argparse.Namespace) -> bool:
-    return (
-        args.command == "send"
-        and args.dry_run
-        and getattr(args, "json", False)
-        and not getattr(args, "verbose", False)
-        and bool(args.file)
-        and all(Path(item).is_absolute() for item in args.file)
-        and registry.lookup(args).kind == "read"
-    )
-
-
 def _fast_invoke_kept_json(
     argv: list[str],
     parser: argparse.ArgumentParser,
@@ -197,10 +185,7 @@ def _fast_invoke_kept_json(
         except SystemExit:
             return None
     if (
-        (
-            command_path(parser, parsed) not in keep_mod.SERVED_READS
-            and not _file_preview(parsed)
-        )
+        command_path(parser, parsed) not in keep_mod.SERVED_READS
         or not getattr(parsed, "json", False)
         or getattr(parsed, "verbose", False)
     ):
@@ -1518,13 +1503,12 @@ def _parse_kept(
     try:
         args = _quiet_parse(parser, argv)
         cmd = command_path(parser, args)
-        preview = _file_preview(args)
-        if cmd not in keep_mod.SERVED_READS and not preview:
+        if cmd not in keep_mod.SERVED_READS:
             return None
         config = load_config()
         if remote.clone_host(registry.lookup(args), config) is not None:
             return None
-        if cmd in keep_mod.KEPT or preview:
+        if cmd in keep_mod.KEPT:
             account = resolve_account(config, getattr(args, "account", None))
             if (
                 keep_mod.key(account.session, getattr(args, "session_role", None))

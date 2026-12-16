@@ -71,8 +71,7 @@ pass `--live` to force Telegram. Every flag of a command is in
 | Chat details | `tg --json info CHAT [--full]` |
 | Resolve a peer | `tg --json resolve @user` or `+PHONE` |
 | Media list / download | `tg --json media manifest CHAT --type photo` · `tg --json media download LINK_OR_CHAT [ID] [--album] [--message-ids 1,2] [--type video] [--output DIR]` (also story links and multi-file `RichMessage`) |
-| Check recipient and files only | `tg --readonly --json send ID --expect-username USER --file PATH --dry-run --timings` |
-| Send | `tg --json send CHAT "TEXT" [--expect-username USER] [--reply-to ID] [--topic ID \| --comments-of POST_ID] [--schedule ISO] [--silent] [--file PATH ... --caption TEXT] [--poll Q --option A --option B] [--format html]` |
+| Send | `tg --json send CHAT "TEXT" [--reply-to ID] [--topic ID \| --comments-of POST_ID] [--schedule ISO] [--silent] [--file PATH ... --caption TEXT] [--poll Q --option A --option B] [--format html]` |
 | Edit / delete | `tg --json edit CHAT ID "TEXT" [--format html]` · `tg --json delete CHAT ID` |
 | React / pin / vote / bot | `tg --json react CHAT ID EMOJI [--big] \| --clear` · `tg --json pin CHAT ID [--unpin] [--silent] [--oneside]` · `tg --json vote CHAT ID [--by-index] OPT...` · `tg --json bot click CHAT ID (--button TEXT \| --index N \| --data RAW \| --data-hex HEX)` |
 | Forward (a file, any message) | `tg --json forward FROM_CHAT ID TO_CHAT [--copy] [--silent]`; `--copy` drops the "Forwarded from" header |
@@ -92,12 +91,6 @@ To page back, pass each response's `page.oldest_id` as `--before-id` until it
 is `null`.
 
 ## Writing
-
-For a verified dialog ID, pass it directly to `send` with `--expect-username`
-when known. The same checks run on a real send and a preview. A preview
-returns before upload and delivery. Its `timings_ms.prepare` excludes CLI
-startup and connection time. Resolve ambiguous or changed names with a
-verified numeric ID.
 
 `send`, `edit`, `delete`, `forward` and `clone init` act directly and write an
 audit entry to `audit.jsonl`.

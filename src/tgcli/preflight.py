@@ -56,8 +56,6 @@ def _prepare_max_runtime(args) -> None:
 
 
 def prepare_send(parser: argparse.ArgumentParser, args) -> None:
-    if getattr(args, "timings", False) and not getattr(args, "dry_run", False):
-        parser.error("send --timings requires --dry-run")
     files = getattr(args, "file", None)
     poll = getattr(args, "poll", None)
     if args.text is None and not files and poll is None:
