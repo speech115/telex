@@ -228,6 +228,8 @@ class Client(TelegramClient):
                 pace.record_flood(max(int(flood.seconds), 1), bucket=bucket)
                 self._record_long_flood(cids, flood)
                 raise
+            if isinstance(result, types.Config):
+                self.__class__._config = result
             for cid in tracked:
                 after = self._flood_waited_requests.get(cid)
                 if after is not None and after != before[cid]:
@@ -242,13 +244,16 @@ class Client(TelegramClient):
         for attempt in range(pace.FLOOD_MAX_RETRIES + 1):
             try:
                 with trace.rpc_span(req_name):
-                    return await _super_call(
+                    result = await _super_call(
                         self,
                         sender,
                         request,
                         ordered=ordered,
                         flood_sleep_threshold=0,
                     )
+                if isinstance(result, types.Config):
+                    self.__class__._config = result
+                return result
             except FLOOD_ERRORS as flood:
                 wait = max(int(flood.seconds), 1)
                 pace.record_flood(wait, bucket=bucket)

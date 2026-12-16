@@ -1,10 +1,11 @@
 """Send new messages and forward existing ones."""
 
+import asyncio
 import mimetypes
 from datetime import datetime
 from pathlib import Path
 
-from telethon import utils as telethon_utils
+from telethon import errors as telethon_errors, utils as telethon_utils
 from telethon.errors import RandomIdDuplicateError
 from telethon.tl import functions, types
 
@@ -156,6 +157,13 @@ def _build_poll_media(
     )
 
 
+async def _resolve_target(tg, chat: str):
+    try:
+        return await chatref.resolve_peer_fast(tg, chat)
+    except (ValueError, telethon_errors.ChannelPrivateError):
+        raise NotFoundError(f"dialog not found: {chat!r}") from None
+
+
 async def send_message(
     tg,
     chat: str,
@@ -204,10 +212,7 @@ async def send_message(
         body = text
 
     message, entities = markup.render(body, fmt)
-    entity = await _entity(tg, chat)
-    peer = await _input_peer(
-        tg, chat, expected_peer_id=chatref.marked_peer_id(entity), entity=entity
-    )
+    entity, peer = await _resolve_target(tg, chat)
     if comments_of is not None:
         entity, peer, discussion_root = await resolve_discussion_target(
             tg, peer, comments_of
@@ -230,8 +235,8 @@ async def send_message(
                 "album_size": len(paths),
             },
         )
-        multi_media = []
-        for idx, item_path in enumerate(paths):
+
+        async def _prepare_album_item(idx: int, item_path: Path):
             uploaded = await transfer.upload_parts(
                 tg,
                 item_path,
@@ -245,14 +250,18 @@ async def send_message(
                 )
             )
             media_obj = telethon_utils.get_input_media(stored)
-            multi_media.append(
-                types.InputSingleMedia(
-                    media=media_obj,
-                    random_id=random_ids[idx],
-                    message=message if idx == 0 else "",
-                    entities=entities if idx == 0 else None,
-                )
+            return types.InputSingleMedia(
+                media=media_obj,
+                random_id=random_ids[idx],
+                message=message if idx == 0 else "",
+                entities=entities if idx == 0 else None,
             )
+
+        multi_media = list(
+            await asyncio.gather(
+                *(_prepare_album_item(idx, p) for idx, p in enumerate(paths))
+            )
+        )
         album_request = functions.messages.SendMultiMediaRequest(
             peer=peer,
             multi_media=multi_media,
@@ -367,24 +376,17 @@ async def forward_message(
     copy: bool = False,
     silent: bool = False,
 ) -> dict:
-    source = await _entity(tg, from_chat)
-    message = await tg.get_messages(source, ids=message_id)
+    (source, source_peer), (destination, destination_peer) = await asyncio.gather(
+        _resolve_target(tg, from_chat),
+        _resolve_target(tg, chat),
+    )
+    message = await tg.get_messages(source_peer, ids=message_id)
     if message is None:
         raise NotFoundError(f"message not found: {message_id}")
     if getattr(source, "noforwards", False) or getattr(message, "noforwards", False):
         raise PolicyError(
             f"{from_chat!r} is protected: Telegram refuses to forward its messages"
         )
-    destination = await _entity(tg, chat)
-    source_peer = await _input_peer(
-        tg, from_chat, expected_peer_id=chatref.marked_peer_id(source), entity=source
-    )
-    destination_peer = await _input_peer(
-        tg,
-        chat,
-        expected_peer_id=chatref.marked_peer_id(destination),
-        entity=destination,
-    )
     random_id = confirm.random_id()
     safety.append_audit(
         "forward",

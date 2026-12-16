@@ -25,13 +25,9 @@ def _chat_summary(entity: Any) -> dict[str, Any]:
 
 async def _resolve_dialog(tg: Any, chat: str) -> tuple[Any, Any]:
     try:
-        entity = await chatref.resolve(tg, chat)
-        peer = await chatref.resolve_input(
-            tg, chat, expected_peer_id=chatref.marked_peer_id(entity), entity=entity
-        )
+        return await chatref.resolve_peer_fast(tg, chat)
     except (ValueError, telethon_errors.ChannelPrivateError):
         raise NotFoundError(f"dialog not found: {chat!r}") from None
-    return entity, peer
 
 
 async def mark_read(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Collection
 from datetime import datetime
 from typing import Any
@@ -17,6 +18,7 @@ from tgcli.read_receipts import (
 
 MAX_DIALOGS_CAP = 25
 PER_DIALOG_LIMIT_CAP = 30
+INBOX_FETCH_CONCURRENCY = 8
 
 
 async def fetch_inbox(
@@ -56,8 +58,13 @@ async def fetch_inbox(
         matched.append((dialog, dialog_kind, mentions, watermarks))
 
     messages: list[dict[str, Any]] = []
-    if message_cap > 0:
-        for dialog, dialog_kind, mentions, watermarks in matched:
+    if message_cap > 0 and matched:
+        sem = asyncio.Semaphore(INBOX_FETCH_CONCURRENCY)
+
+        async def _fetch_one(
+            entry_tuple: tuple[Any, str, int, Any],
+        ) -> list[dict[str, Any]]:
+            dialog, dialog_kind, mentions, watermarks = entry_tuple
             entity = getattr(dialog, "entity", None)
             peer = getattr(dialog, "input_entity", None) or entity or dialog.id
             broadcast = is_broadcast_entity(entity) or dialog_kind == "channel"
@@ -71,24 +78,47 @@ async def fetch_inbox(
                 "read_inbox_max_id": watermarks.read_inbox_max_id,
                 "read_outbox_max_id": watermarks.read_outbox_max_id,
             }
-            async for message in tg.iter_messages(
-                peer,
-                limit=message_cap,
-                wait_time=pace.PAGE_WAIT_S,
+            top = getattr(dialog, "message", None)
+            if (
+                message_cap == 1
+                and top is not None
+                and getattr(top, "id", None) is not None
+                and (since is None or (top.date is not None and top.date >= since))
             ):
-                if (
-                    since is not None
-                    and message.date is not None
-                    and message.date < since
-                ):
-                    break
-                entry = annotate_message(
-                    message_to_dict(message, entity),
+                row = annotate_message(
+                    message_to_dict(top, entity),
                     watermarks,
                     is_broadcast=broadcast,
                 )
-                entry["dialog"] = dialog_meta
-                messages.append(entry)
+                row["dialog"] = dialog_meta
+                return [row]
+            batch: list[dict[str, Any]] = []
+            async with sem:
+                async for message in tg.iter_messages(
+                    peer,
+                    limit=message_cap,
+                    wait_time=pace.INTERACTIVE_PAGE_WAIT,
+                ):
+                    if (
+                        since is not None
+                        and message.date is not None
+                        and message.date < since
+                    ):
+                        break
+                    row = annotate_message(
+                        message_to_dict(message, entity),
+                        watermarks,
+                        is_broadcast=broadcast,
+                    )
+                    row["dialog"] = dialog_meta
+                    batch.append(row)
+            return batch
+
+        per_dialog_batches = await asyncio.gather(
+            *(_fetch_one(item) for item in matched)
+        )
+        for batch in per_dialog_batches:
+            messages.extend(batch)
 
     return {
         "dialogs_matched": len(matched),
