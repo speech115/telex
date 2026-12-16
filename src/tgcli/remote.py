@@ -25,7 +25,7 @@ FAILURES = {
     127: "`tg` did not start; it must be on the PATH of non-interactive ssh",
 }
 SSH_MUX_PERSIST_SECONDS = 300
-_UNIX_PATH_MAX = 96
+_UNIX_PATH_MAX = 80
 
 
 class Reply(NamedTuple):
@@ -53,6 +53,10 @@ def _ssh_mux_options(host: str) -> list[str]:
         f"ControlPath={ctl}",
         "-o",
         f"ControlPersist={SSH_MUX_PERSIST_SECONDS}",
+        "-o",
+        "ServerAliveInterval=30",
+        "-o",
+        "ServerAliveCountMax=3",
     ]
 
 

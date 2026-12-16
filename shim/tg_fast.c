@@ -350,6 +350,9 @@ static Target parse_target(int argc, char **argv) {
             return t;
         }
         double wait = secs + 2.0;
+        if (warm_write && wait > 200.0) {
+            return t;
+        }
         t.wait_sec = wait < 200.0 ? wait : 200.0;
     } else if (is_media_manifest) {
         t.wait_sec = 200.0;
@@ -917,6 +920,16 @@ static int try_fast_path(
             if (!buf_append_bytes(&resp, chunk, (size_t)n)) {
                 close(fd);
                 free(resp.data);
+                if (t.warm_write) {
+                    const char *msg = has_json_flag(argc, argv)
+                        ? "{\"error\":{\"code\":\"RUNTIME\",\"message\":\"keeper response allocation failed after write was sent; not retrying\"}}\n"
+                        : "error: keeper response allocation failed after write was sent; not retrying\n";
+                    if (has_json_flag(argc, argv)) {
+                        (void)write_all(STDOUT_FILENO, msg, strlen(msg), NULL);
+                    }
+                    (void)write_all(STDERR_FILENO, msg, strlen(msg), NULL);
+                    return 1;
+                }
                 *fallback_reason = "alloc_failed";
                 return -1;
             }

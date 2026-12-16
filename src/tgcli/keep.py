@@ -497,6 +497,29 @@ def _write_blocked_locally(argv: list[str]) -> bool:
     return (env.get("TGCLI_NO_SEND") or "").strip() == "1"
 
 
+def _build_payload(argv: list[str]) -> dict[str, object]:
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = ""
+    payload: dict[str, object] = {
+        "argv": argv,
+        "env": tgcli_env(),
+        "fingerprint": fingerprint(),
+        "transport": "keeper",
+    }
+    if cwd:
+        payload["cwd"] = cwd
+    return payload
+
+
+def _ask_timeout(found: Target, deadline: float | None) -> float | None:
+    left = _left(deadline)
+    if found.mode == "warm_offline":
+        return 2.0 if left is None else min(2.0, left)
+    return left
+
+
 def try_kept(argv: list[str]) -> int | None:
     """Run `argv` on a kept connection; None means run it in this process.
 
@@ -526,20 +549,9 @@ def try_kept(argv: list[str]) -> int | None:
         if found.role is not None:
             validate_role_name(found.role)
         name = key(account.session, found.role)
-        try:
-            cwd = os.getcwd()
-        except OSError:
-            cwd = ""
-        payload: dict[str, object] = {
-            "argv": argv,
-            "env": tgcli_env(),
-            "fingerprint": fingerprint(),
-            "transport": "keeper",
-        }
-        if cwd:
-            payload["cwd"] = cwd
+        payload = _build_payload(argv)
         _ASK_STATE.sent = False
-        reply = ask(name, payload, _left(deadline))
+        reply = ask(name, payload, _ask_timeout(found, deadline))
         if reply is None and is_write and getattr(_ASK_STATE, "sent", False):
             raise WriteUncertain
         if reply is None:
@@ -559,10 +571,15 @@ def try_kept(argv: list[str]) -> int | None:
                 is_write=is_write,
             )
     except ReplyTimeout:
+        if found.mode == "warm_offline":
+            _record_fallback("keeper:warm_timeout")
+            return None
         return _timed_out(argv, found, account.alias, started)
     except WriteUncertain:
         return _write_uncertain(argv, found, account.alias, started)
     except Exception as exc:
+        if is_write and getattr(_ASK_STATE, "sent", False):
+            return _write_uncertain(argv, found, account.alias, started)
         _record_fallback(f"keeper:{type(exc).__name__}")
         return None
     if reply is None:

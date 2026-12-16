@@ -86,9 +86,40 @@ def test_serve_answer_resolves_cwd_and_enforces_readonly_on_warm_write(
 
 def test_resolve_request_cwd_absolutizes_relative_paths(tmp_path) -> None:
     parser = build_parser()
-    args = parser.parse_args(["send", "me", "--file", "a.txt", "--file", "/abs/b.txt"])
-    serve._resolve_request_cwd(args, str(tmp_path))
-    assert args.file == [str(tmp_path / "a.txt"), "/abs/b.txt"]
+    args = parser.parse_args(
+        ["send", "me", "--file", "a.txt", "--file", "/abs/b.txt", "--file", "~/c.txt"]
+    )
+    assert serve._resolve_request_cwd(args, str(tmp_path)) is True
+    assert args.file == [str(tmp_path / "a.txt"), "/abs/b.txt", "~/c.txt"]
+
+    rel_args = parser.parse_args(["send", "me", "--file", "rel.txt"])
+    assert serve._resolve_request_cwd(rel_args, None) is False
+
+    tilde_args = parser.parse_args(["send", "me", "--file", "~/d.txt"])
+    assert serve._resolve_request_cwd(tilde_args, None) is True
+    assert tilde_args.file == ["~/d.txt"]
+
+
+def test_read_request_rejects_partial_line_without_newline() -> None:
+    s1, s2 = socket.socketpair()
+    try:
+        s1.sendall(b'{"argv":["send","me","hi"]}')
+        s1.shutdown(socket.SHUT_WR)
+        assert serve._read_request(s2) is None
+    finally:
+        s1.close()
+        s2.close()
+
+
+def test_warm_offline_timeout_falls_back_to_cold(config_env, monkeypatch) -> None:
+    monkeypatch.setenv("TGCLI_KEEP", "300")
+
+    def _timeout(*args, **kwargs):
+        raise keep.ReplyTimeout("busy")
+
+    monkeypatch.setattr(keep, "ask", _timeout)
+    assert keep.try_kept(["--json", "status"]) is None
+    assert keep.consume_fallback_reason() == "keeper:warm_timeout"
 
 
 def test_remote_ssh_mux_options(monkeypatch, tmp_path) -> None:

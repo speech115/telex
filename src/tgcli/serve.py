@@ -169,22 +169,40 @@ def _handle_request(
     )
 
 
-def _resolve_request_cwd(args: argparse.Namespace, cwd: object) -> None:
-    """Resolve relative file path flags against the caller's cwd without chdir."""
-    if not isinstance(cwd, str) or not cwd or not os.path.isabs(cwd):
-        return
+def _needs_cwd(val: object) -> bool:
+    return (
+        isinstance(val, str)
+        and bool(val)
+        and not val.startswith("~")
+        and not os.path.isabs(val)
+    )
+
+
+def _resolve_request_cwd(args: argparse.Namespace, cwd: object) -> bool:
+    """Resolve relative file path flags against the caller's cwd without chdir.
+
+    Returns False if a relative path is present without an absolute caller cwd
+    so the keeper declines instead of resolving against the keeper's own cwd.
+    """
+    has_abs_cwd = isinstance(cwd, str) and bool(cwd) and os.path.isabs(cwd)
     for attr in ("file", "photo", "output"):
         val = getattr(args, attr, None)
-        if isinstance(val, str) and val and not os.path.isabs(val):
+        if _needs_cwd(val):
+            if not has_abs_cwd:
+                return False
+            assert isinstance(cwd, str) and isinstance(val, str)
             setattr(args, attr, os.path.join(cwd, val))
         elif isinstance(val, list):
-            resolved = [
-                os.path.join(cwd, item)
-                if isinstance(item, str) and item and not os.path.isabs(item)
-                else item
-                for item in val
-            ]
-            setattr(args, attr, resolved)
+            if any(_needs_cwd(item) for item in val):
+                if not has_abs_cwd:
+                    return False
+                assert isinstance(cwd, str)
+                resolved = [
+                    os.path.join(cwd, item) if _needs_cwd(item) else item
+                    for item in val
+                ]
+                setattr(args, attr, resolved)
+    return True
 
 
 def _fast_invoke_kept_json(
@@ -208,7 +226,10 @@ def _fast_invoke_kept_json(
     spec = registry.lookup(parsed)
     if spec.emit == "none":
         return None
-    return cli.run_parsed_json(parsed, spec, parser, argv=argv, config=config, raw=raw)
+    with output.redirect_stdin(io.StringIO("")):
+        return cli.run_parsed_json(
+            parsed, spec, parser, argv=argv, config=config, raw=raw
+        )
 
 
 def invoke(
@@ -1452,7 +1473,7 @@ class _HangupMonitor:
             with contextlib.suppress(KeyError, ValueError, OSError):
                 self._selector.unregister(fd)
             try:
-                self._selector.register(fd, selectors.EVENT_READ, data=fd)
+                self._selector.register(fd, selectors.EVENT_READ, data=(fd, token))
             except (ValueError, OSError):
                 self._entries.pop(fd, None)
                 return None
@@ -1479,11 +1500,14 @@ class _HangupMonitor:
                     with contextlib.suppress(OSError):
                         os.read(self._wake_r, 4096)
                     continue
-                fd = int(key.data)
+                fd, expected_token = key.data
+                entry = None
                 with self._lock:
-                    entry = self._entries.pop(fd, None)
-                    with contextlib.suppress(KeyError, ValueError, OSError):
-                        self._selector.unregister(fd)
+                    current = self._entries.get(fd)
+                    if current is not None and current[1] is expected_token:
+                        entry = self._entries.pop(fd, None)
+                        with contextlib.suppress(KeyError, ValueError, OSError):
+                            self._selector.unregister(fd)
                 if entry is not None:
                     conn, token = entry
                     with contextlib.suppress(OSError):
@@ -1519,7 +1543,10 @@ def _read_request(conn: socket.socket) -> object:
     conn.settimeout(REQUEST_WAIT_SECONDS)
     try:
         with conn.makefile("r", encoding="utf-8") as reader:
-            return json.loads(reader.readline())
+            line = reader.readline()
+            if not line or not line.endswith("\n"):
+                return None
+            return json.loads(line)
     except (OSError, ValueError):
         return None
 
@@ -1567,7 +1594,8 @@ def answer(
         if matched is None:
             return _DECLINED, False
         parsed, config, cmd = matched
-        _resolve_request_cwd(parsed, req_cwd)
+        if not _resolve_request_cwd(parsed, req_cwd):
+            return _DECLINED, False
         if cmd in keep_mod.WARM_OFFLINE:
             if offline_slots is not None and not offline_slots.acquire(blocking=False):
                 return _DECLINED, False

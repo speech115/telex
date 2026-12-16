@@ -212,7 +212,6 @@ async def mutation_safe_scope(tg: Any, *, lock: asyncio.Lock | None = None):
         try:
             yield tg
         finally:
-            client_mod.reset_mutation_safe(token)
             if prev_retries is not None:
                 tg._request_retries = prev_retries
             if prev_flood is not None:
@@ -222,6 +221,7 @@ async def mutation_safe_scope(tg: Any, *, lock: asyncio.Lock | None = None):
                     vars(tg).pop("_call", None)
                 else:
                     tg._call = prev_call
+            client_mod.reset_mutation_safe(token)
 
 
 @asynccontextmanager
