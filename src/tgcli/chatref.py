@@ -208,9 +208,13 @@ async def resolve_with[T](
             continue
         result, seen = answer
         if seen is None:
-            indexed = _indexed_entity_and_peer(tg, ref)
-            if indexed is not None and await _same_peer(tg, indexed[0], peer):
-                return indexed[0], result
+            is_immutable = isinstance(ref, int) or (
+                isinstance(ref, str) and ref.strip().casefold() in ("me", "self")
+            )
+            if is_immutable:
+                indexed = _indexed_entity_and_peer(tg, ref)
+                if indexed is not None and await _same_peer(tg, indexed[0], peer):
+                    return indexed[0], result
             entity = await resolve(tg, ref)
             if await _same_peer(tg, entity, peer):
                 return entity, result

@@ -36,6 +36,8 @@ class _CountingClient(FakeClient):
             return types.messages.AffectedMessages(pts=1, pts_count=0)
         if isinstance(request, functions.messages.ToggleDialogPinRequest):
             return True
+        if isinstance(request, functions.account.UpdateProfileRequest):
+            return self._me
         if isinstance(request, functions.messages.GetDiscussionMessageRequest):
             disc = types.Channel(
                 id=500,
@@ -239,3 +241,36 @@ def test_session_reuse_keeps_cached_me() -> None:
             return reused._cached_me
 
     assert asyncio.run(_check()) is fake_tg._cached_me
+
+
+def test_read_empty_username_chat_revalidates_moved_handle(
+    config_env, monkeypatch, capsys
+) -> None:
+    import json
+
+    alice = types.User(
+        id=101, access_hash=111, first_name="Alice", username="alice_u", contact=True
+    )
+    bob = types.User(
+        id=202, access_hash=222, first_name="Bob", username="alice_u", contact=False
+    )
+    peer_index.record_entity("main", alice)
+    fake = _CountingClient(messages=[], entities={"@alice_u": bob})
+    make_session_fake(monkeypatch, fake)
+
+    assert cli.main(["--json", "read", "@alice_u", "--limit", "5", "--live"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["dialog"]["id"] == 202
+    assert fake.get_entity_calls == ["@alice_u"]
+
+
+def test_profile_set_invalidates_cached_me(config_env, monkeypatch, capsys) -> None:
+    monkeypatch.setenv("TGCLI_READONLY", "0")
+    me = types.User(id=777, access_hash=777, first_name="Old", is_self=True)
+    fake = _CountingClient(me=me)
+    fake._cached_me = me
+    make_session_fake(monkeypatch, fake)
+
+    assert cli.main(["--json", "profile", "set", "--first-name", "New"]) == 0
+    capsys.readouterr()
+    assert fake._cached_me is None

@@ -236,19 +236,22 @@ async def send_message(
             },
         )
 
+        album_sem = asyncio.Semaphore(2)
+
         async def _prepare_album_item(idx: int, item_path: Path):
-            uploaded = await transfer.upload_parts(
-                tg,
-                item_path,
-                parallel=transfer.CLONE_TRANSFER_PARALLEL,
-                file_name=item_path.name,
-            )
-            stored = await tg(
-                functions.messages.UploadMediaRequest(
-                    peer=peer,
-                    media=_uploaded_media(uploaded, str(item_path), item_path),
+            async with album_sem:
+                uploaded = await transfer.upload_parts(
+                    tg,
+                    item_path,
+                    parallel=transfer.CLONE_TRANSFER_PARALLEL,
+                    file_name=item_path.name,
                 )
-            )
+                stored = await tg(
+                    functions.messages.UploadMediaRequest(
+                        peer=peer,
+                        media=_uploaded_media(uploaded, str(item_path), item_path),
+                    )
+                )
             media_obj = telethon_utils.get_input_media(stored)
             return types.InputSingleMedia(
                 media=media_obj,

@@ -95,5 +95,7 @@ async def set_profile(
         *(await _update_username()),
         *(await _update_photo()),
     ]
+    if updated and hasattr(tg, "_cached_me"):
+        tg._cached_me = None
     safety.append_audit("profile-set-result", account, {"updated": updated})
     return {"updated": updated}
