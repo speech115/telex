@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager, contextmanager, nullcontext
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
-from tgcli import __version__, keep, pace
+from tgcli import __version__, keep, pace, trace
 from tgcli.config import Account, validate_role_name
 from tgcli.errors import ConfigError
 from tgcli.output import note
@@ -335,14 +335,15 @@ async def _reuse(
 ):
     from telethon import errors as telethon_errors
 
-    if not tg.is_connected():
-        if connect_lock is not None:
-            async with connect_lock:
-                if not tg.is_connected():
-                    await tg.connect()
-        else:
-            await tg.connect()
-    vars(tg).pop("_cached_me", None)
+    with trace.span("session_reuse"):
+        if not tg.is_connected():
+            if connect_lock is not None:
+                async with connect_lock:
+                    if not tg.is_connected():
+                        await tg.connect()
+            else:
+                await tg.connect()
+        vars(tg).pop("_cached_me", None)
     async with (
         mutation_safe_scope(tg, lock=mutation_lock) if mutation_safe else nullcontext()
     ):
@@ -382,18 +383,31 @@ async def client(
             f"session role {role!r} for account {account.alias!r} is not authorized; "
             f"run: tg accounts login {account.alias} --role {role} --phone PHONE"
         )
-    ensure_state_dir("sessions")
-    with session_file_lock(path, label=label, wait=BUSY_WAIT_SECONDS):
-        create_private(path)
-        tg = (
-            _make_client(path, account, mutation_safe=mutation_safe, updates=True)
-            if updates
-            else _make_client(path, account, mutation_safe=mutation_safe)
-        )
-        restrict_file(path)
+    with trace.span("session_lock"):
+        ensure_state_dir("sessions")
+        lock_ctx = session_file_lock(path, label=label, wait=BUSY_WAIT_SECONDS)
+        lock_ctx.__enter__()
+    try:
+        with trace.span("mtproto_connect"):
+            create_private(path)
+            tg = (
+                _make_client(path, account, mutation_safe=mutation_safe, updates=True)
+                if updates
+                else _make_client(path, account, mutation_safe=mutation_safe)
+            )
+            restrict_file(path)
+            try:
+                await tg.connect()
+            except telethon_errors.UnauthorizedError as exc:
+                if (done := tg.disconnect()) is not None:
+                    await done
+                raise ConfigError(
+                    f"session {label!r} needs reauthentication; authorize it again"
+                ) from exc
         try:
-            await tg.connect()
-            if not await tg.is_user_authorized():
+            with trace.span("auth_check"):
+                authorized = await tg.is_user_authorized()
+            if not authorized:
                 if role is not None:
                     raise ConfigError(
                         f"session role {role!r} for account {account.alias!r} "
@@ -412,5 +426,8 @@ async def client(
                 f"session {label!r} needs reauthentication; authorize it again"
             ) from exc
         finally:
-            if (done := tg.disconnect()) is not None:
-                await done
+            with trace.span("session_disconnect"):
+                if (done := tg.disconnect()) is not None:
+                    await done
+    finally:
+        lock_ctx.__exit__(None, None, None)

@@ -36,7 +36,7 @@ from telethon import TelegramClient, errors as telethon_errors, utils
 from telethon.sessions import SQLiteSession
 from telethon.tl import functions, types
 
-from tgcli import cooldown, pace, safety
+from tgcli import cooldown, pace, safety, trace
 from tgcli.errors import PolicyError, RateLimitError
 from tgcli.state_paths import restrict_file
 from tgcli.tg_errors import FLOOD_ERRORS, unless_refused
@@ -198,18 +198,20 @@ class Client(TelegramClient):
                         f"method is rate limited for {left}s; no request was sent",
                         retry_after=left,
                     )
+        req_name = type(request).__name__
         if self._request_retries != 0:
             tracked = [*cids, functions.InvokeWithoutUpdatesRequest.CONSTRUCTOR_ID]
             before = {cid: self._flood_waited_requests.get(cid) for cid in tracked}
             started = time.time()
             try:
-                result = await _super_call(
-                    self,
-                    sender,
-                    request,
-                    ordered=ordered,
-                    flood_sleep_threshold=flood_sleep_threshold,
-                )
+                with trace.rpc_span(req_name):
+                    result = await _super_call(
+                        self,
+                        sender,
+                        request,
+                        ordered=ordered,
+                        flood_sleep_threshold=flood_sleep_threshold,
+                    )
             except FLOOD_ERRORS as flood:
                 pace.record_flood(max(int(flood.seconds), 1), bucket=bucket)
                 self._record_long_flood(cids, flood)
@@ -227,13 +229,14 @@ class Client(TelegramClient):
         )
         for attempt in range(pace.FLOOD_MAX_RETRIES + 1):
             try:
-                return await _super_call(
-                    self,
-                    sender,
-                    request,
-                    ordered=ordered,
-                    flood_sleep_threshold=0,
-                )
+                with trace.rpc_span(req_name):
+                    return await _super_call(
+                        self,
+                        sender,
+                        request,
+                        ordered=ordered,
+                        flood_sleep_threshold=0,
+                    )
             except FLOOD_ERRORS as flood:
                 wait = max(int(flood.seconds), 1)
                 pace.record_flood(wait, bucket=bucket)
@@ -250,7 +253,8 @@ class Client(TelegramClient):
                 self._flood_waited_requests.pop(
                     functions.InvokeWithoutUpdatesRequest.CONSTRUCTOR_ID, None
                 )
-                await asyncio.sleep(wait)
+                with trace.pace_span():
+                    await asyncio.sleep(wait)
 
     async def connect(self) -> None:
         self._cached_me = None
