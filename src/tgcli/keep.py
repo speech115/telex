@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
 from typing import TYPE_CHECKING
 
@@ -38,6 +39,9 @@ KEPT = frozenset(
         "info",
         "resolve",
         "media manifest",
+        "invite list",
+        "members list",
+        "members requests",
     }
 )
 WARM_OFFLINE = frozenset(
@@ -52,8 +56,40 @@ WARM_OFFLINE = frozenset(
         "archive list",
     }
 )
+WARM_WRITES = frozenset(
+    {
+        "send",
+        "edit",
+        "delete",
+        "forward",
+        "react",
+        "pin",
+        "vote",
+        "bot click",
+        "profile set",
+        "dialog mark-read",
+        "dialog mark-unread",
+        "dialog mute",
+        "dialog pin",
+        "dialog archive",
+        "chat join",
+        "chat leave",
+        "chat create",
+        "chat edit",
+        "invite create",
+        "invite revoke",
+        "members add",
+        "members ban",
+        "members unban",
+        "members admin-set",
+        "members admin-revoke",
+        "members approve",
+        "members reject",
+    }
+)
 SERVED_READS = KEPT | WARM_OFFLINE
-_KEPT_GROUPS = frozenset(cmd.split()[0] for cmd in KEPT if " " in cmd)
+SERVED_COMMANDS = SERVED_READS | WARM_WRITES
+_KEPT_GROUPS = frozenset(cmd.split()[0] for cmd in SERVED_COMMANDS if " " in cmd)
 _NO_DEFAULT_TIMEOUT = frozenset({"media manifest"})
 
 DEFAULT_IDLE_SECONDS = 300
@@ -200,6 +236,13 @@ class ReplyTimeout(Exception):
     """A keeper took the request and did not answer within the wait."""
 
 
+class WriteUncertain(Exception):
+    """A write request reached the keeper socket but the reply was lost."""
+
+
+_ASK_STATE = threading.local()
+
+
 def ask(
     name: str, payload: dict, wait: float | None = REPLY_WAIT_SECONDS
 ) -> dict | None:
@@ -213,6 +256,7 @@ def ask(
     import json
     import socket
 
+    _ASK_STATE.sent = False
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     conn.settimeout(
         REPLY_WAIT_SECONDS if wait is None else min(wait, REPLY_WAIT_SECONDS)
@@ -220,6 +264,7 @@ def ask(
     try:
         conn.connect(str(socket_path(name)))
         conn.sendall(json.dumps(payload, separators=(",", ":")).encode() + b"\n")
+        _ASK_STATE.sent = True
         conn.settimeout(wait)
         chunks = []
         while chunk := conn.recv(65536):
@@ -228,7 +273,7 @@ def ask(
     except PermissionError:
         raise
     except TimeoutError:
-        if conn.getpeername():
+        if getattr(_ASK_STATE, "sent", False):
             raise ReplyTimeout from None
         return None
     except (OSError, ValueError):
@@ -265,7 +310,7 @@ def _dismiss(name: str) -> None:
 class Target:
     """What `tg` needs from argv before it hands a kept command over."""
 
-    __slots__ = ("account", "role", "timeout", "json")
+    __slots__ = ("account", "role", "timeout", "json", "mode")
 
     def __init__(
         self,
@@ -273,11 +318,13 @@ class Target:
         role: str | None,
         timeout: float | None,
         as_json: bool,
+        mode: str = "kept",
     ) -> None:
         object.__setattr__(self, "account", account)
         object.__setattr__(self, "role", role)
         object.__setattr__(self, "timeout", timeout)
         object.__setattr__(self, "json", as_json)
+        object.__setattr__(self, "mode", mode)
 
     def __setattr__(self, name: str, value: object) -> None:
         raise AttributeError(f"Target is immutable: cannot set {name!r}")
@@ -286,27 +333,28 @@ class Target:
         raise AttributeError(f"Target is immutable: cannot delete {name!r}")
 
     def __hash__(self) -> int:
-        return hash((self.account, self.role, self.timeout, self.json))
+        return hash((self.account, self.role, self.timeout, self.json, self.mode))
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, Target):
-            return (self.account, self.role, self.timeout, self.json) == (
+            return (self.account, self.role, self.timeout, self.json, self.mode) == (
                 other.account,
                 other.role,
                 other.timeout,
                 other.json,
+                other.mode,
             )
         return NotImplemented
 
     def __repr__(self) -> str:
         return (
             f"Target(account={self.account!r}, role={self.role!r}, "
-            f"timeout={self.timeout!r}, json={self.json!r})"
+            f"timeout={self.timeout!r}, json={self.json!r}, mode={self.mode!r})"
         )
 
 
 def target(argv: list[str]) -> Target | None:
-    """The session flags of a kept command, or None for any other."""
+    """The session flags of a keeper-routed command, or None for any other."""
     head = argv[: argv.index("--")] if "--" in argv else argv
     if _STOP_TOKENS.intersection(head):
         return None
@@ -334,7 +382,13 @@ def target(argv: list[str]) -> Target | None:
         if command in _KEPT_GROUPS and subcommand is not None
         else command
     )
-    if matched not in KEPT:
+    if matched in KEPT:
+        mode = "kept"
+    elif matched in WARM_OFFLINE:
+        mode = "warm_offline"
+    elif matched in WARM_WRITES:
+        mode = "warm_write"
+    else:
         return None
     if "--timeout" not in chosen and matched in _NO_DEFAULT_TIMEOUT:
         timeout: float | None = None
@@ -348,7 +402,11 @@ def target(argv: list[str]) -> Target | None:
         if not math.isfinite(timeout) or timeout <= 0:
             timeout = None
     return Target(
-        chosen.get("--account"), chosen.get("--session-role"), timeout, "--json" in head
+        chosen.get("--account"),
+        chosen.get("--session-role"),
+        timeout,
+        "--json" in head,
+        mode=mode,
     )
 
 
@@ -378,6 +436,8 @@ def _start_and_ask(
     idle: int,
     payload: dict,
     deadline: float | None,
+    *,
+    is_write: bool = False,
 ) -> dict | None:
     """Ask again under the start guard, starting a keeper when none is alive."""
     from tgcli.state_paths import ensure_state_dir, state_dir
@@ -388,9 +448,12 @@ def _start_and_ask(
         keeper = None
         spawn_deadline = time.monotonic() + SPAWN_WAIT_SECONDS
         while True:
+            _ASK_STATE.sent = False
             reply = ask(name, payload, _left(deadline))
             if reply is not None:
                 return reply
+            if is_write and getattr(_ASK_STATE, "sent", False):
+                raise WriteUncertain
             if keeper is None and not alive(name):
                 if _session_busy(account.session, role):
                     return None
@@ -425,11 +488,43 @@ def _left(deadline: float | None) -> float | None:
     return max(deadline - time.monotonic(), 0.01) + TIMEOUT_GRACE_SECONDS
 
 
+def _write_blocked_locally(argv: list[str]) -> bool:
+    head = argv[: argv.index("--")] if "--" in argv else argv
+    if "--readonly" in head:
+        return True
+    if (env.get("TGCLI_READONLY") or "").strip() == "1":
+        return True
+    return (env.get("TGCLI_NO_SEND") or "").strip() == "1"
+
+
+def _build_payload(argv: list[str]) -> dict[str, object]:
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        cwd = ""
+    payload: dict[str, object] = {
+        "argv": argv,
+        "env": tgcli_env(),
+        "fingerprint": fingerprint(),
+        "transport": "keeper",
+    }
+    if cwd:
+        payload["cwd"] = cwd
+    return payload
+
+
+def _ask_timeout(found: Target, deadline: float | None) -> float | None:
+    left = _left(deadline)
+    if found.mode == "warm_offline":
+        return 2.0 if left is None else min(2.0, left)
+    return left
+
+
 def try_kept(argv: list[str]) -> int | None:
     """Run `argv` on a kept connection; None means run it in this process.
 
-    The command's `--timeout` covers the wait for the keeper too: past it,
-    `tg` reports TIMEOUT itself and the keeper drops the request.
+    Writes enforce strict at-most-once delivery: once bytes reach the keeper
+    socket, a dropped or corrupt reply never falls back to cold re-execution.
     """
     global _LAST_FALLBACK_REASON
     _LAST_FALLBACK_REASON = None
@@ -449,31 +544,78 @@ def try_kept(argv: list[str]) -> int | None:
     except Exception as exc:
         _record_fallback(f"keeper:config:{type(exc).__name__}")
         return None
+    is_write = found.mode == "warm_write"
     try:
         if found.role is not None:
             validate_role_name(found.role)
         name = key(account.session, found.role)
-        payload = {
-            "argv": argv,
-            "env": tgcli_env(),
-            "fingerprint": fingerprint(),
-            "transport": "keeper",
-        }
-        reply = ask(name, payload, _left(deadline))
+        payload = _build_payload(argv)
+        _ASK_STATE.sent = False
+        reply = ask(name, payload, _ask_timeout(found, deadline))
+        if reply is None and is_write and getattr(_ASK_STATE, "sent", False):
+            raise WriteUncertain
         if reply is None:
-            reply = _start_and_ask(name, account, found.role, idle, payload, deadline)
+            if found.mode == "warm_offline":
+                _record_fallback("keeper:not_running")
+                return None
+            if is_write and _write_blocked_locally(argv):
+                _record_fallback("keeper:readonly_no_spawn")
+                return None
+            reply = _start_and_ask(
+                name,
+                account,
+                found.role,
+                idle,
+                payload,
+                deadline,
+                is_write=is_write,
+            )
     except ReplyTimeout:
+        if found.mode == "warm_offline":
+            _record_fallback("keeper:warm_timeout")
+            return None
         return _timed_out(argv, found, account.alias, started)
+    except WriteUncertain:
+        return _write_uncertain(argv, found, account.alias, started)
     except Exception as exc:
+        if is_write and getattr(_ASK_STATE, "sent", False):
+            return _write_uncertain(argv, found, account.alias, started)
         _record_fallback(f"keeper:{type(exc).__name__}")
         return None
     if reply is None:
         _record_fallback("keeper:no_reply")
         return None
     if "exit_code" not in reply:
+        if reply.get("declined"):
+            _record_fallback("keeper:declined")
+            return None
+        if is_write:
+            return _write_uncertain(argv, found, account.alias, started)
         _record_fallback("keeper:declined")
         return None
     return _emit(reply)
+
+
+def _write_uncertain(argv: list[str], found: Target, alias: str, started: float) -> int:
+    from tgcli import invocations, output
+    from tgcli.errors import TgcliError
+    from tgcli.parser import build_parser, command_path
+
+    error = TgcliError(
+        "keeper connection dropped after write was sent; "
+        "not retrying to prevent duplicate mutation"
+    )
+    output.emit_error(error, as_json=found.json)
+    parser = build_parser()
+    invocations.log_invocation(
+        command=command_path(parser, parser.parse_args(argv)),
+        account=alias,
+        role=found.role,
+        exit_code=error.exit_code,
+        error=error.code,
+        duration_ms=int((time.monotonic() - started) * 1000),
+    )
+    return error.exit_code
 
 
 def _timed_out(argv: list[str], found: Target, alias: str, started: float) -> int:

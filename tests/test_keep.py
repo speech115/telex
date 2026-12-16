@@ -147,8 +147,8 @@ def test_each_kept_read_is_journaled(env, monkeypatch, started, capsys):
 @pytest.mark.parametrize(
     "argv",
     [
-        ["--json", "send", "@chat", "hello", "--preview"],
-        ["--json", "send", "--commit", "abc"],
+        ["--json", "accounts", "login", "main", "--phone", "+10000000000"],
+        ["--json", "setup"],
         ["--json", "run", "-"],
         ["--json", "clone", "sync", "--all"],
         ["--json", "archive", "read", "chat"],

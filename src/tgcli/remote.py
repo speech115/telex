@@ -7,10 +7,12 @@ argv as given, and what it printed and its exit code come back unchanged, so
 
 from __future__ import annotations
 
+import hashlib
 import shlex
 import subprocess
 from typing import TYPE_CHECKING, NamedTuple
 
+from tgcli import env, state_paths
 from tgcli.config import default_config_path, load_config
 from tgcli.errors import CommandTimeoutError, TgcliError
 
@@ -22,12 +24,40 @@ FAILURES = {
     255: "ssh failed",
     127: "`tg` did not start; it must be on the PATH of non-interactive ssh",
 }
+SSH_MUX_PERSIST_SECONDS = 300
+_UNIX_PATH_MAX = 80
 
 
 class Reply(NamedTuple):
     exit_code: int
     stdout: str
     stderr: str
+
+
+def _ssh_mux_options(host: str) -> list[str]:
+    """Persistent ControlMaster options for `host` when enabled and path fits."""
+    if (env.get("TGCLI_SSH_MUX") or "1").strip() == "0":
+        return []
+    try:
+        ssh_dir = state_paths.ensure_state_dir("ssh")
+    except OSError:
+        return []
+    digest = hashlib.sha256(host.encode("utf-8")).hexdigest()[:16]
+    ctl = str(ssh_dir / f"cm-{digest}")
+    if len(ctl.encode("utf-8")) > _UNIX_PATH_MAX:
+        return []
+    return [
+        "-o",
+        "ControlMaster=auto",
+        "-o",
+        f"ControlPath={ctl}",
+        "-o",
+        f"ControlPersist={SSH_MUX_PERSIST_SECONDS}",
+        "-o",
+        "ServerAliveInterval=30",
+        "-o",
+        "ServerAliveCountMax=3",
+    ]
 
 
 def clone_host(spec: Command, config: Config | None) -> str | None:
@@ -60,6 +90,7 @@ def run(host: str, argv: list[str], timeout: float | None) -> Reply:
         "BatchMode=yes",
         "-o",
         "ConnectTimeout=10",
+        *_ssh_mux_options(host),
         host,
         "--",
         shlex.join(["tg", *argv]),

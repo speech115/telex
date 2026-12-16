@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from tgcli import cooldown, keep, session, state_paths
+from tgcli import cooldown, keep, session_paths, state_paths
 from tgcli.archive.schema import ARCHIVE_FRESH_SECONDS, LISTENER_FRESH_SECONDS
 from tgcli.config import Account, Config, resolve_account
 
@@ -197,7 +197,7 @@ def account_degraded(
 def _account_row(
     account: Account, config: Config, now: datetime, daemon_info: dict[str, Any]
 ) -> dict[str, Any]:
-    path = session.session_path(account)
+    path = session_paths.session_path(account)
     keeper_name = keep.key(account.session, None)
     listener_live = keep.listener_alive(keeper_name)
     archive = _archive_summary(account.alias, config, now, listener_live=listener_live)
@@ -208,7 +208,7 @@ def _account_row(
         "session_exists": path.is_file(),
         "keeper_alive": keep.alive(keeper_name),
         "listener_alive": listener_live,
-        "locked": session.lock_held(path) is True,
+        "locked": session_paths.lock_held(path) is True,
         "cooldowns": cooldown.active_cooldowns(
             cooldown.cooldown_path(account.session), now=now.timestamp()
         ),

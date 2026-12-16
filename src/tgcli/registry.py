@@ -367,7 +367,6 @@ COMMANDS: dict[str, Command] = {
     ),
     "invite list": _read(
         _handler("invite_list"),
-        keep_mode="none",
         prepare=preflight.limit("invite list"),
     ),
     "invite create": _write(
@@ -378,7 +377,6 @@ COMMANDS: dict[str, Command] = {
     "invite revoke": _write(_handler("invite_revoke"), mutation_safe=_always),
     "members list": _read(
         _handler("members_list"),
-        keep_mode="none",
         prepare=preflight.limit("members list"),
     ),
     "members add": _write(
@@ -402,7 +400,6 @@ COMMANDS: dict[str, Command] = {
     ),
     "members requests": _read(
         _handler("members_requests"),
-        keep_mode="none",
         prepare=preflight.limit("members requests"),
     ),
     "members approve": _write(_handler("members_approve"), mutation_safe=_always),

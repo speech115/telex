@@ -8,7 +8,7 @@ Imports stay local to each handler so offline commands never import Telethon.
 
 from __future__ import annotations
 
-from tgcli import deadline, env, loop, output, safety
+from tgcli import deadline, env, output, safety
 from tgcli.errors import PolicyError
 
 
@@ -53,6 +53,7 @@ def accounts_remove(args, config) -> dict:
 
 
 def accounts_login(args, config) -> dict:
+    from tgcli import loop
     from tgcli.commands import login as login_cmd
 
     if getattr(args, "continue_id", None):
@@ -99,10 +100,10 @@ def doctor(args, config) -> dict:
     from tgcli.commands import doctor as doctor_cmd
 
     connect = bool(getattr(args, "connect", False))
-    coro = doctor_cmd.run(config, args.account, connect=connect, readonly=args.readonly)
-    if connect:
-        return deadline.run(coro, args.timeout)
-    return loop.run(coro)
+    if not connect:
+        return doctor_cmd.run_offline(config, args.account, readonly=args.readonly)
+    coro = doctor_cmd.run(config, args.account, connect=True, readonly=args.readonly)
+    return deadline.run(coro, args.timeout)
 
 
 async def dialogs(tg, args, account) -> dict:

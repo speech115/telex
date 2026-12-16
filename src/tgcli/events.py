@@ -30,20 +30,19 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
-
-from telethon import utils as telethon_utils
-from telethon.tl import types
+from typing import TYPE_CHECKING, Any, Literal
 
 from tgcli import safety
 from tgcli.errors import ConfigError, PolicyError
-from tgcli.messages import message_to_dict
 from tgcli.state_paths import (
     create_private,
     ensure_state_dir,
     restrict_file,
     state_dir,
 )
+
+if TYPE_CHECKING:
+    from telethon.tl import types
 
 MAX_STORED_EVENTS = 50_000
 SUBSCRIBER_QUEUE_MAX = 256
@@ -117,13 +116,15 @@ def chat_kind_for_peer(peer_id: int | None) -> str:
 def _short_to_message(
     update: types.UpdateShortMessage | types.UpdateShortChatMessage,
 ) -> types.Message:
-    if isinstance(update, types.UpdateShortMessage):
-        peer: Any = types.PeerUser(update.user_id)
-        from_id: Any = None if update.out else types.PeerUser(update.user_id)
+    from telethon.tl import types as tl_types
+
+    if isinstance(update, tl_types.UpdateShortMessage):
+        peer: Any = tl_types.PeerUser(update.user_id)
+        from_id: Any = None if update.out else tl_types.PeerUser(update.user_id)
     else:
-        peer = types.PeerChat(update.chat_id)
-        from_id = types.PeerUser(update.from_id)
-    return types.Message(
+        peer = tl_types.PeerChat(update.chat_id)
+        from_id = tl_types.PeerUser(update.from_id)
+    return tl_types.Message(
         id=update.id,
         peer_id=peer,
         from_id=from_id,
@@ -142,15 +143,21 @@ def _short_to_message(
 
 
 def _message_parts(name: EventName, msg: object) -> _Parts | None:
-    if isinstance(msg, types.MessageEmpty) or not hasattr(msg, "date"):
+    from telethon.tl import types as tl_types
+
+    from tgcli.messages import message_to_dict
+
+    if isinstance(msg, tl_types.MessageEmpty) or not hasattr(msg, "date"):
         return None
     return name, getattr(msg, "peer_id", None), {"message": message_to_dict(msg)}
 
 
 def _update_peer(update: object) -> object | None:
+    from telethon.tl import types as tl_types
+
     channel_id = getattr(update, "channel_id", None)
     if channel_id is not None:
-        return types.PeerChannel(channel_id)
+        return tl_types.PeerChannel(channel_id)
     return getattr(update, "peer", None)
 
 
@@ -167,20 +174,22 @@ def _reaction_counts(update: types.UpdateMessageReactions) -> list[dict[str, Any
 
 
 def _update_parts(update: object) -> _Parts | None:
+    from telethon.tl import types as tl_types
+
     match update:
-        case types.UpdateShortMessage() | types.UpdateShortChatMessage():
+        case tl_types.UpdateShortMessage() | tl_types.UpdateShortChatMessage():
             return _message_parts("telegram.message_new", _short_to_message(update))
-        case types.UpdateNewMessage() | types.UpdateNewChannelMessage():
+        case tl_types.UpdateNewMessage() | tl_types.UpdateNewChannelMessage():
             return _message_parts("telegram.message_new", update.message)
-        case types.UpdateEditMessage() | types.UpdateEditChannelMessage():
+        case tl_types.UpdateEditMessage() | tl_types.UpdateEditChannelMessage():
             return _message_parts("telegram.message_edit", update.message)
-        case types.UpdateDeleteMessages() | types.UpdateDeleteChannelMessages():
+        case tl_types.UpdateDeleteMessages() | tl_types.UpdateDeleteChannelMessages():
             return (
                 "telegram.message_delete",
                 _update_peer(update),
                 {"ids": list(update.messages)},
             )
-        case types.UpdateReadHistoryInbox() | types.UpdateReadChannelInbox():
+        case tl_types.UpdateReadHistoryInbox() | tl_types.UpdateReadChannelInbox():
             return (
                 "telegram.read_inbox",
                 _update_peer(update),
@@ -189,19 +198,19 @@ def _update_parts(update: object) -> _Parts | None:
                     "still_unread_count": int(update.still_unread_count),
                 },
             )
-        case types.UpdateReadHistoryOutbox() | types.UpdateReadChannelOutbox():
+        case tl_types.UpdateReadHistoryOutbox() | tl_types.UpdateReadChannelOutbox():
             return (
                 "telegram.read_outbox",
                 _update_peer(update),
                 {"max_id": int(update.max_id)},
             )
-        case types.UpdateMessageReactions():
+        case tl_types.UpdateMessageReactions():
             return (
                 "telegram.reactions",
                 update.peer,
                 {"message_id": int(update.msg_id), "counts": _reaction_counts(update)},
             )
-        case types.UpdatePinnedMessages() | types.UpdatePinnedChannelMessages():
+        case tl_types.UpdatePinnedMessages() | tl_types.UpdatePinnedChannelMessages():
             return (
                 "telegram.pinned",
                 _update_peer(update),
@@ -221,6 +230,8 @@ def normalize_update(
     Service notifications (`777000`) and any chat in `[safety].deny_chats` are
     dropped unconditionally before persistence or fan-out.
     """
+    from telethon import utils as telethon_utils
+
     now = datetime.now(UTC).isoformat()
     parts = _update_parts(update)
     if parts is None:
