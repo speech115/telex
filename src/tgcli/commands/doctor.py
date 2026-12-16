@@ -113,6 +113,34 @@ def _runtime_fingerprint() -> dict[str, str]:
     }
 
 
+def _has_libssl_ige() -> bool:
+    import ctypes
+    import ctypes.util
+    import platform
+
+    lib: str | None = None
+    if sys.platform == "darwin":
+        release = platform.mac_ver()[0]
+        parts = [int(p) for p in release.split(".") if p.isdigit()]
+        if len(parts) >= 2 and (parts[0] > 10 or (parts[0] == 10 and parts[1] > 14)):
+            lib = (
+                ctypes.util.find_library("libssl.46")
+                or ctypes.util.find_library("libssl.44")
+                or ctypes.util.find_library("libssl.42")
+            )
+        else:
+            lib = ctypes.util.find_library("ssl")
+    else:
+        lib = ctypes.util.find_library("ssl")
+    if not lib:
+        return False
+    try:
+        loaded = ctypes.cdll.LoadLibrary(lib)
+    except OSError:
+        return False
+    return hasattr(loaded, "AES_ige_encrypt")
+
+
 def _aes_backend() -> str:
     """The AES-IGE backend Telethon picked: cryptg, then OpenSSL, then pyaes.
 
@@ -125,7 +153,7 @@ def _aes_backend() -> str:
 
         if importlib.util.find_spec("cryptg") is not None:
             return "cryptg"
-        from telethon.crypto import aes as loaded_aes
+        return "libssl" if _has_libssl_ige() else "pyaes"
     if loaded_aes.cryptg is not None:
         return "cryptg"
     if loaded_aes.libssl.decrypt_ige:
