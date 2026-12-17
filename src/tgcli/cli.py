@@ -183,7 +183,12 @@ def _execute(
     if spec.needs == "config":
         with trace.handler_span():
             return spec.run(args, cfg)
-    return _execute_network(args, cfg)
+    data = _execute_network(args, cfg)
+    if getattr(args, "start_clone", False) and "background" not in data:
+        from tgcli.clone import background
+
+        data["background"] = background.start(args, data["clone"])
+    return data
 
 
 def _execute_network(args, config) -> dict:

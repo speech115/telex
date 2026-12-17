@@ -7,6 +7,7 @@ from telethon.tl import functions, types
 from tgcli import safety
 from tgcli.clone import (
     attribution,
+    background,
     ergonomics,
     init_peers,
     resolve,
@@ -28,12 +29,39 @@ async def init_clone(
     source: str,
     account_alias: str,
     *,
+    start_clone: bool = False,
     replace: bool = False,
     no_comments: bool = False,
 ) -> dict:
     entity, source_kind, source_title = await resolve.resolve_source(tg, source)
     me = await tg.get_me()
-    with state.slot_lock(state.clone_id(me.id, entity.id, source_kind)):
+    slot = state.clone_id(me.id, entity.id, source_kind)
+    if start_clone and not replace and not no_comments:
+        job = background.status(slot)
+        if job and job["status"] == "running":
+            meta = state.load_meta(slot)
+            if meta and meta.destination_peer_id:
+                return {
+                    "clone": {
+                        "id": slot,
+                        "source": {
+                            "id": entity.id,
+                            "title": source_title,
+                            "kind": source_kind,
+                        },
+                        "destination": {
+                            "id": meta.destination_peer_id,
+                            "title": meta.destination_title,
+                        },
+                        "comments": meta.comments,
+                        "status": "ready",
+                    },
+                    "background": {
+                        **job,
+                        "url": f"https://t.me/c/{meta.destination_peer_id}/1",
+                    },
+                }
+    with state.slot_lock(slot):
         return await _init_slot(
             tg,
             entity,
@@ -61,8 +89,12 @@ async def _init_slot(
     load or start the clone, find or create its destination, title it, copy the
     profile and discussion, then mute and file the peers."""
     clone_id = state.resolve_slot(me.id, entity.id, source_kind)
+    if replace and (background.status(clone_id) or {}).get("status") == "running":
+        raise PolicyError("cannot replace a clone while its background job is running")
     if replace and (
-        archived := state.supersede(clone_id, (roster.path_for(clone_id),))
+        archived := state.supersede(
+            clone_id, (roster.path_for(clone_id), background.job_dir(clone_id))
+        )
     ):
         safety.append_audit(
             "clone-init-replace",
@@ -80,15 +112,32 @@ async def _init_slot(
     destination = await _destination(
         tg, clone_state, clone_id, account_alias, fresh_marker=fresh_marker
     )
-    titled = await _shape_destination(
-        tg, clone_state, destination, clone_id, account_alias
+    creating = bool(
+        clone_state.creation_marker
+        and destination.title == clone_state.creation_marker
+        and not clone_state.cursor
+        and not clone_state.discussion_cursor
+        and not clone_state.id_map
     )
+    if clone_state.destination_kind == "forum" and not getattr(
+        destination, "forum", False
+    ):
+        safety.append_audit("clone-init-forum", account_alias, {"clone_id": clone_id})
+        await topics.ensure_forum(tg, destination, entity if creating else None)
     full_chat = await init_peers.copy_profile(
         tg,
         entity,
         destination,
         account_alias,
         clone_state,
+        creating=creating,
+    )
+    if creating and full_chat is not None:
+        await init_peers.copy_settings(
+            tg, destination, full_chat, account_alias, clone_state, entity
+        )
+    titled = await _shape_destination(
+        tg, clone_state, destination, clone_id, account_alias
     )
     if disable_comments:
         clone_state.comments = Comments.DISABLED
@@ -224,12 +273,6 @@ async def _destination(
 async def _shape_destination(
     tg, clone_state: state.CloneState, destination, clone_id: str, account_alias: str
 ) -> str:
-    """Turn a forum destination's topics on and give it the clone's title."""
-    forum = clone_state.destination_kind == "forum"
-    if forum and not getattr(destination, "forum", False):
-        safety.append_audit("clone-init-forum", account_alias, {"clone_id": clone_id})
-    if forum:
-        await topics.ensure_forum(lambda request: tg(request), destination)
     titled = attribution.destination_title(clone_state.source_title)
     if getattr(destination, "title", None) != titled:
         safety.append_audit("clone-init-title", account_alias, {"clone_id": clone_id})

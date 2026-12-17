@@ -13,8 +13,6 @@ from tgcli.clone import attribution
 from tgcli.clone.legs import AnyLeg
 from tgcli.errors import PolicyError
 
-_FLATTEN_FIELDS = ("todo_item_id", "poll_option")
-
 REPLY_HEADER_TYPES = (types.MessageReplyHeader, types.MessageReplyStoryHeader)
 
 
@@ -27,6 +25,9 @@ class Classification:
     quote_entities: tuple = ()
     quote_offset: int | None = None
     peer: object | None = None
+    quote_rich: tuple = ()
+    todo_item_id: int | None = None
+    poll_option: bytes | None = None
 
 
 def _quote_fields(header) -> tuple[str | None, tuple, int | None]:
@@ -39,7 +40,13 @@ def _quote_fields(header) -> tuple[str | None, tuple, int | None]:
 
 def _validate_parent_and_quote(header) -> None:
     parent_id, top_id = header.reply_to_msg_id, header.reply_to_top_id
-    if parent_id is None or any(
+    embedded = (
+        header.reply_from
+        or header.reply_media
+        or header.quote_text
+        or header.quote_rich
+    )
+    if (parent_id is None and not embedded) or any(
         isinstance(item, bool)
         or not isinstance(item, int)
         or not 0 < item <= 2_147_483_647
@@ -47,6 +54,9 @@ def _validate_parent_and_quote(header) -> None:
         if item is not None
     ):
         raise PolicyError("clone reply parent is invalid")
+    rich = getattr(header, "quote_rich", None)
+    if rich and (header.quote_text is not None or header.quote_entities):
+        raise PolicyError("clone reply quote is ambiguous")
     if (
         header.quote_text is not None
         and not isinstance(header.quote_text, str)
@@ -54,7 +64,7 @@ def _validate_parent_and_quote(header) -> None:
         and header.quote_text is None
         or header.quote_offset is not None
         and (
-            header.quote_text is None
+            (header.quote_text is None and not rich)
             or isinstance(header.quote_offset, bool)
             or not isinstance(header.quote_offset, int)
             or header.quote_offset < 0
@@ -99,16 +109,11 @@ def _classify_header(
         return Classification(kind="flatten")
     if not isinstance(header, types.MessageReplyHeader):
         raise PolicyError("clone reply shape is not supported")
-    if (
-        header.reply_to_scheduled
-        or getattr(header, "reply_to_ephemeral", False)
-        or any(getattr(header, field) is not None for field in _FLATTEN_FIELDS)
-    ):
+    if header.reply_to_scheduled or getattr(header, "reply_to_ephemeral", False):
         return Classification(kind="flatten")
     _validate_parent_and_quote(header)
     forum = leg.destination_kind == "forum"
     parent_id = header.reply_to_msg_id
-    assert isinstance(parent_id, int)
     top_id = header.reply_to_top_id
     quote_text, quote_entities, quote_offset = _quote_fields(header)
     peer = header.reply_to_peer_id
@@ -122,8 +127,24 @@ def _classify_header(
             quote_entities=quote_entities,
             quote_offset=quote_offset,
             peer=peer,
+            quote_rich=tuple(header.quote_rich or ()),
+            todo_item_id=header.todo_item_id,
+            poll_option=header.poll_option,
         )
 
+    if parent_id is None or (
+        forum
+        and header.forum_topic
+        and top_id is None
+        and peer is None
+        and (
+            header.reply_from
+            or header.reply_media
+            or header.quote_text
+            or header.quote_rich
+        )
+    ):
+        return result("detached")
     if peer is not None and not attribution.same_peer(peer, source):
         if _peer_matches_id(peer, leg.other.source_peer_id):
             if leg.other.dest_for_raw(parent_id) is not None:
@@ -204,4 +225,5 @@ def input_reply(
         quote_text=classified.quote_text,
         quote_entities=list(classified.quote_entities) or None,
         quote_offset=classified.quote_offset,
+        quote_rich=list(classified.quote_rich) or None,
     )

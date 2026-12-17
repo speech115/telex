@@ -3,6 +3,7 @@
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from tgcli import pace
 from tgcli.clone import topics
 from tgcli.clone.ids import DestCommentId, DestPostId
 from tgcli.errors import PolicyError
@@ -60,7 +61,9 @@ async def scan_tail(
     baseline = recorded_last_id or 1
     if destination_last_id <= baseline:
         return [], []
-    tail = await tg.get_messages(destination, limit=destination_last_id - baseline)
+    count = destination_last_id - baseline
+    paging = {"wait_time": pace.PAGE_WAIT_S, "min_id": baseline} if count > 100 else {}
+    tail = await tg.get_messages(destination, limit=count, **paging)
     ordered = sorted((item for item in tail if item.id > baseline), key=lambda i: i.id)
     unexpected = [item for item in ordered if not expected(item)]
     return unexpected, ordered

@@ -630,6 +630,9 @@ def test_clone_sync_declines_a_proven_original_whose_keyboard_differs(
     seed_clone_with_discussion_source()
     photo = types.MessageMediaPhoto(photo=types.PhotoEmpty(id=7))
     post = _reposted_message(reply_markup=_inline_keyboard())
+    post.reply_markup.rows[0].buttons.append(
+        types.KeyboardInlineButton("Copy", types.InlineButtonTypeCopy("value"))
+    )
     group_original = message(501, message="repost body", media=photo, date=REPOST_DATE)
     client = CloneReforwardClient([post], group_messages=[group_original])
     make_session_fake(monkeypatch, client)
@@ -649,7 +652,12 @@ def test_clone_sync_declines_a_proven_original_whose_keyboard_differs(
         {
             "id": 2,
             "buttons": [
-                {"type": "KeyboardButtonUrl", "text": "Open"},
+                {
+                    "type": "KeyboardButtonUrl",
+                    "text": "Open",
+                    "url": "https://example.com",
+                },
+                {"type": "KeyboardButtonCopy", "text": "Copy", "copy_text": "value"},
                 {"type": "KeyboardButtonCallback", "text": "Vote"},
             ],
         }
@@ -746,3 +754,141 @@ def test_clone_sync_refuses_an_album_item_without_media(
 
     assert "clone album item is not reconstructable: 3" in capsys.readouterr().err
     assert client.requests == []
+
+
+@pytest.mark.parametrize("limited", [False, True])
+def test_clone_does_not_prefetch_skipped_or_over_budget_media(
+    config_env, monkeypatch, run_json, limited
+):
+    seed_clone()
+    client = CloneReuploadClient(
+        [
+            message(2, media=types.MessageMediaPhoto(photo=types.PhotoEmpty(id=7))),
+            message(
+                3,
+                media=types.MessageMediaPhoto(
+                    photo=types.PhotoEmpty(id=8), ttl_seconds=None if limited else 5
+                ),
+            ),
+        ],
+        protected=True,
+    )
+    make_session_fake(monkeypatch, client)
+    args = ["--limit", "1"] if limited else []
+    run_json(["clone", "sync", "@source", *args, "--json"])
+    assert [p.name for p in client.downloads] == ["src-2.bin"]
+
+
+def test_paused_download_has_no_send_intent(config_env, monkeypatch, run_json):
+    from tgcli import pace
+    from tgcli.clone import reupload
+
+    async def paused(*args, **kwargs):
+        pace.reset(0)
+        raise pace.CapReached("paused during download")
+
+    clone = seed_clone()
+    photo = types.MessageMediaPhoto(photo=types.PhotoEmpty(id=7))
+    client = CloneReuploadClient([message(2, media=photo)], protected=True)
+    make_session_fake(monkeypatch, client)
+    monkeypatch.setattr(reupload, "download_for_reupload", paused)
+    report = run_json(["clone", "sync", "@source", "--json"])
+    assert report["remaining"]
+    assert not state.load(clone.clone_id).send_intents
+
+
+def test_empty_manual_preview_preserves_link_without_fetch(
+    config_env, monkeypatch, run_json
+):
+    seed_clone()
+    url = "https://example.org/expired"
+    media = types.MessageMediaWebPage(
+        webpage=types.WebPageEmpty(id=1, url=url), manual=True, force_large_media=True
+    )
+    source = message(
+        2, media=media, message=url, entities=[types.MessageEntityUrl(0, len(url))]
+    )
+    client = CloneReuploadClient([source], protected=True)
+    make_session_fake(monkeypatch, client)
+    run_json(["clone", "sync", "@source", "--json"])
+    [send] = [
+        r
+        for r in client.requests
+        if isinstance(
+            r,
+            (
+                functions.messages.SendMessageRequest,
+                functions.messages.SendMediaRequest,
+            ),
+        )
+    ]
+    assert isinstance(send, functions.messages.SendMessageRequest)
+    assert send.no_webpage and send.message.endswith(url)
+    assert any(isinstance(e, types.MessageEntityUrl) for e in send.entities)
+
+
+@pytest.mark.parametrize("case", ["empty", "edited", "present", "flood", "changed_url"])
+def test_manual_preview_disappears_after_history_read(
+    config_env, monkeypatch, run_json, case
+):
+    from copy import copy
+
+    from tests.test_clone_rich_layout import manual_card
+
+    seed_clone()
+    card = manual_card()
+    url = card.webpage.url
+    item = message(
+        3,
+        message=url,
+        media=card,
+        entities=[types.MessageEntityUrl(0, len(url))],
+        reply_to=types.MessageReplyHeader(reply_to_msg_id=2),
+    )
+
+    class Client(CloneReuploadClient):
+        attempts = []
+
+        async def get_messages(self, entity, limit=None, ids=None):
+            if ids is None:
+                return await super().get_messages(entity, limit)
+            assert entity is self.source and ids == [3]
+            if case == "flood":
+                raise telethon_errors.FloodWaitError(None, capture=123)
+            fresh = copy(item)
+            if case != "present":
+                fresh.media = types.MessageMediaWebPage(
+                    types.WebPageEmpty(
+                        1, url=url if case != "changed_url" else url + "2"
+                    ),
+                    manual=True,
+                )
+            if case == "edited":
+                fresh.message = "changed"
+            return [fresh]
+
+        async def __call__(self, request):
+            if isinstance(request, functions.messages.SendMediaRequest):
+                self.attempts.append(request)
+                raise telethon_errors.BadRequestError(request, "WEBPAGE_NOT_FOUND")
+            return await super().__call__(request)
+
+    client = Client([message(2), item])
+    make_session_fake(monkeypatch, client)
+    run_json(
+        ["clone", "sync", "@source", "--json"],
+        code={"empty": 0, "flood": 5}.get(case, 2),
+    )
+    [first] = client.attempts
+    sends = [
+        r
+        for r in client.requests
+        if isinstance(r, functions.messages.SendMessageRequest)
+    ]
+    if case == "empty":
+        [retry] = sends
+        assert retry.random_id == first.random_id and retry.no_webpage
+        assert retry.message == first.message and retry.entities == first.entities
+        assert retry.reply_to == first.reply_to
+    else:
+        assert not sends

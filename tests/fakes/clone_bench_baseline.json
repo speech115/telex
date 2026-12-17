@@ -15,10 +15,10 @@
           "get_entity": 5,
           "get_input_entity": 1,
           "get_me": 2,
-          "get_messages": 7
+          "get_messages": 5
         },
-        "total_requests": 218,
-        "state_saves": 390,
+        "total_requests": 216,
+        "state_saves": 389,
         "completeness": {
           "expected": 312,
           "copied": 312,

@@ -219,7 +219,20 @@ class CloneSyncClient:
             )
         ]
 
-    async def iter_messages(self, entity, *, min_id=0, reverse=False, wait_time=None):
+    async def iter_messages(
+        self, entity, *, min_id=0, reverse=False, wait_time=None, filter=None
+    ):
+        if isinstance(filter, types.InputMessagesFilterPinned):
+            pinned = (
+                self.source_pinned_msg_id
+                if entity is self.source
+                else self.destination_pinned_msg_id
+            )
+            if pinned is not None:
+                yield message(pinned, chat=entity)
+            return
+        if isinstance(filter, types.InputMessagesFilterUrl):
+            return
         assert entity is self.source
         self.iter_messages_calls.append(("posts", min_id))
         self.page_waits.append(wait_time)
@@ -556,7 +569,9 @@ class CloneCommentsClient(CloneReuploadClient):
             return self.comments
         return super()._history_of(peer)
 
-    async def get_messages(self, entity, limit=None, ids=None):
+    async def get_messages(
+        self, entity, limit=None, ids=None, *, wait_time=None, min_id=0
+    ):
         if ids is not None:
             assert entity is self.source_group
             found = [item for item in self.comments if item.id == ids]
@@ -583,10 +598,20 @@ class CloneCommentsClient(CloneReuploadClient):
             ]
         return await super().get_messages(entity, limit=limit)
 
-    async def iter_messages(self, entity, *, min_id=0, reverse=False, wait_time=None):
+    async def iter_messages(
+        self, entity, *, min_id=0, reverse=False, wait_time=None, filter=None
+    ):
+        if isinstance(filter, types.InputMessagesFilterPinned) and (
+            entity is self.source_group or entity is self.destination_group
+        ):
+            return
         if entity is not self.source_group:
             async for item in super().iter_messages(
-                entity, min_id=min_id, reverse=reverse, wait_time=wait_time
+                entity,
+                min_id=min_id,
+                reverse=reverse,
+                wait_time=wait_time,
+                filter=filter,
             ):
                 yield item
             return

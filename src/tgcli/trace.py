@@ -10,6 +10,7 @@ without double-counting concurrent `asyncio.gather` calls.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import threading
 import time
@@ -93,6 +94,7 @@ class SpanRecorder:
         "parse_ns",
         "_lock",
         "_spans_ns",
+        "_clone_ns",
         "_stack",
         "_handler_start_ns",
         "_rpc_intervals",
@@ -106,6 +108,7 @@ class SpanRecorder:
         self.parse_ns = max(0, parse_ns)
         self._lock = threading.Lock()
         self._spans_ns: dict[str, int] = {}
+        self._clone_ns: dict[str, int] = {}
         self._stack: list[list[Any]] = []
         self._handler_start_ns: int | None = None
         self._rpc_intervals: list[tuple[int, int]] = []
@@ -114,6 +117,10 @@ class SpanRecorder:
         self._last_end_ns: int | None = None
         if self.parse_ns > 0:
             self._spans_ns["parse"] = self.parse_ns
+
+    def add_clone_time(self, stage: str, duration_ns: int) -> None:
+        with self._lock:
+            self._clone_ns[stage] = self._clone_ns.get(stage, 0) + duration_ns
 
     def add_span_ns(self, name: str, duration_ns: int) -> None:
         if duration_ns <= 0:
@@ -249,6 +256,7 @@ class SpanRecorder:
                 name: round(ns / 1_000_000, 3) for name, ns in self._spans_ns.items()
             }
             rpcs = list(self._rpcs)
+            clone_ns = self._clone_ns.copy()
         wall_ms = round(wall_ns / 1_000_000, 3)
         span_sum_ms = round(span_sum_ns / 1_000_000, 3)
         closure_ratio = round(span_sum_ns / wall_ns, 4)
@@ -265,6 +273,10 @@ class SpanRecorder:
             "spans": spans_ms,
             "rpcs": rpcs,
         }
+        if clone_ns:
+            record["clone_ms"] = {
+                key: round(ns / 1_000_000, 3) for key, ns in clone_ns.items()
+            }
         if account is not None:
             record["account"] = account
         return record
@@ -356,3 +368,29 @@ def emit(record: dict[str, Any]) -> None:
             output.note(f"warning: trace file not written: {exc}")
         return
     output.note(f"tgcli.trace {line}")
+
+
+@contextlib.contextmanager
+def clone_stage(stage: str) -> Generator[None]:
+    """Inclusive work durations. Parallel transfers and nested stages overlap."""
+    rec = current()
+    if rec is None:
+        yield
+        return
+    start = time.perf_counter_ns()
+    try:
+        yield
+    finally:
+        rec.add_clone_time(stage, time.perf_counter_ns() - start)
+
+
+def timed_clone_stage(stage: str):
+    def decorate(function):
+        @functools.wraps(function)
+        async def measured(*args, **kwargs):
+            with clone_stage(stage):
+                return await function(*args, **kwargs)
+
+        return measured
+
+    return decorate

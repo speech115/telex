@@ -2,6 +2,7 @@
 
 import json
 
+import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
@@ -20,6 +21,13 @@ from tgcli.cli import main
 from tgcli.clone import state
 
 
+class GroupInputClient(CloneCommentsClient):
+    async def get_input_entity(self, ref):
+        if ref is self.destination_group:
+            return types.InputPeerChannel(channel_id=888, access_hash=1)
+        return await super().get_input_entity(ref)
+
+
 def test_sync_keeps_the_quote_of_a_direct_comment(config_env, monkeypatch, capsys):
     """A comment replying straight to the anchor gets a rebuilt reply header;
     its quote must survive the rebuild."""
@@ -36,7 +44,10 @@ def test_sync_keeps_the_quote_of_a_direct_comment(config_env, monkeypatch, capsy
                     quote=True,
                     quote_text="the claim",
                     quote_offset=4,
-                    quote_entities=[types.MessageEntityBold(offset=0, length=3)],
+                    quote_entities=[
+                        types.MessageEntityBold(offset=0, length=3),
+                        types.MessageEntityUnknown(4, 5),
+                    ],
                 ),
             ),
         ],
@@ -64,7 +75,7 @@ def test_sync_defers_cross_leg_comment_beyond_posts_cursor(
     from tgcli.clone import legs
 
     monkeypatch.setattr(legs, "WINDOW", 2)
-    clone_state = seed_comments_clone()
+    clone_state = seed_comments_clone(cursor=1, discussion_cursor=1)
 
     class FloodBeforeParent(CloneCommentsClient):
         async def __call__(self, request):
@@ -149,12 +160,6 @@ def test_sync_points_channel_post_at_comment_copied_by_an_earlier_run(
     clone_state.record_discussion_mapping(12, 3)
     clone_state.cursor = 2
     state.save(clone_state)
-
-    class GroupInputClient(CloneCommentsClient):
-        async def get_input_entity(self, ref):
-            if ref is self.destination_group:
-                return types.InputPeerChannel(channel_id=888, access_hash=1)
-            return await super().get_input_entity(ref)
 
     client = GroupInputClient(
         [
@@ -434,3 +439,177 @@ def test_sync_saves_the_discussion_cursor_every_fifty_skips(
 
     capsys.readouterr()
     assert state.load(clone_state.clone_id).discussion_cursor == 60
+
+
+def test_posts_first_spends_budget_on_posts_across_windows(
+    config_env, monkeypatch, run_json
+):
+    clone = seed_comments_clone()
+    client = CloneCommentsClient(
+        [message(i) for i in range(2, 105)],
+        [anchor(10, 2), message(12), message(13)],
+    )
+    client.anchor_ids = {2: 500}
+    make_session_fake(monkeypatch, client)
+    result = run_json(
+        ["clone", "sync", "@source", "--posts-first", "--limit", "101", "--json"]
+    )
+    saved = state.load(clone.clone_id)
+    assert result["remaining"]
+    assert len(saved.id_map) == 101
+    assert saved.discussion_cursor == 0
+    assert client.iter_messages_calls == [("posts", 0)]
+
+
+def test_clone_trace_separates_nested_work_from_wall_time(
+    config_env, monkeypatch, run_json, tmp_path
+):
+    seed_comments_clone()
+    client = CloneCommentsClient([message(2)], [anchor(10, 2), message(12)])
+    client.anchor_ids = {2: 500}
+    make_session_fake(monkeypatch, client)
+    path = tmp_path / "clone.jsonl"
+    monkeypatch.setenv("TGCLI_TRACE_FILE", str(path))
+    run_json(["clone", "sync", "@source", "--json"])
+    record = json.loads(path.read_text())
+    assert {"posts", "comments", "persist", "plan", "history"} <= record[
+        "clone_ms"
+    ].keys()
+    assert record["closure_ratio"] < 1.05
+
+
+def test_posts_first_returns_to_posts_after_required_comment(
+    config_env, monkeypatch, run_json
+):
+    clone = seed_comments_clone()
+    client = GroupInputClient(
+        [
+            message(2),
+            message(
+                3,
+                reply_to=types.MessageReplyHeader(
+                    reply_to_msg_id=12, reply_to_peer_id=types.PeerChannel(55)
+                ),
+            ),
+            message(4),
+        ],
+        [anchor(10, 2), message(12), message(13), message(14)],
+    )
+    client.anchor_ids = {2: 500}
+    make_session_fake(monkeypatch, client)
+    result = run_json(
+        ["clone", "sync", "@source", "--posts-first", "--limit", "3", "--json"]
+    )
+    saved = state.load(clone.clone_id)
+    assert result["sync"]["reply_flattened"] == 0
+    assert saved.cursor == 3
+    assert saved.discussion_cursor == 12
+    assert saved.discussion_dest_for(12) is not None
+
+
+def test_posts_first_pins_before_comment_backlog(config_env, monkeypatch, run_json):
+    seed_comments_clone()
+    client = CloneCommentsClient([message(2)], [anchor(10, 2), message(12)])
+    client.source_pinned_msg_id = 2
+    client.anchor_ids = {2: 500}
+    make_session_fake(monkeypatch, client)
+    run_json(["clone", "sync", "@source", "--posts-first", "--json"])
+    [pin] = [
+        r
+        for r in client.requests
+        if isinstance(r, functions.messages.UpdatePinnedMessageRequest)
+    ]
+    assert client.requests.index(pin) < client.requests.index(group_sends(client)[0])
+
+
+def test_posts_first_paces_long_discussion_tail(config_env, monkeypatch, run_json):
+    from tgcli import pace
+
+    class Client(CloneCommentsClient):
+        pauses = []
+
+        async def get_messages(self, entity, limit=None, ids=None, **kwargs):
+            if entity is self.destination_group and limit and limit > 100:
+                self.pauses.append(kwargs.get("wait_time"))
+            return await super().get_messages(entity, limit=limit, ids=ids)
+
+    seed_comments_clone()
+    client = Client([message(2)], [anchor(10, 2)])
+    client.group_last_id = 140
+    client.anchor_ids = {i: i for i in range(2, 141)}
+    make_session_fake(monkeypatch, client)
+    run_json(["clone", "sync", "@source", "--posts-first", "--json"])
+    assert client.pauses == [pace.PAGE_WAIT_S]
+
+
+def test_inaccessible_source_keeps_existing_comment_mappings(
+    config_env, monkeypatch, run_json
+):
+    clone = seed_comments_clone()
+    clone.record_discussion_mapping(12, 2)
+    clone.discussion_cursor = 12
+    state.save(clone)
+
+    class Client(CloneCommentsClient):
+        async def get_entity(self, ref):
+            if getattr(ref, "channel_id", None) == 55:
+                raise telethon_errors.ChannelPrivateError(request=None)
+            return await super().get_entity(ref)
+
+    client = Client([message(2)])
+    make_session_fake(monkeypatch, client)
+    run_json(["clone", "sync", "@source", "--json"], code=2)
+    saved = state.load(clone.clone_id)
+    assert saved.discussion_cursor == 12 and saved.discussion_id_map == {12: 2}
+
+
+def test_invalid_discussion_lookup_recovers_exact_anchor(
+    config_env, monkeypatch, run_json
+):
+    seed_comments_clone()
+
+    class Client(CloneCommentsClient):
+        async def __call__(self, request):
+            if isinstance(request, functions.messages.GetDiscussionMessageRequest):
+                raise telethon_errors.MsgIdInvalidError(request)
+            return await super().__call__(request)
+
+        async def iter_messages(self, entity, **kwargs):
+            if entity is self.destination_group:
+                assert kwargs["wait_time"] > 0
+                yield anchor(498, 2, source_channel_id=444, chat=888)
+                yield anchor(499, 3, source_channel_id=999, chat=888)
+                yield anchor(500, 2, source_channel_id=999, chat=888)
+                return
+            async for item in super().iter_messages(entity, **kwargs):
+                yield item
+
+    client = Client(
+        [message(2)],
+        [
+            anchor(10, 2),
+            message(12, reply_to=types.MessageReplyHeader(reply_to_msg_id=10)),
+        ],
+    )
+    make_session_fake(monkeypatch, client)
+    run_json(["clone", "sync", "@source", "--json"])
+    [send] = group_sends(client)
+    assert send.reply_to.reply_to_msg_id == 500
+
+
+@pytest.mark.parametrize("cursor", [0, 1])
+def test_initial_unlimited_sync_prioritizes_posts(
+    config_env, monkeypatch, run_json, cursor
+):
+    seed_comments_clone(cursor=cursor)
+    client = CloneCommentsClient(
+        [message(i) for i in range(2, 105)],
+        [anchor(10, 2), message(12)],
+    )
+    client.anchor_ids = {2: 500}
+    make_session_fake(monkeypatch, client)
+    result = run_json(["clone", "sync", "@source", "--json"])
+    assert not result["remaining"]
+    assert [x for x in client.iter_messages_calls if x[0] == "posts"] == [
+        ("posts", cursor)
+    ]

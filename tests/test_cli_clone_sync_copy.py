@@ -341,3 +341,168 @@ def test_clone_sync_reuploads_nested_reply_with_mapped_root(
     [request] = client.requests
     assert request.reply_to.reply_to_msg_id == 1002
     assert request.reply_to.top_msg_id == 1001
+
+
+def test_refused_forward_cap_leaves_no_intent(config_env, monkeypatch, run_json):
+    from telethon import errors
+
+    from tgcli import pace
+    from tgcli.clone import state
+
+    clone = seed_clone()
+
+    class Client(CloneSyncClient):
+        async def __call__(self, request):
+            if isinstance(request, functions.messages.ForwardMessagesRequest):
+                pace.reset(0)
+                raise errors.BadRequestError(request, "MESSAGE_ID_INVALID", 400)
+            return await super().__call__(request)
+
+    make_session_fake(monkeypatch, Client([message(2), message(3)]))
+    assert run_json(["clone", "sync", "@source", "--json"])["remaining"]
+    saved = state.load(clone.clone_id)
+    assert not saved.send_intents and not saved.id_map
+
+
+def test_structured_replies_keep_mapped_parent(config_env, monkeypatch, run_json):
+    clone = seed_clone()
+    clone.record_mapping(1, 1001)
+    clone.cursor = 1
+    state.save(clone)
+    rich = [types.TextBold(types.TextPlain("excerpt"))]
+    headers = [
+        types.MessageReplyHeader(reply_to_msg_id=1, **fields)
+        for fields in (
+            {"todo_item_id": 9},
+            {"poll_option": b"a"},
+            {"quote_rich": rich, "quote_offset": 0},
+        )
+    ]
+    client = CloneReuploadClient(
+        [message(i, reply_to=h) for i, h in enumerate(headers, 2)]
+    )
+    client.destination_last_id = 1001
+    make_session_fake(monkeypatch, client)
+    run_json(["clone", "sync", "@source", "--json"])
+    sent = [
+        r.reply_to
+        for r in client.requests
+        if isinstance(r, functions.messages.SendMessageRequest)
+    ]
+    assert [r.reply_to_msg_id for r in sent] == [1001] * 3
+    assert sent[0].todo_item_id is None and sent[1].poll_option is None
+    assert sent[2].quote_rich == rich and sent[2].quote_offset == 0
+    assert bytes(sent[2])
+
+
+def test_foreign_quote_fallback_keeps_entities_and_reports_media(
+    config_env, monkeypatch, run_json
+):
+    clone = seed_clone(kind="basic", title="Legacy group")
+    clone.record_mapping(1, 1001)
+    clone.cursor = 1
+    state.save(clone)
+    reply = types.MessageReplyHeader(
+        reply_to_msg_id=1,
+        reply_to_peer_id=types.PeerChat(456),
+        quote_text="😀 note",
+        quote_entities=[types.MessageEntityItalic(3, 4)],
+        reply_from=types.MessageFwdHeader(date=None, from_name="Original"),
+        reply_media=types.MessageMediaPhoto(photo=types.PhotoEmpty(3)),
+    )
+    client = CloneReuploadClient([message(2, reply_to=reply)])
+    client.source = legacy_group()
+    client.destination_last_id = 1001
+    make_session_fake(monkeypatch, client)
+    report = run_json(["clone", "sync", "@source", "--json"], code=2)
+    [sent] = [
+        r
+        for r in client.requests
+        if isinstance(r, functions.messages.SendMessageRequest)
+    ]
+    assert "Original" in sent.message
+    [italic] = [e for e in sent.entities if isinstance(e, types.MessageEntityItalic)]
+    assert (
+        sent.message.encode("utf-16-le")[
+            italic.offset * 2 : 2 * (italic.offset + italic.length)
+        ].decode("utf-16-le")
+        == "note"
+    )
+    assert report["sync"]["quote_flattened"][0]["reply_media"] == "MessageMediaPhoto"
+
+
+def test_rich_foreign_quote_keeps_styles_on_fallback(config_env, monkeypatch, run_json):
+    seed_clone(kind="basic", title="Legacy group")
+    header = types.MessageReplyHeader(
+        reply_to_msg_id=7,
+        reply_to_peer_id=types.PeerChat(456),
+        quote_rich=[types.TextPlain("😀 "), types.TextBold(types.TextPlain("word"))],
+    )
+    client = CloneReuploadClient([message(2, reply_to=header)])
+    client.source = legacy_group()
+    make_session_fake(monkeypatch, client)
+    report = run_json(["clone", "sync", "@source", "--json"], code=2)
+    assert report["sync"]["quote_flattened"][0]["quote_rich"]
+    [sent] = [
+        r
+        for r in client.requests
+        if isinstance(r, functions.messages.SendMessageRequest)
+    ]
+    assert "😀 word" in sent.message
+    assert any(
+        isinstance(e, types.MessageEntityBold)
+        and sent.message.encode("utf-16-le")[
+            2 * e.offset : 2 * (e.offset + e.length)
+        ].decode("utf-16-le")
+        == "word"
+        for e in sent.entities
+    )
+
+
+def test_detached_quote_keeps_embedded_attribution(config_env, monkeypatch, run_json):
+    seed_clone()
+    reply = types.MessageReplyHeader(
+        reply_from=types.MessageFwdHeader(date=None, from_name="Original"),
+        quote_text="excerpt",
+        reply_media=types.MessageMediaPhoto(photo=types.PhotoEmpty(3)),
+    )
+    client = CloneReuploadClient([message(2, reply_to=reply, message="body")])
+    make_session_fake(monkeypatch, client)
+    report = run_json(["clone", "sync", "@source", "--json"], code=2)
+    [sent] = [
+        r
+        for r in client.requests
+        if isinstance(r, functions.messages.SendMessageRequest)
+    ]
+    assert "Original\nexcerpt\n\nbody" in sent.message
+    assert sent.reply_to is None
+    assert report["sync"]["quote_flattened"] == [
+        {
+            "id": 2,
+            "peer": None,
+            "reason": "missing_parent",
+            "reply_media": "MessageMediaPhoto",
+        }
+    ]
+    assert not client.downloads
+
+
+def test_story_reply_warns_without_contacting_story_owner(
+    config_env, monkeypatch, capsys
+):
+    seed_clone()
+    header = types.MessageReplyStoryHeader(peer=types.PeerUser(456), story_id=97)
+    client = CloneSyncClient([message(2, message="reply", reply_to=header)])
+    make_session_fake(monkeypatch, client)
+    assert main(["clone", "sync", "@source", "--json"]) == 0
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report["sync"]["reply_flattened"] == 1
+    assert "message 2 cannot retain reply to story 97" in captured.err
+    assert all(not type(req).__module__.endswith(".stories") for req in client.requests)
+    [req] = [
+        r
+        for r in client.requests
+        if isinstance(r, functions.messages.ForwardMessagesRequest)
+    ]
+    assert req.to_peer is client.destination

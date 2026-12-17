@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from telethon import errors as telethon_errors
-from telethon.tl import functions, types
+from telethon.tl import types
 
 from tgcli.clone import snapshot
 
@@ -119,44 +119,12 @@ def test_story_render_treats_private_peer_as_unknown_author():
 
 
 class VoteClient:
-    def __init__(
-        self,
-        *,
-        retract_ok=True,
-        cast_updates=None,
-        flood_on_retract=False,
-    ):
+    def __init__(self):
         self.requests = []
-        self.retract_ok = retract_ok
-        self.flood_on_retract = flood_on_retract
-        self.cast_updates = cast_updates
 
     async def __call__(self, request):
         self.requests.append(request)
-        if isinstance(request, functions.messages.SendVoteRequest):
-            if request.options == []:
-                if self.flood_on_retract:
-                    raise telethon_errors.FloodWaitError(request=request, capture=30)
-                if not self.retract_ok:
-                    raise telethon_errors.RPCError(request, "RETRACT", 400)
-                return SimpleNamespace(updates=[])
-            if self.cast_updates is not None:
-                return self.cast_updates
-            return SimpleNamespace(
-                updates=[
-                    types.UpdateMessagePoll(
-                        poll_id=1,
-                        results=types.PollResults(
-                            results=[
-                                types.PollAnswerVoters(option=b"0", voters=5),
-                                types.PollAnswerVoters(option=b"1", voters=6),
-                            ],
-                            total_voters=11,
-                        ),
-                    )
-                ]
-            )
-        raise AssertionError(f"unexpected request {request!r}")
+        raise AssertionError("poll rendering must be offline")
 
 
 def _anonymous_open_poll_message(*, results=()):
@@ -212,7 +180,11 @@ async def test_render_skips_vote_for_public_quiz_and_closed_polls():
         )
         assert client.requests == []
         assert snapshot.BREAKDOWN_UNAVAILABLE in text
-        assert marker == {"message_id": 1, "status": "skipped", "reason": "ineligible"}
+        assert marker == {
+            "message_id": 1,
+            "status": "skipped",
+            "reason": "source_readonly",
+        }
 
 
 @pytest.mark.asyncio
@@ -226,69 +198,7 @@ async def test_render_skips_vote_when_sends_blocked(monkeypatch):
     assert client.requests == []
     assert snapshot.BREAKDOWN_UNAVAILABLE in text
     assert marker["status"] == "skipped"
-    assert marker["reason"] == "readonly"
-
-
-@pytest.mark.asyncio
-async def test_render_retract_failure_marks_loud_outcome(monkeypatch):
-    notes = []
-    monkeypatch.setattr(
-        "tgcli.clone.snapshot.note",
-        lambda msg: notes.append(msg),
-    )
-    monkeypatch.setattr(snapshot.safety, "append_audit", lambda *a, **k: None)
-
-    client = VoteClient(retract_ok=False)
-    message = _anonymous_open_poll_message()
-    text, _, marker = await snapshot.render(
-        client,
-        message,
-        peer=object(),
-        account_alias="main",
-    )
-    assert "40% · 4 голоса" in text
-    assert marker["status"] == "retract_failed"
-    assert any("retract" in item.lower() for item in notes)
-
-
-@pytest.mark.asyncio
-async def test_render_retracts_even_when_cast_updates_lack_breakdown(monkeypatch):
-    """Cast without UpdateMessagePoll still retracts and degrades."""
-    notes = []
-    audits = []
-    monkeypatch.setattr(
-        "tgcli.clone.snapshot.note",
-        lambda msg: notes.append(msg),
-    )
-    monkeypatch.setattr(
-        snapshot.safety,
-        "append_audit",
-        lambda kind, alias, payload: audits.append((kind, alias, payload)),
-    )
-
-    client = VoteClient(cast_updates=SimpleNamespace(updates=[]))
-    message = _anonymous_open_poll_message()
-    text, _, marker = await snapshot.render(
-        client,
-        message,
-        peer=object(),
-        account_alias="main",
-    )
-    votes = [
-        req
-        for req in client.requests
-        if isinstance(req, functions.messages.SendVoteRequest)
-    ]
-    assert [req.options for req in votes] == [[b"0"], []]
-    assert snapshot.BREAKDOWN_UNAVAILABLE in text
-    assert marker["status"] == "capture_failed"
-    assert [kind for kind, _, _ in audits] == [
-        "clone-sync-poll-vote",
-        "clone-sync-poll-retract",
-        "clone-sync-poll-retract-result",
-    ]
-    assert audits[-1][2] == {"message_id": 31, "status": "retracted"}
-    assert any("did not reveal" in item.lower() for item in notes)
+    assert marker["reason"] == "source_readonly"
 
 
 @pytest.mark.asyncio
@@ -325,5 +235,112 @@ async def test_render_rich_message_snapshot_keeps_body_and_attachment_names():
     text, entities, marker = await snapshot.render(None, message)
     assert "Summary line" in text
     assert "report.pdf" in text
+    assert entities == []
+    assert marker is None
+
+
+@pytest.mark.asyncio
+async def test_render_invoice_locked_preview_and_non_xtr_currency():
+    media = types.MessageMediaInvoice(
+        title="Sticker Pack",
+        description="Digital goods",
+        currency="USD",
+        total_amount=1999,
+        start_param="pack",
+        extended_media=types.MessageExtendedMediaPreview(
+            w=512, h=512, video_duration=5
+        ),
+    )
+    text, entities, marker = await snapshot.render(
+        None, SimpleNamespace(id=10, media=media, message="", entities=[])
+    )
+    assert "Sticker Pack" in text
+    assert "1999" in text and "USD" in text
+    assert "512×512" in text and "5 сек." in text
+    assert "оплата не выполняется" in text
+    assert entities == []
+    assert marker is None
+
+
+@pytest.mark.asyncio
+async def test_render_video_stream_slug_and_invite_message():
+    slug_msg = SimpleNamespace(
+        id=11,
+        media=types.MessageMediaVideoStream(
+            call=types.InputGroupCallSlug(slug="stream-xyz"),
+            rtmp_stream=False,
+        ),
+        message="",
+        entities=[],
+    )
+    invite_msg = SimpleNamespace(
+        id=12,
+        media=types.MessageMediaVideoStream(
+            call=types.InputGroupCallInviteMessage(msg_id=88),
+            rtmp_stream=False,
+        ),
+        message="",
+        entities=[],
+    )
+    slug_text, _, _ = await snapshot.render(None, slug_msg)
+    invite_text, _, _ = await snapshot.render(None, invite_msg)
+    assert "stream-xyz" in slug_text
+    assert "#88" in invite_text
+
+
+@pytest.mark.asyncio
+async def test_render_unavailable_story_preserves_mention_and_outer_caption_entities():
+    class Client:
+        async def get_entity(self, peer):
+            return SimpleNamespace(
+                id=88, first_name="Bob", last_name="", username="bob"
+            )
+
+    msg = SimpleNamespace(
+        id=13,
+        media=types.MessageMediaStory(
+            peer=types.PeerUser(88), id=777, via_mention=True
+        ),
+        message="Check this",
+        entities=[types.MessageEntityBold(offset=0, length=5)],
+    )
+    text, entities, marker = await snapshot.render(Client(), msg)
+    assert text.startswith("Stories недоступна\nАвтор: Bob")
+    assert "777" in text
+    assert "Check this" in text
+    raw = text.encode("utf-16-le")
+    slices = [
+        (type(e), raw[2 * e.offset : 2 * (e.offset + e.length)].decode("utf-16-le"))
+        for e in entities
+    ]
+    assert slices == [
+        (types.MessageEntityTextUrl, "Bob"),
+        (types.MessageEntityBold, "Check"),
+    ]
+    assert marker is None
+
+
+@pytest.mark.asyncio
+async def test_render_poll_surfaces_ttl_nested_media_without_bypass():
+    media = types.MessageMediaPoll(
+        poll=types.Poll(
+            id=2,
+            question=types.TextWithEntities(text="TTL poll", entities=[]),
+            answers=[
+                types.PollAnswer(
+                    text=types.TextWithEntities(text="Yes", entities=[]), option=b"0"
+                )
+            ],
+            hash=0,
+        ),
+        results=types.PollResults(results=[], total_voters=0),
+        attached_media=types.MessageMediaPhoto(
+            photo=types.PhotoEmpty(id=99), ttl_seconds=10
+        ),
+    )
+    text, entities, marker = await snapshot.render(
+        None, SimpleNamespace(id=14, media=media)
+    )
+    assert "TTL 10 сек." in text
     assert entities == []
     assert marker is None

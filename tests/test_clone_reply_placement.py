@@ -177,6 +177,7 @@ def _check(truth: Truth, sync: dict) -> None:
     )
 
 
+@pytest.mark.parametrize("mode", [[], ["--posts-first"]])
 @settings(
     max_examples=120,
     derandomize=True,
@@ -224,7 +225,7 @@ def _check(truth: Truth, sync: dict) -> None:
     )
 )
 def test_every_clone_reply_lands_with_its_parent_or_is_counted_flat(
-    world, config_env, tmp_path_factory, capsys
+    world, config_env, tmp_path_factory, capsys, mode
 ):
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path_factory.mktemp("state")))
@@ -233,7 +234,7 @@ def test_every_clone_reply_lands_with_its_parent_or_is_counted_flat(
         make_session_fake(monkeypatch, client)
         capsys.readouterr()
 
-        assert main(["clone", "sync", "@source", "--json"]) == 0
+        assert main(["clone", "sync", "@source", *mode, "--json"]) == 0
 
         sync = json.loads(capsys.readouterr().out)["sync"]
         final = state.load(seeded.clone_id)

@@ -33,6 +33,14 @@ def prepare(parser: argparse.ArgumentParser, args, spec: Command) -> None:
     _enforce_gate(args, spec)
     if spec.prepare is not None:
         spec.prepare(parser, args)
+    _prepare_resume_on_flood(args)
+
+
+def _prepare_resume_on_flood(args) -> None:
+    if getattr(args, "resume_on_flood", False) and (
+        getattr(args, "all", False) or getattr(args, "limit", None) is not None
+    ):
+        raise PolicyError("--resume-on-flood requires one source without --limit")
 
 
 def _enforce_gate(args, spec: Command) -> None:

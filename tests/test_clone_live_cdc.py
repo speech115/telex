@@ -119,7 +119,8 @@ def test_edit_posts_reply_preserving_original_and_is_idempotent(
     assert out2["edits_replied"] == 0
 
 
-def test_poll_edit_updates_snapshot_in_place(config_env, monkeypatch, capsys):
+@pytest.mark.parametrize("native", [True, False])
+def test_poll_edit_updates_snapshot_in_place(config_env, monkeypatch, capsys, native):
     clone_state = seed_clone()
     clone_state.record_mapping(2, 20)
     clone_state.cursor = 2
@@ -131,12 +132,34 @@ def test_poll_edit_updates_snapshot_in_place(config_env, monkeypatch, capsys):
         media=poll_media(total_voters=25),
         edit_date=dt.datetime(2026, 12, 6, 12, 5, tzinfo=dt.UTC),
     )
-    client = CdcClient([], edits=[updated_poll], next_pts=7)
+
+    class PollClient(CdcClient):
+        async def get_messages(self, entity, limit=None, ids=None):
+            if ids is not None:
+                assert entity is self.destination and ids == [20]
+                return [
+                    message(
+                        20,
+                        chat=999,
+                        media=poll_media() if native else None,
+                        message="" if native else "📊 Результаты опроса",
+                    )
+                ]
+            return await super().get_messages(entity, limit=limit)
+
+    client = PollClient([], edits=[updated_poll], next_pts=7)
     client.destination_last_id = 20
     make_session_fake(monkeypatch, client)
 
     assert main(["clone", "sync", "@source", "--json"]) == 0
     out = json.loads(capsys.readouterr().out)["sync"]
+    if native:
+        assert out["polls_updated"] == 0
+        assert not any(
+            isinstance(r, functions.messages.EditMessageRequest)
+            for r in client.requests
+        )
+        return
     assert out["polls_updated"] == 1
     edits = [
         r
@@ -525,3 +548,52 @@ def test_topic_intent_rejects_unrelated_message_in_destination_tail(config_env):
             )
         )
     assert state.load(clone_state.clone_id).topic_map == {}
+
+
+@pytest.mark.parametrize("damaged", [True, False])
+def test_rich_edit_never_becomes_empty_reply(
+    config_env, monkeypatch, run_json, damaged
+):
+    from tests.test_clone_rich_layout import slideshow
+
+    clone = seed_clone()
+    clone.record_mapping(2, 20)
+    clone.cursor = 2
+    clone.source_pts = 5
+    state.save(clone)
+    edited = message(
+        2,
+        message="",
+        rich_message=slideshow(),
+        edit_date=dt.datetime(2026, 12, 6, tzinfo=dt.UTC),
+    )
+
+    class Client(CdcClient):
+        async def get_messages(self, entity, limit=None, ids=None):
+            if entity is self.destination and self.destination_last_id == 21:
+                return [
+                    message(
+                        21,
+                        chat=999,
+                        rich_message=None if damaged else slideshow(),
+                        reply_to=types.MessageReplyHeader(reply_to_msg_id=20),
+                    )
+                ]
+            return await super().get_messages(entity, limit=limit)
+
+    client = Client([], edits=[edited], next_pts=7)
+    client.destination_last_id = 20
+    make_session_fake(monkeypatch, client)
+    args = ["clone", "sync", "@source", "--json"]
+    result = run_json(args, code=2 if damaged else 0)
+    if damaged:
+        assert "RichMessage" in str(result)
+        run_json(args, code=2)
+    [sent] = [
+        r
+        for r in client.requests
+        if isinstance(r, functions.messages.SendMessageRequest)
+    ]
+    assert isinstance(sent.rich_message, types.InputRichMessage)
+    assert sent.reply_to.reply_to_msg_id == 20
+    assert state.load(clone.clone_id).source_pts == (5 if damaged else 7)

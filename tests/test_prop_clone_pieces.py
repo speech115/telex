@@ -254,7 +254,12 @@ def test_protected_content_is_never_forwarded_and_a_copy_names_its_author(
 
     assert plan.reply_to is None and plan.reply_flattened is False
     if size == 1 and poll:
-        assert plan.mode == "snapshots"
+        if source_protected or protected[0]:
+            assert plan.mode == "snapshots"
+            assert plan.snapshot_fallback is False
+        else:
+            assert plan.mode == "forwarded"
+            assert plan.snapshot_fallback is True
     elif source_protected or any(protected[:size]):
         assert plan.mode == "reuploaded"
     else:

@@ -199,8 +199,9 @@ def test_clone_init_copies_nonempty_channel_description(
     assert request.peer is client.destination
     assert request.about == "Source description"
     audits = [json.loads(line) for line in safety.audit_path().read_text().splitlines()]
-    assert [record["action"] for record in audits][-2:] == [
+    assert [record["action"] for record in audits][-3:] == [
         "clone-init-about",
+        "clone-init-title",
         "clone-init-ergonomics",
     ]
 
@@ -482,8 +483,6 @@ def test_reinit_while_source_unlinked_keeps_copied_comments_loadable(
 def test_reinit_with_unreadable_group_after_copied_comments_stays_loadable(
     config_env, monkeypatch, capsys
 ):
-    """The init-time twin of sync's degrade: a clone with copied comments whose
-    linked group turns unreadable records "unavailable" and still loads."""
     clone_state = state.CloneState.new(
         account_user_id=42, source_peer_id=123, source_title="Source channel"
     )
@@ -502,13 +501,12 @@ def test_reinit_with_unreadable_group_after_copied_comments_stays_loadable(
     client.linked = linked_group()
     client.linked_history_error = telethon_errors.ChannelPrivateError(request=None)
     make_session_fake(monkeypatch, client)
-    assert main(["clone", "init", "@source", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["clone"]["comments"] == "unavailable"
-
+    assert main(["clone", "init", "@source", "--json"]) == 2
+    assert "progress preserved" in capsys.readouterr().out
     saved = state.load(clone_state.clone_id)
-    assert saved.comments == "unavailable"
-    assert saved.discussion_cursor == 0
-    assert saved.discussion_id_map == {}
+    assert saved.comments == "enabled"
+    assert saved.discussion_cursor == 12
+    assert saved.discussion_id_map == {12: 5}
 
 
 def test_plain_reinit_upgrades_unavailable_clone_with_no_copied_posts(
@@ -1090,3 +1088,55 @@ def test_fresh_clone_init_skips_full_dialog_scan(config_env, monkeypatch, run_js
 
     payload = run_json(["clone", "init", "@source", "--json"])
     assert payload["clone"]["status"] == "ready"
+
+
+@pytest.mark.parametrize("forum", [False, True])
+def test_new_clone_settings_are_creation_only(config_env, monkeypatch, run_json, forum):
+    reactions = types.ChatReactionsSome([types.ReactionEmoji("👍")])
+    setting = functions.messages.SetChatAvailableReactionsRequest
+    view = functions.channels.ToggleViewForumAsMessagesRequest
+
+    class Client(CloneInitClient):
+        async def __call__(self, request):
+            if isinstance(request, (setting, view)):
+                self.requests.append(request)
+                return True
+            response = await super().__call__(request)
+            if isinstance(request, functions.channels.GetFullChannelRequest):
+                response.full_chat.available_reactions = reactions
+                response.full_chat.reactions_limit = 2
+                response.full_chat.view_forum_as_messages = forum
+                response.full_chat.paid_reactions_available = True
+            return response
+
+    client = Client()
+    if forum:
+        client.source = channel(
+            123, "Forum chat", broadcast=False, megagroup=True, forum=True
+        )
+        client.source.forum_tabs = True
+        client.source.forum_sidebar = True
+    make_session_fake(monkeypatch, client)
+    args = ["clone", "init", "@source", "--json"]
+    run_json(args)
+    [copied] = [r for r in client.requests if isinstance(r, setting)]
+    assert copied.peer is client.destination
+    assert copied.available_reactions == reactions and copied.reactions_limit == 2
+    assert not copied.paid_enabled
+    if forum:
+        [toggle] = [
+            r
+            for r in client.requests
+            if isinstance(r, functions.channels.ToggleForumRequest)
+        ]
+        assert toggle.tabs and toggle.sidebar
+        [mode] = [r for r in client.requests if isinstance(r, view)]
+        assert mode.enabled and mode.channel is client.destination
+    client.requests.clear()
+    client.destination.forum_tabs = False
+    client.destination.forum_sidebar = False
+    run_json(args)
+    assert not any(
+        isinstance(r, (view, setting, functions.channels.ToggleForumRequest))
+        for r in client.requests
+    )

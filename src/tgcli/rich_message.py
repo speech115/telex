@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from telethon.tl import types
+from telethon.tl.tlobject import TLObject
 
 from tgcli.media_extract import best_photo_size, photo_best_byte_size
 
@@ -217,31 +218,51 @@ def _photo_attachment(photo) -> RichAttachment:
     )
 
 
+_ATTACHMENT_FIELDS = {
+    types.PageBlockDocument: ("doc", "document_id"),
+    types.PageBlockVideo: ("doc", "video_id"),
+    types.PageBlockAudio: ("doc", "audio_id"),
+    types.PageBlockPhoto: ("photo", "photo_id"),
+    types.PageBlockEmbed: ("photo", "poster_photo_id"),
+    types.PageBlockEmbedPost: ("photo", "author_photo_id"),
+    types.PageRelatedArticle: ("photo", "photo_id"),
+    types.TextImage: ("doc", "document_id"),
+}
+
+
 def _collect_block_refs(blocks, refs: list[tuple[str, int]]) -> None:
-    for block in blocks or ():
-        if isinstance(block, types.PageBlockDocument):
-            refs.append(("doc", block.document_id))
-        elif isinstance(block, types.PageBlockVideo):
-            refs.append(("doc", block.video_id))
-        elif isinstance(block, types.PageBlockAudio):
-            refs.append(("doc", block.audio_id))
-        elif isinstance(block, types.PageBlockPhoto):
-            refs.append(("photo", block.photo_id))
-        elif isinstance(block, types.PageBlockCover):
-            _collect_block_refs([block.cover], refs)
-        elif isinstance(block, types.PageBlockCollage | types.PageBlockSlideshow):
-            _collect_block_refs(block.items, refs)
-        elif isinstance(
-            block,
-            types.PageBlockDetails
-            | types.PageBlockBlockquoteBlocks
-            | types.PageBlockEmbedPost,
-        ):
-            _collect_block_refs(block.blocks, refs)
-        elif isinstance(block, types.PageBlockList | types.PageBlockOrderedList):
-            for item in block.items or ():
-                if hasattr(item, "blocks"):
-                    _collect_block_refs(item.blocks, refs)
+    for node in blocks or ():
+        if isinstance(node, list):
+            _collect_block_refs(node, refs)
+        elif isinstance(node, TLObject):
+            if spec := _ATTACHMENT_FIELDS.get(type(node)):
+                kind, key = spec
+                value = getattr(node, key)
+                optional = isinstance(
+                    node,
+                    (
+                        types.PageBlockEmbed,
+                        types.PageBlockEmbedPost,
+                        types.PageRelatedArticle,
+                    ),
+                )
+                if value or not optional:
+                    refs.append((kind, value))
+            _collect_block_refs(vars(node).values(), refs)
+
+
+def complete_layout(rich) -> bool:
+    if rich is None:
+        return True
+    if rich.part or not rich.blocks:
+        return False
+    photos = {p.id for p in rich.photos if isinstance(p, types.Photo)}
+    docs = {d.id for d in rich.documents if isinstance(d, types.Document)}
+    if len(photos) != len(rich.photos) or len(docs) != len(rich.documents):
+        return False
+    refs: list[tuple[str, int]] = []
+    _collect_block_refs(rich.blocks, refs)
+    return all(item_id in (docs if kind == "doc" else photos) for kind, item_id in refs)
 
 
 def extract_attachments(rich_message) -> list[RichAttachment]:
