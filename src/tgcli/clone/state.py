@@ -28,9 +28,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, cast
 
+from tgcli import trace
 from tgcli.clone import statedb
 from tgcli.clone.ids import DestCommentId, DestPostId, SourceCommentId, SourcePostId
 from tgcli.clone.statedb import MapTable, Pending
@@ -356,6 +358,18 @@ class CloneState(CloneMeta):
             del self.discussion_edit_map[source_id]
             self._pending.append((MapTable.DISCUSSION_EDIT_MAP, source_id, None))
 
+    def require_empty_discussion(self) -> None:
+        if (
+            self.discussion_cursor
+            or self.discussion_id_map
+            or self.discussion_edit_map
+            or self.discussion_caption_rest_map
+            or "discussion" in self.send_intents
+        ):
+            raise PolicyError(
+                "source discussion changed or unreadable; previous progress preserved"
+            )
+
     def clear_discussion_progress(self) -> None:
         """Drop phase-2 cursor/map so comments can degrade to unavailable."""
         self._pending.extend(
@@ -441,9 +455,67 @@ def _check_meta(meta: CloneMeta) -> None:
         edit_ts = intent.get("edit_ts")
         rest_sources = intent.get("rest_sources")
         rest_limits = intent.get("rest_limits")
+        rest_offset = intent.get("rest_offset")
+        next_rest_offset = intent.get("next_rest_offset")
         topic_title = intent.get("title")
         allowed_keys = {"kind", "sources"}
-        for opt in ("random_ids", "edit_ts", "rest_sources", "rest_limits", "title"):
+        if "rich_digest" in intent:
+            digest = intent["rich_digest"]
+            if (
+                intent.get("kind") not in ("batch", "edit")
+                or not isinstance(sources, list)
+                or not sources
+                or not all(type(item) is int and item > 0 for item in sources)
+                or (intent.get("kind") == "edit" and len(sources) != 1)
+                or (
+                    len(sources) > 1
+                    and any(left >= right for left, right in pairwise(sources))
+                )
+                or not isinstance(digest, str)
+                or len(digest) != 64
+                or any(c not in "0123456789abcdef" for c in digest)
+            ):
+                raise ValueError("invalid RichMessage intent")
+            allowed_keys.add("rich_digest")
+        if "media_digest" in intent:
+            media_digest = intent["media_digest"]
+            if (
+                "rich_digest" in intent
+                or intent.get("kind") != "batch"
+                or not isinstance(sources, list)
+                or len(sources) != 1
+                or not isinstance(media_digest, str)
+                or len(media_digest) != 64
+                or any(c not in "0123456789abcdef" for c in media_digest)
+            ):
+                raise ValueError("invalid media delivery intent")
+            allowed_keys.add("media_digest")
+            if "story_reference" in intent:
+                ref = intent["story_reference"]
+                if (
+                    not isinstance(ref, str)
+                    or len(ref) != 64
+                    or any(c not in "0123456789abcdef" for c in ref)
+                ):
+                    raise ValueError("invalid story reference")
+                allowed_keys.add("story_reference")
+            if "story_author" in intent:
+                if (
+                    intent["story_author"] is not True
+                    or leg != "posts"
+                    or "story_reference" not in intent
+                ):
+                    raise ValueError("invalid story attribution")
+                allowed_keys.add("story_author")
+        for opt in (
+            "random_ids",
+            "edit_ts",
+            "rest_sources",
+            "rest_limits",
+            "rest_offset",
+            "next_rest_offset",
+            "title",
+        ):
             if opt in intent:
                 allowed_keys.add(opt)
         if (
@@ -465,7 +537,10 @@ def _check_meta(meta: CloneMeta) -> None:
             or (
                 edit_ts is not None
                 and (
-                    intent["kind"] != "edit" or type(edit_ts) is not int or edit_ts < 0
+                    intent["kind"] not in ("edit", "rest", "pending_rest")
+                    or len(sources) != 1
+                    or type(edit_ts) is not int
+                    or edit_ts < 0
                 )
             )
             or (
@@ -475,9 +550,10 @@ def _check_meta(meta: CloneMeta) -> None:
             or (
                 rest_sources is not None
                 and (
-                    intent["kind"] != "batch"
+                    intent["kind"] not in ("batch", "edit")
                     or not isinstance(rest_sources, list)
                     or not rest_sources
+                    or len(set(rest_sources)) != len(rest_sources)
                     or not all(
                         type(item) is int and item in sources for item in rest_sources
                     )
@@ -486,7 +562,7 @@ def _check_meta(meta: CloneMeta) -> None:
             or (
                 rest_limits is not None
                 and (
-                    intent["kind"] not in ("batch", "rest", "pending_rest")
+                    intent["kind"] not in ("batch", "edit", "rest", "pending_rest")
                     or not isinstance(rest_limits, dict)
                     or not all(
                         isinstance(k, str)
@@ -496,6 +572,24 @@ def _check_meta(meta: CloneMeta) -> None:
                         and v > 0
                         for k, v in rest_limits.items()
                     )
+                )
+            )
+            or (
+                rest_offset is not None
+                and (
+                    intent["kind"] not in ("rest", "pending_rest")
+                    or len(sources) != 1
+                    or type(rest_offset) is not int
+                    or rest_offset < 0
+                )
+            )
+            or (
+                next_rest_offset is not None
+                and (
+                    intent["kind"] != "rest"
+                    or len(sources) != 1
+                    or type(next_rest_offset) is not int
+                    or next_rest_offset <= (rest_offset or 0)
                 )
             )
         ):
@@ -682,5 +776,6 @@ def save(state: CloneState) -> None:
     meta["send_intents"] = (
         json.dumps(state.send_intents, sort_keys=True) if state.send_intents else None
     )
-    statedb.persist(db_path, meta, state._pending)
+    with trace.clone_stage("persist"):
+        statedb.persist(db_path, meta, state._pending)
     state._pending.clear()

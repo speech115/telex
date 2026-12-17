@@ -81,7 +81,7 @@ pass `--live` to force Telegram. Every flag of a command is in
 | Account profile | `tg --json profile set [--first-name/--last-name/--bio/--username/--clear-username/--photo]` |
 | Offline archive | `tg --json archive search QUERY [--chat CHAT] [--from SENDER] [--since ISO]` · `archive read CHAT [--around-id ID]` · `archive status` |
 | Archive upkeep | `archive init` · `archive add/remove/list CHAT` · `archive backfill CHAT… \| --private [--takeout]` · `archive sync` · `archive transcribe` |
-| Clone a chat | `tg --json clone init SOURCE [--no-comments] [--replace]`; copy with `tg --max-runtime 3600 --json clone sync SOURCE` or `--all`; `clone status` |
+| Clone a chat | Fast background copy and verification with `tg --json clone init SOURCE --start`, monitor with `tg --json clone status`. For separate steps use `tg --json clone init SOURCE [--no-comments] [--replace]`; copy with `tg --max-runtime 3600 --json clone sync SOURCE` or `--all`; `clone status` |
 | Accounts | `setup [ALIAS]` (browser login for a person) · `accounts list` · `accounts show ALIAS` · `accounts login` · `accounts remove ALIAS [--role job] --confirm` |
 | Overview / Health | `tg --json status` (fast offline overview of all accounts, daemons, archives, clones) · `tg --json doctor [--connect]` |
 | Real-time events | `tg events tail [--since N]` · `tg events webhook --url URL --token-env VAR [--secret-env VAR]` · `tg events dlq` · `tg events channel` (Claude Code Channels stdio MCP) |

@@ -144,3 +144,65 @@ def test_mtproto_contract_tier_limits_match_live_probe():
     )
     assert prem.forwarded_count_max == 100
     assert free.forwarded_count_max == 100
+
+
+def test_verify_detects_profile_and_missing_pins(config_env, monkeypatch, run_json):
+    from telethon.tl import functions
+
+    clone = seed_clone()
+    clone.record_mapping(2, 20)
+    clone.cursor = 2
+    state.save(clone)
+
+    class Client(VerifyClient):
+        async def __call__(self, request):
+            assert isinstance(request, functions.channels.GetFullChannelRequest)
+            result = await super().__call__(request)
+            result.full_chat.about = (
+                "original" if request.channel is self.source else "different"
+            )
+            return result
+
+    client = Client([message(2, pinned=True)], [message(20)])
+    client.destination.title = "wrong"
+    make_session_fake(monkeypatch, client)
+    report = run_json(["clone", "verify", "@source", "--json"], code=2)
+    assert {"title", "about", "pinned"} <= {
+        row["field"] for row in report["mismatches"]
+    }
+
+
+def test_verify_detects_changed_voice_and_button(config_env, monkeypatch, run_json):
+    from tests.fakes.messages import document
+
+    clone = seed_clone()
+    clone.record_mapping(2, 20)
+    clone.cursor = 2
+    state.save(clone)
+
+    def audio(i, voice, url):
+        media = types.MessageMediaDocument(
+            document=document(
+                size=77,
+                mime_type="audio/ogg",
+                attributes=[types.DocumentAttributeAudio(duration=12, voice=voice)],
+            )
+        )
+        markup = types.ReplyInlineMarkup(
+            [
+                types.KeyboardInlineButtonRow(
+                    [types.KeyboardInlineButton("Open", types.InlineButtonTypeUrl(url))]
+                )
+            ]
+        )
+        return message(i, media=media, reply_markup=markup, message="same")
+
+    client = VerifyClient(
+        [audio(2, True, "https://example.com/a")],
+        [audio(20, False, "https://example.com/b")],
+    )
+    make_session_fake(monkeypatch, client)
+    report = run_json(["clone", "verify", "@source", "--json"], code=2)
+    assert {"document_attributes", "reply_markup"} <= {
+        row["field"] for row in report["mismatches"]
+    }

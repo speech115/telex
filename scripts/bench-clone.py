@@ -33,7 +33,20 @@ def main() -> int:
     parser.add_argument(
         "--repeat", type=int, default=1, help="runs per scenario; wall time is a median"
     )
+    parser.add_argument(
+        "--priority",
+        action="store_true",
+        help="alternate the default and --posts-first on identical histories",
+    )
     args = parser.parse_args()
+    if args.priority:
+        rows = [
+            clone_bench.measure_priority(flag)
+            for _ in range(max(1, args.repeat))
+            for flag in (False, True)
+        ]
+        print(json.dumps(rows, indent=2))
+        return 0
 
     reports = []
     for scenario in clone_bench.SCENARIOS:

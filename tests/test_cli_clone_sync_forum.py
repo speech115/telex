@@ -137,7 +137,16 @@ def test_clone_sync_recovers_unmapped_topic_from_source_lookup(
     config_env, monkeypatch, capsys
 ):
     seed_clone(kind="forum", title="Forum chat")
-    client = CloneForumClient(
+
+    class Client(CloneForumClient):
+        async def __call__(self, request):
+            response = await super().__call__(request)
+            if isinstance(request, functions.messages.GetForumTopicsByIDRequest):
+                response.topics[0].icon_color = 0x6FB9F0
+                response.topics[0].icon_emoji_id = 753
+            return response
+
+    client = Client(
         [
             message(
                 5,
@@ -163,6 +172,7 @@ def test_clone_sync_recovers_unmapped_topic_from_source_lookup(
     ]
     assert len(lookups) == 1 and len(created) == 1
     assert created[0].title == "Old news"
+    assert created[0].icon_color == 0x6FB9F0 and created[0].icon_emoji_id == 753
     assert sync["topics_created"] == 1
     forward = [
         item
@@ -357,3 +367,65 @@ def test_clone_sync_names_the_group_sender_not_the_forward_origin(
     [send] = client.requests
     assert "Group Sender" in send.message
     assert "Original Author" not in send.message
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_posts_first_reconciles_forum_after_backfill(
+    config_env, monkeypatch, run_json, enabled
+):
+    seed_clone(kind="forum", title="Forum chat")
+
+    class Client(CloneForumClient):
+        async def __call__(self, request):
+            if isinstance(request, functions.messages.EditForumTopicRequest):
+                self.requests.append(request)
+                return True
+            if isinstance(request, functions.messages.GetForumTopicsRequest):
+                return SimpleNamespace(
+                    count=1,
+                    topics=[SimpleNamespace(id=1, closed=request.peer is self.source)],
+                )
+            return await super().__call__(request)
+
+    created = topic_create(2, "News")
+    created.action.title_missing = True
+    client = Client([created])
+    make_session_fake(monkeypatch, client)
+    run_json(
+        ["clone", "sync", "@source", *(["--posts-first"] if enabled else []), "--json"]
+    )
+    assert (
+        any(
+            isinstance(r, functions.messages.EditForumTopicRequest) and r.closed
+            for r in client.requests
+        )
+        == enabled
+    )
+    assert bool(client.requests[0].title_missing) == enabled
+
+
+def test_forum_topic_with_embedded_quote_is_not_just_placement(
+    config_env, monkeypatch, run_json
+):
+    clone = seed_clone(kind="forum", title="Forum chat")
+    clone.record_topic(2, 1002)
+    clone.cursor = 2
+    state.save(clone)
+    header = types.MessageReplyHeader(
+        reply_to_msg_id=2,
+        forum_topic=True,
+        reply_from=types.MessageFwdHeader(date=None, from_name="Original"),
+        quote_text="excerpt",
+    )
+    client = CloneForumClient([message(3, message="body", reply_to=header)])
+    client.destination_last_id = 1002
+    make_session_fake(monkeypatch, client)
+    report = run_json(["clone", "sync", "@source", "--json"], code=2)
+    [sent] = [
+        r
+        for r in client.requests
+        if isinstance(r, functions.messages.SendMessageRequest)
+    ]
+    assert sent.reply_to.reply_to_msg_id == 1002
+    assert "Original\nexcerpt\n\nbody" in sent.message
+    assert report["sync"]["quote_flattened"][0]["reason"] == "missing_parent"

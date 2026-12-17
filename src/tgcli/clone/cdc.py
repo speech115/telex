@@ -4,6 +4,7 @@ profile drift sync, and opt-in tombstone deletions.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,8 +19,10 @@ from telethon.tl.types.updates import (
 from tgcli import confirm, safety
 from tgcli.clone import (
     attribution,
+    fidelity,
     init_peers,
     journal,
+    quote_fallback,
     send as clone_send,
     snapshot,
     state,
@@ -27,6 +30,7 @@ from tgcli.clone import (
     transport,
 )
 from tgcli.clone.legs import AnyLeg
+from tgcli.errors import PolicyError
 from tgcli.output import note
 from tgcli.tg_errors import NOT_REFUSALS
 
@@ -121,8 +125,29 @@ async def apply_edit(
     if edit_ts > 0 and edit_ts <= prior_ts:
         return None
 
+    rich = getattr(message, "rich_message", None)
+    if rich is not None and (
+        getattr(message, "media", None) is not None
+        or getattr(message, "noforwards", False)
+        or getattr(source, "noforwards", False)
+    ):
+        raise PolicyError(f"cannot preserve RichMessage edit for source {message.id}")
     media = getattr(message, "media", None)
+    if isinstance(media, types.MessageMediaToDo):
+        note(f"clone checklist update {message.id} left for verification")
+        return None
     if isinstance(media, types.MessageMediaPoll):
+        found = await run.tg.get_messages(destination, ids=[orig_dest_id])
+        current = found[0] if len(found) == 1 else None
+        if current is None or current.id != orig_dest_id:
+            raise PolicyError(f"poll destination {orig_dest_id} is unavailable")
+        if isinstance(current.media, types.MessageMediaPoll):
+            note(f"clone native poll update {message.id} left for verification")
+            return None
+        if current.media is not None or "📊 Результаты опроса" not in (
+            current.message or ""
+        ):
+            raise PolicyError(f"poll destination {orig_dest_id} is not a snapshot")
         rendered, entities, poll_marker = await snapshot.render(
             run.tg, message, peer=source, account_alias=run.account_alias
         )
@@ -149,6 +174,77 @@ async def apply_edit(
             state.save(run.clone_state)
         return "poll"
 
+    plan, author = await _edit_plan_and_author(
+        run, source, leg, message, orig_dest_id, topic_dest=topic_dest
+    )
+    reply_to = plan.reply_to
+    random_ids = [confirm.random_id()]
+    overflow: list[clone_send.CaptionRest] = []
+    digest = fidelity.rich_delivery_digest(message, reply_to)
+    applied_ts = edit_ts if edit_ts > 0 else prior_ts + 1
+    journal.begin(
+        run.clone_state,
+        leg,
+        "edit",
+        [message.id],
+        random_ids=random_ids,
+        edit_ts=applied_ts,
+        rich_digest=digest,
+    )
+    run.audit("clone-sync-edit-reply", [message.id], reply_to_dest_id=orig_dest_id)
+    response = await clone_send.reupload_batch(
+        run,
+        destination,
+        [message],
+        random_ids,
+        reply_to,
+        author,
+        plan,
+        source=source,
+        by_reference=digest is None
+        and not getattr(source, "noforwards", False)
+        and not getattr(message, "noforwards", False),
+        overflow=overflow,
+        leg=leg,
+    )
+    await clone_send.check_rich_delivery(
+        run.tg, destination, response, random_ids, digest, message.id
+    )
+    [dest_id] = confirm.confirmed_ids(response, random_ids, what="the edit reply")
+    leg.record_raw_edit(message.id, dest_id, applied_ts)
+    if overflow:
+        journal.set_pending_rests(
+            run.clone_state,
+            leg,
+            {item.message.id: item.limit for item in overflow},
+            edit_ts=applied_ts,
+        )
+    else:
+        journal.settle(run.clone_state, leg)
+    state.save(run.clone_state)
+    if overflow:
+        await clone_send.send_caption_rests(
+            run,
+            destination,
+            leg,
+            overflow,
+            {message.id: dest_id},
+            threaded=True,
+            topic_dest=topic_dest,
+            edit_ts=applied_ts,
+        )
+    return "edit"
+
+
+async def _edit_plan_and_author(
+    run: clone_send.SendRun,
+    source,
+    leg: AnyLeg,
+    message,
+    orig_dest_id: int,
+    *,
+    topic_dest: int | None = None,
+) -> tuple[transport.TransportPlan, Any]:
     reply_to = types.InputReplyToMessage(reply_to_msg_id=orig_dest_id)
     if topic_dest is not None:
         reply_to = topics.place(reply_to, topic_dest)
@@ -164,50 +260,111 @@ async def apply_edit(
         author = await attribution.author_of(
             run.tg, source, message, run.me, run.author_cache
         )
-    random_ids = [confirm.random_id()]
-    overflow: list[clone_send.CaptionRest] = []
-    applied_ts = edit_ts if edit_ts > 0 else prior_ts + 1
-    journal.begin(
-        run.clone_state,
-        leg,
-        "edit",
-        [message.id],
-        random_ids=random_ids,
-        edit_ts=applied_ts,
+    return plan, author
+
+
+async def recover_pending_edit_rest(
+    run: clone_send.SendRun,
+    destination,
+    leg: AnyLeg,
+    source,
+    *,
+    pending_edits: Sequence[Any] = (),
+) -> bool:
+    """Finish an edit's caption/text rest left pending by an interrupted run."""
+    clone_state = run.clone_state
+    pending = clone_state.send_intents.get(leg.kind)
+    if (
+        pending is None
+        or pending.get("kind") != "pending_rest"
+        or pending.get("edit_ts") is None
+    ):
+        return False
+    source_id = int(pending["sources"][0])
+    edit_ts = int(pending["edit_ts"])
+    rest_limits = pending.get("rest_limits") or {}
+    raw_limit = rest_limits.get(str(source_id))
+    rest_offset = int(pending.get("rest_offset") or 0)
+    edit_dest_id = leg.edit_dest_for_raw(source_id)
+    orig_dest_id = leg.dest_for_raw(source_id)
+    if raw_limit is None or edit_dest_id is None or orig_dest_id is None:
+        journal.settle(clone_state, leg)
+        state.save(clone_state)
+        return False
+    existing_rest = leg.caption_rest_for_raw(source_id)
+    if rest_offset == 0 and existing_rest is not None and existing_rest > edit_dest_id:
+        journal.settle(clone_state, leg)
+        state.save(clone_state)
+        return False
+    message = next(
+        (item for item in pending_edits if getattr(item, "id", None) == source_id),
+        None,
     )
-    run.audit("clone-sync-edit-reply", [message.id], reply_to_dest_id=orig_dest_id)
-    response = await clone_send.reupload_batch(
-        run,
-        destination,
-        [message],
-        random_ids,
-        reply_to,
-        author,
-        plan,
-        source=source,
-        by_reference=not getattr(source, "noforwards", False)
-        and not getattr(message, "noforwards", False),
-        overflow=overflow,
-        leg=leg,
+    if message is None:
+        raw = await run.tg.get_messages(source, ids=[source_id])
+        fetched = raw if isinstance(raw, (list, tuple)) else (raw,)
+        message = next(
+            (item for item in fetched if getattr(item, "id", None) == source_id),
+            None,
+        )
+    if message is None:
+        note(
+            f"warning: clone source message {source_id} unavailable while "
+            "recovering edit continuation; skipping rest"
+        )
+        journal.settle(clone_state, leg)
+        state.save(clone_state)
+        return False
+    msg_edit_ts = _edit_timestamp(message)
+    if msg_edit_ts > 0 and msg_edit_ts > edit_ts:
+        note(
+            f"warning: clone source message {source_id} was edited again before "
+            "previous edit continuation was sent; skipping stale rest"
+        )
+        journal.settle(clone_state, leg)
+        state.save(clone_state)
+        return False
+    topic_dest = (
+        clone_state.topic_dest_for(topics.topic_id_of(message))
+        if clone_state.destination_kind == "forum"
+        else None
     )
-    [dest_id] = clone_send._settle(
-        run,
-        leg,
-        response,
-        random_ids,
-        "the edit reply",
-        lambda ids: leg.record_raw_edit(message.id, ids[0], applied_ts),
+    plan, author = await _edit_plan_and_author(
+        run, source, leg, message, orig_dest_id, topic_dest=topic_dest
     )
+    body_text, body_entities = quote_fallback.apply_body(message, author, plan)
+    body_entities = await clone_send._prepare_entities(
+        run, body_entities, message_id=message.id
+    )
+    limit = int(raw_limit)
+    recovered: list[clone_send.CaptionRest] = []
+    if attribution.utf16_len(body_text or "") > limit:
+        _, _, rest, rest_entities = clone_send.split_caption(
+            body_text, body_entities, limit=limit
+        )
+        if rest:
+            recovered.append(
+                clone_send.CaptionRest(message, rest, rest_entities, limit)
+            )
+    if not recovered:
+        journal.settle(clone_state, leg)
+        state.save(clone_state)
+        return False
     await clone_send.send_caption_rests(
         run,
         destination,
         leg,
-        overflow,
-        {message.id: dest_id},
+        recovered,
+        {message.id: edit_dest_id},
         threaded=True,
         topic_dest=topic_dest,
+        edit_ts=edit_ts,
+        start_offset=rest_offset,
     )
-    return "edit"
+    if leg.kind in clone_state.send_intents:
+        journal.settle(clone_state, leg)
+        state.save(clone_state)
+    return True
 
 
 async def apply_deletes(

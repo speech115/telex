@@ -110,8 +110,9 @@ class CloneSyncFaultMachine(RuleBasedStateMachine):
         make_session_fake(self.patch, client)
         return client
 
-    @initialize(world=clone_world.worlds())
-    def seed(self, world):
+    @initialize(world=clone_world.worlds(), posts_first=st.booleans())
+    def seed(self, world, posts_first):
+        self.mode = ["--posts-first"] if posts_first else []
         self.world = world
         self.patch.setattr(legs, "WINDOW", world.window)
         root = Path(self.directory.name)
@@ -129,7 +130,7 @@ class CloneSyncFaultMachine(RuleBasedStateMachine):
             contextlib.redirect_stderr(io.StringIO()) as err,
         ):
             try:
-                code = main(["clone", "sync", "@source", "--json"])
+                code = main(["clone", "sync", "@source", *self.mode, "--json"])
             except clone_faults.Killed:
                 code = None
         self.fired, self.log = self.client.fired, self.client.log

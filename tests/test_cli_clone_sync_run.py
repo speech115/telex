@@ -489,3 +489,54 @@ def test_clone_sync_saves_the_posts_cursor_every_fifty_skips(
 
     capsys.readouterr()
     assert state.load(clone_state.clone_id).cursor == 51
+
+
+@pytest.mark.parametrize("cap", [10, 120])
+def test_resume_flood_releases_session_and_respects_cap(
+    config_env, monkeypatch, run_json, cap
+):
+    from contextlib import asynccontextmanager
+    from datetime import timedelta
+
+    from tgcli import dispatch, session
+
+    clone = seed_clone()
+    client = CloneSyncClient([message(2)])
+    now = state._now()
+    clone.retry_not_before = (now + timedelta(seconds=61)).isoformat()
+    state.save(clone)
+    opened = []
+    waits = []
+
+    @asynccontextmanager
+    async def connect(*args, **kwargs):
+        opened.append(True)
+        try:
+            yield client
+        finally:
+            opened.pop()
+
+    async def wait(seconds):
+        assert not opened
+        waits.append(seconds)
+        assert len(waits) == 1 and seconds >= 61
+        monkeypatch.setattr(state, "_now", lambda: now + timedelta(seconds=seconds))
+
+    monkeypatch.setattr(session, "client", connect)
+    monkeypatch.setattr(dispatch, "_pause", wait, raising=False)
+    doc = run_json(
+        [
+            "clone",
+            "sync",
+            "@source",
+            "--resume-on-flood",
+            "--max-runtime",
+            str(cap),
+            "--json",
+        ],
+        code=5 if cap == 10 else 0,
+    )
+    if cap == 10:
+        assert not waits and not client.requests and doc["error"]["retry_after"] == 61
+    else:
+        assert waits and doc["sync"]["cursor"] == 2

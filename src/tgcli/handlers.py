@@ -16,7 +16,12 @@ def clone_status(args) -> dict:
     from tgcli.clone import status as clone_status_mod
 
     data = clone_status_mod.list_clones(args.source)
+    from tgcli.clone import background
+
     for entry in data["clones"]:
+        job = background.status(entry["clone_id"])
+        if job:
+            entry["background"] = job
         if clone_status_mod.half_initialized(entry):
             output.note(
                 f"clone {entry['source']['id']} has comments enabled but no "
@@ -300,6 +305,7 @@ async def clone_init(tg, args, account) -> dict:
         account.alias,
         replace=args.replace,
         no_comments=args.no_comments,
+        start_clone=args.start_clone,
     )
 
 
@@ -312,6 +318,7 @@ async def clone_sync(tg, args, account) -> dict:
             tg,
             account.alias,
             limit=args.limit,
+            posts_first=args.posts_first,
             mirror_deletes=mirror_deletes,
         )
     return await sync_clone.sync_text(
@@ -319,6 +326,7 @@ async def clone_sync(tg, args, account) -> dict:
         args.source,
         account.alias,
         limit=args.limit,
+        posts_first=args.posts_first,
         mirror_deletes=mirror_deletes,
     )
 
@@ -326,7 +334,14 @@ async def clone_sync(tg, args, account) -> dict:
 async def clone_verify(tg, args, account) -> dict:
     from tgcli.clone import verify as verify_clone
 
-    return await verify_clone.verify_clone(tg, args.source, limit=args.limit)
+    return await verify_clone.verify_clone(
+        tg,
+        args.source,
+        limit=args.limit,
+        hash_media=args.hash_media,
+        fast_media=args.fast_media,
+        incremental=args.incremental,
+    )
 
 
 async def media_download(tg, args, account) -> dict:

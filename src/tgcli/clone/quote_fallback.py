@@ -13,6 +13,7 @@ from typing import cast
 from telethon.tl import types
 
 from tgcli.clone import attribution, replies, transport
+from tgcli.errors import PolicyError
 
 FALLBACK_SOURCE_LABEL = "Переслано от:"
 
@@ -26,7 +27,9 @@ def peer_label(peer, entity, title: str | None = None) -> str:
     return "id unknown" if peer_id is None else f"id {peer_id}"
 
 
-def fallback_prefix(title: str, quote_text: str | None) -> tuple[str, tuple]:
+def fallback_prefix(
+    title: str, quote_text: str | None, quote_entities=()
+) -> tuple[str, tuple]:
     """Labelled peer line, the quote as a blockquote, then a blank line."""
     quote = quote_text or ""
     head = f"{FALLBACK_SOURCE_LABEL} {title}\n"
@@ -39,7 +42,71 @@ def fallback_prefix(title: str, quote_text: str | None) -> tuple[str, tuple]:
                 length=attribution.utf16_len(quote),
             ),
         )
+        nested = [
+            e
+            for e in quote_entities
+            if not isinstance(e, types.MessageEntityBlockquote)
+            and e.offset >= 0
+            and e.length > 0
+            and e.offset + e.length <= attribution.utf16_len(quote)
+        ]
+        _, shifted = attribution.with_prefix(quote, nested, head, entities)
+        entities = tuple(shifted or ())
     return prefix, entities
+
+
+def rich_excerpt(nodes):
+    styles = {
+        types.TextBold: types.MessageEntityBold,
+        types.TextItalic: types.MessageEntityItalic,
+        types.TextUnderline: types.MessageEntityUnderline,
+        types.TextStrike: types.MessageEntityStrike,
+        types.TextFixed: types.MessageEntityCode,
+        types.TextSpoiler: types.MessageEntitySpoiler,
+    }
+    parts = []
+    entities = []
+    offset = 0
+
+    def append(node):
+        nonlocal offset
+        if isinstance(node, types.TextConcat):
+            for child in node.texts:
+                append(child)
+            return
+        if isinstance(node, types.TextEmpty):
+            return
+        start = offset
+        if isinstance(node, types.TextCustomEmoji):
+            value = node.alt
+        elif isinstance(node, types.TextMath):
+            value = node.source
+        else:
+            value = getattr(node, "text", None)
+        if isinstance(value, str):
+            parts.append(value)
+            offset += attribution.utf16_len(value)
+        elif value is not None:
+            append(value)
+        else:
+            raise PolicyError(f"unsupported rich quote node {type(node).__name__}")
+        if offset == start:
+            return
+        span = (start, offset - start)
+        if type(node) in styles:
+            entities.append(styles[type(node)](*span))
+        elif isinstance(node, types.TextUrl):
+            entities.append(types.MessageEntityTextUrl(*span, url=node.url))
+        elif isinstance(node, types.TextCustomEmoji):
+            entities.append(
+                types.MessageEntityCustomEmoji(*span, document_id=node.document_id)
+            )
+        elif isinstance(node, types.TextMentionName):
+            entities.append(types.MessageEntityMentionName(*span, user_id=node.user_id))
+
+    for node in nodes:
+        append(node)
+    return "".join(parts), sorted(entities, key=lambda e: (e.offset, -e.length))
 
 
 def fallback_plan(
@@ -53,13 +120,30 @@ def fallback_plan(
     placement: int | None = None,
 ) -> transport.TransportPlan:
     """Rendered fallback body; ``placement`` is the destination thread anchor."""
-    title = peer_label(classified.peer, entity, peer_title)
-    prefix, prefix_entities = fallback_prefix(title, classified.quote_text)
+    header = getattr(messages[0], "reply_to", None)
+    forwarded = getattr(header, "reply_from", None)
+    name = getattr(forwarded, "from_name", None) or getattr(
+        forwarded, "post_author", None
+    )
+    if name:
+        name = " ".join(name.splitlines()).strip()
+    title = peer_label(classified.peer, entity, peer_title or name)
+    text, entities = (
+        rich_excerpt(classified.quote_rich)
+        if classified.quote_rich
+        else (classified.quote_text, classified.quote_entities)
+    )
+    prefix, prefix_entities = fallback_prefix(title, text, entities)
     quote_flattened = {
         "id": messages[0].id,
         "peer": attribution.peer_key(classified.peer)[1],
         "reason": reason,
     }
+    if classified.quote_rich:
+        quote_flattened["quote_rich"] = True
+    preview = getattr(header, "reply_media", None)
+    if preview is not None:
+        quote_flattened["reply_media"] = type(preview).__name__
     return transport.as_reuploaded(
         replace(
             plan,
@@ -113,9 +197,10 @@ def drop_stale_quote(messages, plan, error) -> transport.TransportPlan | None:
     reply_to = plan.reply_to
     if not isinstance(reply_to, types.InputReplyToMessage):
         return None
-    if reply_to.quote_text is None:
+    if reply_to.quote_text is None and not reply_to.quote_rich:
         return None
     stripped = cast(types.InputReplyToMessage, copy(reply_to))
+    stripped.quote_rich = None
     stripped.quote_text = None
     stripped.quote_entities = None
     stripped.quote_offset = None

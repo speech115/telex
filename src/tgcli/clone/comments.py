@@ -13,7 +13,7 @@ from typing import Any, cast
 from telethon import errors as telethon_errors
 from telethon.tl import types
 
-from tgcli import pace
+from tgcli import pace, trace
 from tgcli.clone import batching, discussion, journal, legs, replies, state
 from tgcli.clone.ids import SourceCommentId, SourcePostId
 from tgcli.clone.state import Comments
@@ -50,7 +50,7 @@ class _Stop(Enum):
 
 
 def _degrade(clone_state) -> None:
-    clone_state.clear_discussion_progress()
+    clone_state.require_empty_discussion()
     clone_state.comments = Comments.UNAVAILABLE
     state.save(clone_state)
 
@@ -67,6 +67,8 @@ async def sync_phase(
     *,
     posts_exhausted: bool = False,
     flush=None,
+    through: int | None = None,
+    progress=None,
 ) -> bool:
     """Copy the source discussion group into the clone's. Parent posts that
     this phase needs must already be mapped, or a cross-leg comment whose
@@ -99,6 +101,7 @@ async def sync_phase(
             getattr(item, "action", None) is not None
             or discussion.autoforward_post_id(item, destination.id) is not None
         ),
+        source=source_group,
     )
     if (anchor_cache := getattr(resolve_ctx, "anchor_cache", None)) is not None:
         discussion.index_anchors(tail, destination.id, anchor_cache)
@@ -106,7 +109,14 @@ async def sync_phase(
     resolve_ctx.source_channel_id = source_channel.id
     resolve_ctx.destination = destination
     phase = _Phase(
-        clone_state, leg, source_group, group, source_channel.id, posts_exhausted, flush
+        clone_state,
+        leg,
+        source_group,
+        group,
+        source_channel.id,
+        posts_exhausted,
+        flush,
+        progress=progress,
     )
     stop = await phase.copy(
         tg.iter_messages(
@@ -116,6 +126,7 @@ async def sync_phase(
         counters,
         limited,
         resolve_ctx,
+        through,
     )
     await phase.flush_and_save()
     if stop is _Stop.UNREADABLE:
@@ -135,6 +146,7 @@ class _Phase:
     source_channel_id: int
     posts_exhausted: bool
     flush: Any
+    progress: Any = None
     unsaved_skips: int = 0
 
     async def flush_buffered(self) -> None:
@@ -154,13 +166,14 @@ class _Phase:
             state.save(self.clone_state)
             self.unsaved_skips = 0
 
-    async def copy(self, messages, copy_batch, counters, limited, resolve_ctx):
+    async def copy(self, messages, copy_batch, counters, limited, resolve_ctx, through):
         """Copy until the stream ends or a stop: --limit, the wall clock, a
         read refusal, or an anchor or comment that waits on the posts leg."""
         events = aiter(batching.plan(messages))
         while True:
             try:
-                event = await anext(events)
+                with trace.clone_stage("history"):
+                    event = await anext(events)
             except StopAsyncIteration:
                 return _Stop.DONE
             except NOT_REFUSALS:
@@ -175,6 +188,8 @@ class _Phase:
                 await self.flush_buffered()
                 counters["skipped_service"] += 1
                 self.skipped_to(event.message_id)
+                if self.progress is not None:
+                    self.progress.skip(1, stage_name="discussion")
             elif (
                 posts := _anchor_posts(event.messages, self.source_channel_id)
             ) is not None:
@@ -186,6 +201,8 @@ class _Phase:
                 resolve_ctx.anchors.update(posts)
                 counters["skipped_autoforward"] += len(posts)
                 self.skipped_to(event.messages[-1].id)
+                if self.progress is not None:
+                    self.progress.skip(len(posts), stage_name="discussion")
             else:
                 classified = replies.target(
                     event.messages,
@@ -200,3 +217,11 @@ class _Phase:
                 await copy_batch(
                     event.messages, self.leg, self.source_group, self.group
                 )
+            if through is not None:
+                last = (
+                    event.message_id
+                    if isinstance(event, batching.ServiceSkip)
+                    else event.messages[-1].id
+                )
+                if last >= through:
+                    return _Stop.DONE

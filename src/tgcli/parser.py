@@ -479,6 +479,12 @@ def build_parser() -> argparse.ArgumentParser:
         "source", nargs="?", help="filter to one source (id or title substring)"
     )
     p_clone_init = clone_sub.add_parser("init", parents=[global_flags])
+    p_clone_init.add_argument(
+        "--start",
+        dest="start_clone",
+        action="store_true",
+        help="copy posts first in the background, then verify",
+    )
     p_clone_init.add_argument("source", help="source channel, supergroup, or dialog")
     p_clone_init.add_argument(
         "--replace",
@@ -501,7 +507,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="sync every clone of this account in one run",
     )
-    p_clone_sync.add_argument("--limit", type=int)
+    resume = p_clone_sync.add_mutually_exclusive_group()
+    resume.add_argument("--limit", type=int)
+    resume.add_argument(
+        "--resume-on-flood",
+        action="store_true",
+        help="release session and resume one clone after FloodWait (without --limit)",
+    )
+    p_clone_sync.add_argument(
+        "--posts-first",
+        action="store_true",
+        help="copy posts before discussion history, preserving reply dependencies",
+    )
     p_clone_sync.add_argument(
         "--mirror-deletes",
         action="store_true",
@@ -509,6 +526,22 @@ def build_parser() -> argparse.ArgumentParser:
         "(default keeps deleted messages as an archive)",
     )
     p_clone_verify = clone_sub.add_parser("verify", parents=[global_flags])
+    p_clone_verify.add_argument(
+        "--incremental",
+        action="store_true",
+        help="reuse verified unchanged pairs when safe",
+    )
+    media_mode = p_clone_verify.add_mutually_exclusive_group()
+    media_mode.add_argument(
+        "--fast-media",
+        action="store_true",
+        help="compare shared objects, server hashes, then download when needed",
+    )
+    media_mode.add_argument(
+        "--hash-media",
+        action="store_true",
+        help="download both sides and compare SHA-256 of mapped media",
+    )
     p_clone_verify.add_argument("source", help="source channel, supergroup, or dialog")
     p_clone_verify.add_argument(
         "--limit",

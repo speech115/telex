@@ -80,3 +80,9 @@ def test_runs_are_deterministic():
     first, second = clone_bench.run(scenario), clone_bench.run(scenario)
 
     assert clone_bench.deterministic(first) == clone_bench.deterministic(second)
+
+
+def test_initial_sync_reaches_last_post_as_fast_as_priority():
+    default, priority = (clone_bench.measure_priority(mode) for mode in (False, True))
+    assert priority["sends_to_last_post"] == default["sends_to_last_post"] == 97
+    assert priority["sends_total"] == default["sends_total"]

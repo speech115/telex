@@ -166,6 +166,9 @@ class BenchClient(CloneCommentsClient):
         self.calls: Counter[str] = Counter()
         self.copies: Counter[tuple[str, int]] = Counter()
         self.state_saves = 0
+        self.send_count = 0
+        self.last_post_send = 0
+        self.last_post_at = 0.0
 
     def _count(self, name: str) -> None:
         self.calls[name] += 1
@@ -182,11 +185,18 @@ class BenchClient(CloneCommentsClient):
         self._count("get_entity")
         return await super().get_entity(ref)
 
-    async def get_messages(self, entity, limit=None, ids=None):
+    async def get_messages(self, entity, limit=None, ids=None, **kwargs):
         self._count("get_messages")
-        return await super().get_messages(entity, limit=limit, ids=ids)
+        return await super().get_messages(entity, limit=limit, ids=ids, **kwargs)
 
-    async def iter_messages(self, entity, *, min_id=0, reverse=False, wait_time=None):
+    async def iter_messages(
+        self, entity, *, min_id=0, reverse=False, wait_time=None, filter=None
+    ):
+        if filter is not None:
+            assert isinstance(
+                filter, (types.InputMessagesFilterUrl, types.InputMessagesFilterPinned)
+            )
+            return
         read = 0
         async for item in super().iter_messages(entity, min_id=min_id, reverse=reverse):
             if read % PAGE == 0:
@@ -221,7 +231,10 @@ class BenchClient(CloneCommentsClient):
             }
             for source in _sources(request):
                 self.copies[source] += 1
+            self.send_count += 1
             if peer is not self.destination_group:
+                self.last_post_send = self.send_count
+                self.last_post_at = time.perf_counter()
                 for destination_id in assigned.values():
                     self.group_last_id += 1
                     self.anchor_ids[destination_id] = self.group_last_id
@@ -341,13 +354,13 @@ def _isolated(client: BenchClient) -> Iterator[None]:
             pace.reset()
 
 
-def _sync(clock: Callable[[], float]) -> tuple[int, dict, float]:
+def _sync(clock: Callable[[], float], *options: str) -> tuple[int, dict, float]:
     from tgcli.cli import main
 
     out = io.StringIO()
     started = clock()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-        code = main(["clone", "sync", "@source", "--json"])
+        code = main(["clone", "sync", "@source", *options, "--json"])
     seconds = clock() - started
     return code, json.loads(out.getvalue()), seconds
 
@@ -475,3 +488,41 @@ def drift(baseline: list[dict], current: list[dict]) -> list[str]:
         for key in sorted(old.keys() | new.keys())
         if old.get(key) != new.get(key)
     ]
+
+
+def measure_priority(posts_first: bool, count: int = 240) -> dict:
+    source = Source()
+    source.add_posts(1, count, protected=False)
+    client = BenchClient(source, protected=False)
+    with _isolated(client):
+        _seed(SCENARIOS[0])
+        started = time.perf_counter()
+        code, document, seconds = _sync(
+            time.perf_counter, *(["--posts-first"] if posts_first else [])
+        )
+        expected = {("post", i) for i in source.expected_posts} | {
+            ("comment", i) for i in source.expected_comments
+        }
+        if (
+            code
+            or client.copies != Counter(expected)
+            or document["remaining"]
+            or document["sync"]["reply_flattened"]
+        ):
+            raise AssertionError(
+                (
+                    code,
+                    document,
+                    Counter(expected) - client.copies,
+                    client.copies - Counter(expected),
+                )
+            )
+        return {
+            "posts_first": posts_first,
+            "posts": len(source.expected_posts),
+            "comments": len(source.expected_comments),
+            "sends_to_last_post": client.last_post_send,
+            "sends_total": client.send_count,
+            "posts_ms": round((client.last_post_at - started) * 1000, 2),
+            "total_ms": round(seconds * 1000, 2),
+        }
