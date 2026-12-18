@@ -319,6 +319,7 @@ async def clone_sync(tg, args, account) -> dict:
             account.alias,
             limit=args.limit,
             posts_first=args.posts_first,
+            pins=args.pins,
             mirror_deletes=mirror_deletes,
         )
     return await sync_clone.sync_text(
@@ -327,6 +328,7 @@ async def clone_sync(tg, args, account) -> dict:
         account.alias,
         limit=args.limit,
         posts_first=args.posts_first,
+        pins=args.pins,
         mirror_deletes=mirror_deletes,
     )
 

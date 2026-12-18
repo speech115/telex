@@ -645,6 +645,8 @@ async def sync_topic_states(
     *,
     account_alias: str,
     counters: dict[str, int] | None = None,
+    pins: bool = True,
+    states: bool = True,
 ) -> dict[str, Any]:
     """Mirror forum topic pinned state, pinned order, closed, and General hidden.
 
@@ -677,33 +679,36 @@ async def sync_topic_states(
         bucket="send",
         account_alias=account_alias,
     )
-    current_pinned_set, pinned_now, pinned_count = await _pin_missing_topics(
-        mutate,
-        destination,
-        clone_state,
-        desired_pinned,
-        initial_dest_pinned,
-        topic_pace,
-        account_alias,
-        _warn,
-    )
-    reordered = await _reorder_pinned_topics(
-        mutate,
-        destination,
-        clone_state,
-        desired_pinned,
-        initial_dest_pinned,
-        current_pinned_set,
-        pinned_now,
-        topic_pace,
-        account_alias,
-        _warn,
-    )
+    pinned_count = 0
+    reordered = False
+    if pins:
+        current_pinned_set, pinned_now, pinned_count = await _pin_missing_topics(
+            mutate,
+            destination,
+            clone_state,
+            desired_pinned,
+            initial_dest_pinned,
+            topic_pace,
+            account_alias,
+            _warn,
+        )
+        reordered = await _reorder_pinned_topics(
+            mutate,
+            destination,
+            clone_state,
+            desired_pinned,
+            initial_dest_pinned,
+            current_pinned_set,
+            pinned_now,
+            topic_pace,
+            account_alias,
+            _warn,
+        )
     edited_count = await _apply_topic_state_edits(
         mutate,
         destination,
         clone_state,
-        state_edits,
+        state_edits if states else [],
         topic_pace,
         account_alias,
         counters,

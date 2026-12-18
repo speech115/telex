@@ -214,7 +214,7 @@ def test_pin_service_message_refreshes_existing_pin(config_env, monkeypatch):
     client.source_pinned_msg_id = 3
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--json"]) == 0
+    assert main(["clone", "sync", "@source", "--pins", "--json"]) == 0
 
     pins = [
         r

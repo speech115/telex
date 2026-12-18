@@ -8,8 +8,8 @@ Run the offline regression suite with `./scripts/gate.sh`. For live results, rec
 
 | Property | Implementation | Priority | Evidence | Behavior and limitations |
 |---|---|---|---|---|
-| `ForumTopic.pinned` | partial | - | proven (code+tl) | With --posts-first reconcile mapped topics after backfill, including pin order, closed state and General visibility. Preserve manual pins. Copy title_missing at topic creation. |
-| `Message.pinned` | partial | - | proven (code+tl) | With --posts-first mirror mapped pins for posts and linked discussions, including auto-forward anchors. Preserve manual pins. |
+| `ForumTopic.pinned` | partial | - | proven (code+tl) | With --posts-first reconcile mapped topics after backfill, including closed state and General visibility. Use --pins for pin order. Preserve manual pins. Copy title_missing at topic creation. |
+| `Message.pinned` | partial | - | proven (code+tl) | With --pins mirror mapped pins for posts and linked discussions, including auto-forward anchors. Preserve manual pins. |
 | `Message.rich_message` | partial | P1 | proven (code+tl) | Forward eligible posts and albums. Verify the group, item order and each member before advancing. Use InputRichMessage for mapped replies, discussion anchors and reachable unprotected foreign parents. Read back blocks, attachments, parent, thread and quote. Protected content and albums requiring a remapped reply fail closed. |
 | `MessageMedia.MessageMediaStory` | partial | - | proven (docs+tl) | Attempt native forward with readback when permitted. A labeled snapshot preserves only visible metadata on refusal or when a mapped reply is required. Server parity is unverified. |
 | `MessageMediaPaidMedia.extended_media` | partial | - | proven (code+tl) | Covered by the native forwarding attempt. The fallback is a textual representation only. See the constructor and CLI tests for losses. |
@@ -35,9 +35,9 @@ Run the offline regression suite with `./scripts/gate.sh`. For live results, rec
 | `ChannelFull.theme_emoticon` | partial | - | proven (docs+tl) | Creation only. Copy supported values without payment. Refusals are warnings. Verify compares later drift without changing settings. |
 | `ChannelFull.wallpaper` | partial | - | proven (docs+tl) | Creation only. Copy supported values without payment. Refusals are warnings. Verify compares later drift without changing settings. |
 | `DocumentAttribute.DocumentAttributeSticker` | partial | - | inferred (code+tl) | Native transfers retain the set. Fresh uploads detach the foreign set with a warning and retain alt, mask and coordinates. |
-| `ForumTopic.closed` | partial | - | proven (code+tl) | With --posts-first reconcile mapped topics after backfill, including pin order, closed state and General visibility. Preserve manual pins. Copy title_missing at topic creation. |
-| `ForumTopic.hidden` | partial | - | proven (code+tl) | With --posts-first reconcile mapped topics after backfill, including pin order, closed state and General visibility. Preserve manual pins. Copy title_missing at topic creation. |
-| `ForumTopic.title_missing` | partial | - | inferred (code+tl) | With --posts-first reconcile mapped topics after backfill, including pin order, closed state and General visibility. Preserve manual pins. Copy title_missing at topic creation. |
+| `ForumTopic.closed` | partial | - | proven (code+tl) | With --posts-first reconcile mapped topics after backfill, including closed state and General visibility. Use --pins for pin order. Preserve manual pins. Copy title_missing at topic creation. |
+| `ForumTopic.hidden` | partial | - | proven (code+tl) | With --posts-first reconcile mapped topics after backfill, including closed state and General visibility. Use --pins for pin order. Preserve manual pins. Copy title_missing at topic creation. |
+| `ForumTopic.title_missing` | partial | - | inferred (code+tl) | With --posts-first reconcile mapped topics after backfill, including closed state and General visibility. Use --pins for pin order. Preserve manual pins. Copy title_missing at topic creation. |
 | `Message.silent` | preserved | - | proven (code+tl) | Split forward batches by silent flag. Preserve silent on forwards, standalone sends, albums, snapshots and continuations. Verify checks the copied flag. |
 | `MessageAction.MessageActionChatDeletePhoto` | partial | - | proven (code+tl) | Verification reports drift and service events. No additional changes to existing clone appearance. No avatar deletion or discussion group renaming. |
 | `MessageAction.MessageActionChatEditTitle` | partial | - | proven (code+tl) | Verification reports drift and service events. No additional changes to existing clone appearance. No avatar deletion or discussion group renaming. |

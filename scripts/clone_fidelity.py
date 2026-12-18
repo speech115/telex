@@ -2325,8 +2325,8 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         "tests/test_clone_topics.py",
         (
             "With --posts-first reconcile mapped topics after backfill, "
-            "including pin order, closed state and General visibility. Preserve "
-            "manual pins. Copy title_missing at topic creation."
+            "including closed state and General visibility. Use --pins for pin order. "
+            "Preserve manual pins. Copy title_missing at topic creation."
         ),
     ),
     "pinned": _proven(
@@ -2342,8 +2342,8 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         "tests/test_clone_topics.py",
         (
             "With --posts-first reconcile mapped topics after backfill, "
-            "including pin order, closed state and General visibility. Preserve "
-            "manual pins. Copy title_missing at topic creation."
+            "including closed state and General visibility. Use --pins for pin order. "
+            "Preserve manual pins. Copy title_missing at topic creation."
         ),
     ),
     "short": _proven(
@@ -2366,8 +2366,8 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         "tests/test_clone_topics.py",
         (
             "With --posts-first reconcile mapped topics after backfill, "
-            "including pin order, closed state and General visibility. Preserve "
-            "manual pins. Copy title_missing at topic creation."
+            "including closed state and General visibility. Use --pins for pin order. "
+            "Preserve manual pins. Copy title_missing at topic creation."
         ),
     ),
     "title_missing": _inferred(
@@ -2380,8 +2380,8 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         ("tests/test_clone_topics.py"),
         (
             "With --posts-first reconcile mapped topics after backfill, "
-            "including pin order, closed state and General visibility. Preserve "
-            "manual pins. Copy title_missing at topic creation."
+            "including closed state and General visibility. Use --pins for pin order. "
+            "Preserve manual pins. Copy title_missing at topic creation."
         ),
     ),
     "icon_emoji_id": _proven(
@@ -2565,7 +2565,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         "src/tgcli/clone/pin.py",
         "tests/test_clone_pin.py",
         (
-            "With --posts-first mirror mapped pins for posts and linked "
+            "With --pins mirror mapped pins for posts and linked "
             "discussions, including auto-forward anchors. Preserve manual pins."
         ),
     ),

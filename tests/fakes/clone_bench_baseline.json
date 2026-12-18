@@ -7,7 +7,6 @@
         "exit": 0,
         "requests": {
           "ForwardMessagesRequest": 49,
-          "GetFullChannelRequest": 1,
           "GetHistoryRequest (iter_messages)": 7,
           "GetParticipantsRequest (iter_participants)": 2,
           "SendMediaRequest": 7,
@@ -17,7 +16,7 @@
           "get_me": 2,
           "get_messages": 5
         },
-        "total_requests": 216,
+        "total_requests": 215,
         "state_saves": 389,
         "completeness": {
           "expected": 312,
@@ -74,7 +73,6 @@
         "exit": 0,
         "requests": {
           "ForwardMessagesRequest": 3,
-          "GetFullChannelRequest": 1,
           "GetHistoryRequest": 1,
           "GetHistoryRequest (iter_messages)": 2,
           "SendMessageRequest": 8,
@@ -83,7 +81,7 @@
           "get_me": 2,
           "get_messages": 5
         },
-        "total_requests": 27,
+        "total_requests": 26,
         "state_saves": 24,
         "completeness": {
           "expected": 329,
@@ -114,7 +112,6 @@
         "phase": "initial",
         "exit": 0,
         "requests": {
-          "GetFullChannelRequest": 1,
           "GetHistoryRequest (iter_messages)": 2,
           "GetParticipantsRequest (iter_participants)": 1,
           "SaveFilePartRequest": 47,
@@ -128,7 +125,7 @@
           "get_me": 2,
           "get_messages": 2
         },
-        "total_requests": 225,
+        "total_requests": 224,
         "state_saves": 171,
         "completeness": {
           "expected": 108,

@@ -195,9 +195,8 @@ def test_sync_flood_wait_on_the_approximate_total_exits_5(
     assert client.requests == []
 
 
-def test_completing_sync_pins_mapped_source_and_reports_set(
-    config_env, monkeypatch, capsys
-):
+@pytest.mark.parametrize("flags", [[], ["--posts-first"], ["--pins"]])
+def test_completing_sync_pins_only_on_request(config_env, monkeypatch, capsys, flags):
     clone_state = seed_clone()
     clone_state.record_mapping(12, 9)
     clone_state.cursor = 12
@@ -208,9 +207,16 @@ def test_completing_sync_pins_mapped_source_and_reports_set(
     client.destination_last_id = 9
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--json"]) == 0
+    assert main(["clone", "sync", "@source", *flags, "--json"]) == 0
 
     sync = json.loads(capsys.readouterr().out)["sync"]
+    if "--pins" not in flags:
+        assert not any(
+            isinstance(r, functions.messages.UpdatePinnedMessageRequest)
+            for r in client.requests
+        )
+        assert state.load(clone_state.clone_id).pinned_dest_id is None
+        return
     assert sync["pinned"] == {
         "source_id": 12,
         "destination_id": 9,

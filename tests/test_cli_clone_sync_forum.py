@@ -370,20 +370,33 @@ def test_clone_sync_names_the_group_sender_not_the_forward_origin(
 
 
 @pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("pins", [False, True])
 def test_posts_first_reconciles_forum_after_backfill(
-    config_env, monkeypatch, run_json, enabled
+    config_env, monkeypatch, run_json, enabled, pins
 ):
     seed_clone(kind="forum", title="Forum chat")
 
     class Client(CloneForumClient):
         async def __call__(self, request):
-            if isinstance(request, functions.messages.EditForumTopicRequest):
+            if isinstance(
+                request,
+                (
+                    functions.messages.EditForumTopicRequest,
+                    functions.messages.UpdatePinnedForumTopicRequest,
+                ),
+            ):
                 self.requests.append(request)
                 return True
             if isinstance(request, functions.messages.GetForumTopicsRequest):
                 return SimpleNamespace(
                     count=1,
-                    topics=[SimpleNamespace(id=1, closed=request.peer is self.source)],
+                    topics=[
+                        SimpleNamespace(
+                            id=1,
+                            closed=request.peer is self.source,
+                            pinned=request.peer is self.source,
+                        )
+                    ],
                 )
             return await super().__call__(request)
 
@@ -392,7 +405,14 @@ def test_posts_first_reconciles_forum_after_backfill(
     client = Client([created])
     make_session_fake(monkeypatch, client)
     run_json(
-        ["clone", "sync", "@source", *(["--posts-first"] if enabled else []), "--json"]
+        [
+            "clone",
+            "sync",
+            "@source",
+            *(["--posts-first"] if enabled else []),
+            *(["--pins"] if pins else []),
+            "--json",
+        ]
     )
     assert (
         any(
@@ -402,6 +422,13 @@ def test_posts_first_reconciles_forum_after_backfill(
         == enabled
     )
     assert bool(client.requests[0].title_missing) == enabled
+    assert (
+        any(
+            isinstance(r, functions.messages.UpdatePinnedForumTopicRequest)
+            for r in client.requests
+        )
+        == pins
+    )
 
 
 def test_forum_topic_with_embedded_quote_is_not_just_placement(
