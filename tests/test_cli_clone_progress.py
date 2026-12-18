@@ -171,7 +171,7 @@ def test_fresh_posts_discussion_and_pins_progress_privacy_and_rpc_budget(
     client.group_last_id = 503
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--posts-first", "--json"]) == 0
+    assert main(["clone", "sync", "@source", "--posts-first", "--pins", "--json"]) == 0
     captured = capsys.readouterr()
     doc = json.loads(captured.out)
     assert doc["sync"]["copied"] == 7
@@ -344,7 +344,7 @@ def test_progress_is_rate_limited_and_reports_paused_on_cap(
     client2.destination_last_id = 40
     make_session_fake(monkeypatch, client2)
 
-    assert main(["clone", "sync", "@source", "--posts-first", "--json"]) == 0
+    assert main(["clone", "sync", "@source", "--posts-first", "--pins", "--json"]) == 0
     pin_lines = _sync_lines(capsys.readouterr().err, "pins")
     assert pin_lines
     assert "paused · 1/3 (33.3%)" in pin_lines[-1]

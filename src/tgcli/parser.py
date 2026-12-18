@@ -520,6 +520,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="copy posts before discussion history, preserving reply dependencies",
     )
     p_clone_sync.add_argument(
+        "--pins",
+        action="store_true",
+        help="mirror missing message, discussion and forum topic pins (may be slow)",
+    )
+    p_clone_sync.add_argument(
         "--mirror-deletes",
         action="store_true",
         help="delete destination copies when source messages are deleted "

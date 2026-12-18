@@ -320,6 +320,7 @@ async def sync_text(
     limit: int | None = None,
     known: dict[int, int] | None = None,
     posts_first: bool = False,
+    pins: bool = False,
     mirror_deletes: bool = False,
     pending_edits: list[Any] | None = None,
 ) -> dict:
@@ -343,6 +344,7 @@ async def sync_text(
                     known,
                     force=bool(
                         posts_first
+                        or pins
                         or pending_edits
                         or mirror_deletes
                         or (carry is not None and carry.has_work)
@@ -366,6 +368,7 @@ async def sync_text(
                 limit=limit,
                 preloaded=preloaded,
                 posts_first=posts_first,
+                pins=pins,
                 mirror_deletes=mirror_deletes,
                 pending_edits=pending_edits,
             )
@@ -395,6 +398,7 @@ async def sync_all(
     *,
     limit: int | None = None,
     posts_first: bool = False,
+    pins: bool = False,
     mirror_deletes: bool = False,
 ) -> dict:
     """`clone sync --all`: every clone of this account, one after another, in
@@ -446,6 +450,7 @@ async def sync_all(
                     limit=limit,
                     known=known,
                     posts_first=posts_first,
+                    pins=pins,
                     mirror_deletes=mirror_deletes,
                 )
             )
@@ -509,6 +514,7 @@ async def _sync_slot(
     limit,
     preloaded: state.CloneState | None = None,
     posts_first: bool = False,
+    pins: bool = False,
     mirror_deletes: bool = False,
     pending_edits: list[Any] | None = None,
 ) -> dict:
@@ -530,6 +536,7 @@ async def _sync_slot(
                 me,
                 limit,
                 posts_first=posts_first,
+                pins=pins,
                 mirror_deletes=mirror_deletes,
                 pending_edits=pending_edits,
             )
@@ -631,6 +638,7 @@ class _Run:
         limit,
         *,
         posts_first: bool = False,
+        pins: bool = False,
         mirror_deletes: bool = False,
         pending_edits: list[Any] | None = None,
     ):
@@ -642,6 +650,7 @@ class _Run:
         self.initial_changes = len(clone_progress.confirmed_changes.get() or ())
         self.limit = limit
         self.posts_first = posts_first
+        self.pins = pins
         self.mirror_deletes = mirror_deletes
         self.pending_edits = list(pending_edits or ())
         self.forum = clone_state.destination_kind == "forum"
@@ -650,7 +659,6 @@ class _Run:
         self.skipped_unsupported: list[dict] = []
         self.transport_counts = dict.fromkeys(_TRANSPORTS, 0)
         self.counters = dict.fromkeys(_COUNTERS, 0)
-        self.pin_changed = False
         self.profile_changed = False
         self.profile_synced = False
         self.pending_comments: set[int] = set()
@@ -1038,8 +1046,6 @@ class _Run:
                 self._save()
                 self.progress.skip(1, stage_name="posts")
                 return
-            case types.MessageActionPinMessage():
-                self.pin_changed = True
             case (
                 types.MessageActionChatEditPhoto()
                 | types.MessageActionChatDeletePhoto()
@@ -1276,8 +1282,8 @@ async def _apply_cdc_mutations(run: _Run) -> None:
 
 @trace.timed_clone_stage("presentation")
 async def _sync_presentation(run: _Run) -> tuple[dict | None, bool]:
-    pinned = None
-    if not run.forum or run.posts_first:
+    pinned = None if run.forum else pin.snapshot(run.clone_state)
+    if run.pins:
         pinned = await pin.sync_phase(
             run.tg,
             run.clone_state,
@@ -1285,8 +1291,7 @@ async def _sync_presentation(run: _Run) -> tuple[dict | None, bool]:
             run.destination,
             run.tg,
             run.account_alias,
-            force_refresh=run.pin_changed,
-            all_pins=run.posts_first,
+            all_pins=True,
             progress=run.progress,
         )
     synced = False
@@ -1329,7 +1334,7 @@ async def _finish_changes(run: _Run):
     else:
         pinned_result = None if run.forum else pin.snapshot(clone_state)
         profile_synced = False
-    if run.posts_first and not more and not pace.exhausted():
+    if (run.posts_first or run.pins) and not more and not pace.exhausted():
         if run.forum:
             await topics.sync_topic_states(
                 tg,
@@ -1339,8 +1344,14 @@ async def _finish_changes(run: _Run):
                 tg,
                 account_alias=run.account_alias,
                 counters=run.counters,
+                pins=run.pins,
+                states=run.posts_first,
             )
-        if clone_state.comments == Comments.ENABLED and not pace.exhausted():
+        if (
+            run.pins
+            and clone_state.comments == Comments.ENABLED
+            and not pace.exhausted()
+        ):
             await pin.sync_discussion_pins(
                 tg,
                 clone_state,

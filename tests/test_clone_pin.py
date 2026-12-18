@@ -511,7 +511,7 @@ def test_cli_multi_pin_preserves_manual_pins_and_is_idempotent(
     client.destination_last_id = 20
     make_session_fake(monkeypatch, client)
 
-    first = run_json(["clone", "sync", "@source", "--posts-first", "--json"])
+    first = run_json(["clone", "sync", "@source", "--pins", "--json"])
     assert first["sync"]["pinned"] == {
         "source_id": 4,
         "destination_id": 22,
@@ -535,7 +535,7 @@ def test_cli_multi_pin_preserves_manual_pins_and_is_idempotent(
     ]
 
     client.messages.append(message(5))
-    second = run_json(["clone", "sync", "@source", "--posts-first", "--json"])
+    second = run_json(["clone", "sync", "@source", "--pins", "--json"])
     assert second["sync"]["pinned"] == {
         "source_id": 4,
         "destination_id": 22,
@@ -764,7 +764,7 @@ def test_cli_multi_pin_warns_for_unmapped_source_pin(config_env, monkeypatch, ca
     client.destination_last_id = 20
     make_session_fake(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--posts-first", "--json"]) == 0
+    assert main(["clone", "sync", "@source", "--pins", "--json"]) == 0
     captured = capsys.readouterr()
     assert "warning:" in captured.err and "99" in captured.err
     assert 777 in client.dest_pins
@@ -1025,7 +1025,10 @@ async def test_sync_discussion_pins_handles_unreadable_source_and_runtime_cap(
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_posts_first_reconciles_linked_pins(config_env, monkeypatch, run_json, enabled):
+@pytest.mark.parametrize("order", [[], ["--posts-first"]])
+def test_explicit_pins_reconcile_linked_pins(
+    config_env, monkeypatch, run_json, enabled, order
+):
     saved = seed_comments_clone()
     saved.record_discussion_mapping(201, 501)
     state.save(saved)
@@ -1033,6 +1036,6 @@ def test_posts_first_reconciles_linked_pins(config_env, monkeypatch, run_json, e
     client.group_last_id = 501
     make_session_fake(monkeypatch, client)
     run_json(
-        ["clone", "sync", "@source", *(["--posts-first"] if enabled else []), "--json"]
+        ["clone", "sync", "@source", *order, *(["--pins"] if enabled else []), "--json"]
     )
     assert client.dest_group_pins == ([501, 601] if enabled else [601])

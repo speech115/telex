@@ -513,7 +513,7 @@ def test_posts_first_pins_before_comment_backlog(config_env, monkeypatch, run_js
     client.source_pinned_msg_id = 2
     client.anchor_ids = {2: 500}
     make_session_fake(monkeypatch, client)
-    run_json(["clone", "sync", "@source", "--posts-first", "--json"])
+    run_json(["clone", "sync", "@source", "--posts-first", "--pins", "--json"])
     [pin] = [
         r
         for r in client.requests

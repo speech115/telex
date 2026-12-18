@@ -208,19 +208,22 @@ def test_resume_on_flood_preserves_report_when_flood_hits_during_finish(
             self.destination_last_id = 1001
             self.flooded_once = False
 
-        async def __call__(self, request):
+        async def iter_messages(self, entity, **kwargs):
             if (
-                isinstance(request, functions.channels.GetFullChannelRequest)
+                isinstance(kwargs.get("filter"), types.InputMessagesFilterPinned)
                 and not self.flooded_once
             ):
                 self.flooded_once = True
-                raise telethon_errors.FloodWaitError(request=request, capture=45)
-            return await super().__call__(request)
+                raise telethon_errors.FloodWaitError(request=None, capture=45)
+            async for item in super().iter_messages(entity, **kwargs):
+                yield item
 
     client = FloodDuringFinish()
     _, waits = _wire_resume(monkeypatch, client)
 
-    assert main(["clone", "sync", "@source", "--resume-on-flood", "--json"]) == 2
+    assert (
+        main(["clone", "sync", "@source", "--pins", "--resume-on-flood", "--json"]) == 2
+    )
 
     sync = json.loads(capsys.readouterr().out)["sync"]
     assert waits == [46]
