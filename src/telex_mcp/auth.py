@@ -188,10 +188,49 @@ class OwnerProvider:
         )
 
     async def load_access_token(self, token: str) -> AccessToken | None:
-        row = self.db["access"].get(digest(token))
+        hashed = digest(token)
+        row = self.db["access"].get(hashed)
         if row and row["expires_at"] > time.time():
             return AccessToken(token=token, **row)
-        return None
+        return self._load_static_token(token, hashed)
+
+    def _load_static_token(self, raw_token: str, hashed: str) -> AccessToken | None:
+        path = CONFIG / "tokens.json"
+        if not path.is_file():
+            return None
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return None
+        tokens = data.get("tokens") if isinstance(data, dict) else None
+        if not isinstance(tokens, dict):
+            return None
+        entry = tokens.get(hashed)
+        if not isinstance(entry, dict):
+            return None
+        expires_at = entry.get("expires_at")
+        if expires_at is not None and float(expires_at) <= time.time():
+            return None
+        scopes: list[str] = []
+        raw_scopes = entry.get("scopes")
+        if isinstance(raw_scopes, list):
+            scopes.extend(str(s) for s in raw_scopes if s)
+        raw_toolsets = entry.get("toolsets")
+        if isinstance(raw_toolsets, list):
+            scopes.extend(f"toolset:{s}" for s in raw_toolsets if s)
+        if entry.get("read_only"):
+            scopes.append("read_only")
+        if not scopes:
+            scopes = ["read_only"]
+        name = str(entry.get("name") or "static")
+        return AccessToken(
+            token=raw_token,
+            client_id=f"static:{name}",
+            scopes=scopes,
+            expires_at=int(expires_at) if expires_at is not None else None,
+            resource=entry.get("resource"),
+            subject="owner",
+        )
 
     async def revoke_token(self, token) -> None:
         self.db["access"].pop(digest(token.token), None)

@@ -265,7 +265,7 @@ def test_mcp_worker_survives_single_timeout(tmp_path, monkeypatch):
     assert payload["ok"] is True
 
 
-def test_mcp_accounts_uses_worker_when_available(monkeypatch):
+def test_mcp_status_uses_worker_when_available(monkeypatch):
     calls: list[list[str]] = []
 
     class FakeWorker:
@@ -282,6 +282,6 @@ def test_mcp_accounts_uses_worker_when_available(monkeypatch):
 
     srv = MCPServer(name="test-acct")
     mcp_tools.register(srv)
-    result = asyncio.run(srv.call_tool("tg_accounts", {})).content
-    assert calls == [["accounts", "list"]]
+    result = asyncio.run(srv.call_tool("get_status", {})).content
+    assert calls == [["status"]]
     assert "main" in result[0].text

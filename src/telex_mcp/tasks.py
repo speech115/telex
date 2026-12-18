@@ -1,7 +1,7 @@
 """Slow tool calls as MCP tasks (`io.modelcontextprotocol/tasks`, SEP-2663).
 
 A tools/call becomes a task only when its 2026-07-28 request declares this extension
-and the tool reaches `offload()` (e.g. URL downloads or `tg_media`). Validation and
+and the tool reaches `offload()` (e.g. URL downloads or `get_media`). Validation and
 confirmation happen synchronously first; `offload()` runs the remainder on the event
 loop and returns the task handle, while older or non-task clients run inline.
 

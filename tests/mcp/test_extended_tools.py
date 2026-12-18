@@ -26,21 +26,33 @@ def test_extended_mcp_tools_registered_and_hide_approval():
     tools.register(server)
     registered = {t.name: t for t in asyncio.run(server.list_tools())}
     expected_reads = {
-        "tg_status",
-        "tg_archive_search",
-        "tg_archive_read",
-        "tg_clone_status",
-        "tg_members",
-        "tg_invites",
+        "get_status",
+        "search_archive",
+        "read_archive",
+        "list_members",
+        "list_invites",
     }
     expected_writes = {
-        "tg_chat",
-        "tg_invite",
-        "tg_member_action",
-        "tg_dialog",
-        "tg_message_action",
-        "tg_profile_set",
-        "tg_clone",
+        "send_poll",
+        "update_dialog",
+        "react_message",
+        "pin_message",
+        "vote_poll",
+        "click_bot_button",
+        "create_chat",
+        "update_chat",
+        "join_chat",
+        "leave_chat",
+        "create_invite",
+        "revoke_invite",
+        "add_members",
+        "ban_member",
+        "unban_member",
+        "set_admin",
+        "revoke_admin",
+        "handle_join_request",
+        "update_profile",
+        "sync_clone",
     }
     assert expected_reads <= set(registered)
     assert expected_writes <= set(registered)
@@ -72,10 +84,10 @@ def test_extended_mcp_tools_route_to_tg_cli_and_block_flag_injection(monkeypatch
         return json.loads(block.text)
 
     async def exercise():
-        res = await call("tg_status")
+        res = await call("get_status")
         assert res["args"] == ["status"]
 
-        res = await call("tg_members", chat="@group", admins=True, limit=10)
+        res = await call("list_members", chat="@group", mode="admins", limit=10)
         assert res["args"] == [
             "members",
             "list",
@@ -86,15 +98,14 @@ def test_extended_mcp_tools_route_to_tg_cli_and_block_flag_injection(monkeypatch
             "@group",
         ]
 
-        res = await call("tg_members", chat="@group", requests=True)
+        res = await call("list_members", chat="@group", mode="requests")
         assert res["args"] == ["members", "requests", "--limit", "50", "--", "@group"]
 
-        res = await call("tg_chat", action="join", target="https://t.me/+abc123456")
+        res = await call("join_chat", target="https://t.me/+abc123456")
         assert res["args"] == ["chat", "join", "--", "https://t.me/+abc123456"]
 
         res = await call(
-            "tg_member_action",
-            action="admin-set",
+            "set_admin",
             chat="@group",
             user="@bob",
             preset="mod",
@@ -113,8 +124,7 @@ def test_extended_mcp_tools_route_to_tg_cli_and_block_flag_injection(monkeypatch
 
         with pytest.raises((ToolError, Exception)):
             await call(
-                "tg_member_action",
-                action="admin-set",
+                "set_admin",
                 chat="@group",
                 user="@bob",
                 preset="mod",
@@ -122,18 +132,17 @@ def test_extended_mcp_tools_route_to_tg_cli_and_block_flag_injection(monkeypatch
             )
 
         res = await call(
-            "tg_message_action",
-            action="bot-click",
+            "click_bot_button",
             chat="@bot",
             message_id=7,
             button="-Pay",
         )
         assert res["args"] == ["bot", "click", "--button=-Pay", "--", "@bot", 7]
 
-        res = await call("tg_dialog", action="mute", chat="@chan", unmute=True)
+        res = await call("update_dialog", action="unmute", chat="@chan")
         assert res["args"] == ["dialog", "mute", "--unmute", "--", "@chan"]
 
-        res = await call("tg_clone", action="sync", source="@chan", limit=50)
+        res = await call("sync_clone", source="@chan", limit=50)
         assert res["args"] == [
             "--max-runtime",
             "90",
@@ -145,17 +154,16 @@ def test_extended_mcp_tools_route_to_tg_cli_and_block_flag_injection(monkeypatch
             "@chan",
         ]
 
-        res = await call("tg_send", chat="@chan", poll="Q?", poll_options=["-A", "B"])
+        res = await call("send_poll", chat="@chan", question="Q?", options=["-A", "B"])
         assert "--poll=Q?" in res["args"]
         assert "--option=-A" in res["args"]
 
         with pytest.raises((ToolError, Exception)):
             await call(
-                "tg_send",
+                "send_message",
                 chat="@chan",
                 text="hello",
                 poll="Q?",
-                poll_options=["A", "B"],
             )
 
     asyncio.run(exercise())
@@ -217,10 +225,12 @@ def test_elicitation_omits_empty_optional_strings_and_matches_card(monkeypatch):
             asked.append(params.message)
             return ElicitResult(action="accept", content={"confirm": True})
 
-        async with live().client("auto", elicitation_callback=accept) as client:
+        async with live().client(
+            "auto", query="toolsets=all", elicitation_callback=accept
+        ) as client:
             reset_tg_calls()
             res = await client.call_tool(
-                "tg_profile_set",
+                "update_profile",
                 {"first_name": "New", "last_name": "", "bio": "", "username": ""},
             )
             assert not res.is_error, res.content
@@ -229,8 +239,8 @@ def test_elicitation_omits_empty_optional_strings_and_matches_card(monkeypatch):
 
             reset_tg_calls()
             res = await client.call_tool(
-                "tg_chat",
-                {"action": "edit", "chat": "Anna", "title": "New", "about": ""},
+                "update_chat",
+                {"chat": "Anna", "title": "New", "about": ""},
             )
             assert not res.is_error, res.content
             chat_payload = json.loads(res.content[0].text)
@@ -238,9 +248,8 @@ def test_elicitation_omits_empty_optional_strings_and_matches_card(monkeypatch):
 
             reset_tg_calls()
             res = await client.call_tool(
-                "tg_message_action",
+                "click_bot_button",
                 {
-                    "action": "bot-click",
                     "chat": "Anna",
                     "message_id": 7,
                     "button": "Pay",
@@ -254,9 +263,8 @@ def test_elicitation_omits_empty_optional_strings_and_matches_card(monkeypatch):
 
             reset_tg_calls()
             res = await client.call_tool(
-                "tg_message_action",
+                "click_bot_button",
                 {
-                    "action": "bot-click",
                     "chat": "Anna",
                     "message_id": 7,
                     "button": "",
@@ -321,22 +329,15 @@ def test_elicitation_omits_empty_optional_strings_and_matches_card(monkeypatch):
 
 def test_elicitation_decline_blocks_extended_write_tools(monkeypatch):
     monkeypatch.delenv("TG_MCP_ELICITATION", raising=False)
+    monkeypatch.setenv("TG_MCP_CLONE", "1")
     cases = [
-        ("tg_chat", {"action": "leave", "chat": "Anna"}, "chat"),
-        ("tg_invite", {"action": "create", "chat": "Anna"}, "invite"),
-        (
-            "tg_member_action",
-            {"action": "ban", "chat": "Anna", "user": "Anna"},
-            "members",
-        ),
-        ("tg_dialog", {"action": "pin", "chat": "Anna", "unpin": True}, "dialog"),
-        (
-            "tg_message_action",
-            {"action": "pin", "chat": "Anna", "message_id": 9, "unpin": True},
-            "pin",
-        ),
-        ("tg_profile_set", {"first_name": "Test"}, "profile"),
-        ("tg_clone", {"action": "sync", "source": "Anna"}, "clone"),
+        ("leave_chat", {"chat": "Anna"}, "chat"),
+        ("create_invite", {"chat": "Anna"}, "invite"),
+        ("ban_member", {"chat": "Anna", "user": "Anna"}, "members"),
+        ("update_dialog", {"action": "unpin", "chat": "Anna"}, "dialog"),
+        ("pin_message", {"chat": "Anna", "message_id": 9, "unpin": True}, "pin"),
+        ("update_profile", {"first_name": "Test"}, "profile"),
+        ("sync_clone", {"source": "Anna"}, "clone"),
     ]
 
     async def exercise():
@@ -349,7 +350,9 @@ def test_elicitation_decline_blocks_extended_write_tools(monkeypatch):
                 bag.append(req.message)
                 return ElicitResult(action="decline", content=None)
 
-            async with live().client("auto", elicitation_callback=decline) as client:
+            async with live().client(
+                "auto", query="toolsets=all", elicitation_callback=decline
+            ) as client:
                 res = await client.call_tool(tool_name, params)
             assert res.is_error, f"{tool_name} should fail when declined"
             assert "the owner declined" in res.content[0].text
@@ -362,14 +365,15 @@ def test_elicitation_decline_blocks_extended_write_tools(monkeypatch):
 
 def test_empty_peer_is_rejected_with_and_without_elicitation(monkeypatch):
     monkeypatch.delenv("TG_MCP_ELICITATION", raising=False)
+    monkeypatch.setenv("TG_MCP_CLONE", "1")
     cases = [
-        ("tg_member_action", {"action": "ban", "chat": "Anna", "user": ""}),
-        ("tg_dialog", {"action": "archive", "chat": ""}),
-        ("tg_message_action", {"action": "pin", "chat": "", "message_id": 9}),
-        ("tg_invite", {"action": "create", "chat": ""}),
-        ("tg_chat", {"action": "create", "title": "Group", "users": ["Anna", ""]}),
-        ("tg_chat", {"action": "leave", "chat": "   "}),
-        ("tg_clone", {"action": "sync", "source": "@"}),
+        ("ban_member", {"chat": "Anna", "user": ""}),
+        ("update_dialog", {"action": "archive", "chat": ""}),
+        ("pin_message", {"chat": "", "message_id": 9}),
+        ("create_invite", {"chat": ""}),
+        ("create_chat", {"title": "Group", "users": ["Anna", ""]}),
+        ("leave_chat", {"chat": "   "}),
+        ("sync_clone", {"source": "@"}),
     ]
 
     async def exercise():
@@ -388,7 +392,9 @@ def test_empty_peer_is_rejected_with_and_without_elicitation(monkeypatch):
                 bag.append(req.message)
                 return ElicitResult(action="accept", content={"confirm": True})
 
-            async with live().client("auto", elicitation_callback=accept) as client:
+            async with live().client(
+                "auto", query="toolsets=all", elicitation_callback=accept
+            ) as client:
                 res = await client.call_tool(tool_name, params)
             assert res.is_error, f"{tool_name}({params}) must fail on empty peer"
             assert "cannot be empty" in res.content[0].text
@@ -398,7 +404,7 @@ def test_empty_peer_is_rejected_with_and_without_elicitation(monkeypatch):
     asyncio.run(exercise())
 
 
-def test_tg_member_action_add_elicitation_and_validation(monkeypatch):
+def test_add_members_elicitation_and_validation(monkeypatch):
     monkeypatch.delenv("TG_MCP_ELICITATION", raising=False)
     confirm._summary_cache.clear()
 
@@ -409,11 +415,13 @@ def test_tg_member_action_add_elicitation_and_validation(monkeypatch):
             asked.append(req.message)
             return ElicitResult(action="accept", content={"confirm": True})
 
-        async with live().client("auto", elicitation_callback=accept) as client:
+        async with live().client(
+            "auto", query="toolsets=all", elicitation_callback=accept
+        ) as client:
             reset_tg_calls()
             res = await client.call_tool(
-                "tg_member_action",
-                {"action": "add", "chat": "Anna", "users": ["Anna", "@bob"]},
+                "add_members",
+                {"chat": "Anna", "users": ["Anna", "@bob"]},
             )
             assert not res.is_error, res.content
             add_payload = json.loads(res.content[0].text)
@@ -421,27 +429,19 @@ def test_tg_member_action_add_elicitation_and_validation(monkeypatch):
 
             reset_tg_calls()
             res = await client.call_tool(
-                "tg_member_action",
-                {"action": "add", "chat": "Anna", "user": "Anna", "users": ["@bob"]},
-            )
-            assert res.is_error
-            assert "not both" in res.content[0].text
-
-            reset_tg_calls()
-            res = await client.call_tool(
-                "tg_member_action",
-                {"action": "add", "chat": "Anna", "users": ["Anna", ""]},
+                "add_members",
+                {"chat": "Anna", "users": ["Anna", ""]},
             )
             assert res.is_error
             assert "cannot be empty" in res.content[0].text
 
             reset_tg_calls()
             res = await client.call_tool(
-                "tg_member_action",
-                {"action": "ban", "chat": "Anna", "users": ["@bob"]},
+                "add_members",
+                {"chat": "Anna", "users": []},
             )
             assert res.is_error
-            assert "only valid for action='add'" in res.content[0].text
+            assert "at least one user" in res.content[0].text
 
         return add_card, add_payload["argv"]
 
@@ -458,18 +458,18 @@ def test_tg_member_action_add_elicitation_and_validation(monkeypatch):
     monkeypatch.setenv("TG_MCP_ELICITATION", "0")
 
     async def exercise_no_elicit():
-        async with live().client("auto") as client:
+        async with live().client("auto", query="toolsets=all") as client:
             reset_tg_calls()
             res = await client.call_tool(
-                "tg_member_action",
-                {"action": "add", "chat": "Anna", "user": "@bob", "fwd_limit": 5},
+                "add_members",
+                {"chat": "Anna", "users": ["@bob"], "fwd_limit": 5},
             )
             assert not res.is_error, res.content
             payload = json.loads(res.content[0].text)
             reset_tg_calls()
             bad = await client.call_tool(
-                "tg_member_action",
-                {"action": "add", "chat": "Anna", "user": ""},
+                "add_members",
+                {"chat": "Anna", "users": [""]},
             )
             assert bad.is_error
             assert "cannot be empty" in bad.content[0].text

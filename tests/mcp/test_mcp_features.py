@@ -127,7 +127,7 @@ class Skills(unittest.TestCase):
         self.assertNotIn("cacheScope", listed_skills)
 
 
-WRITES = ("tg_send", "tg_edit", "tg_delete", "tg_forward")
+WRITES = ("send_message", "edit_message", "delete_message", "forward_message")
 
 
 def write_calls() -> list[str]:
@@ -161,7 +161,7 @@ class Elicitation(unittest.TestCase):
                 "auto", elicitation_callback=self.answer("accept", {"confirm": True})
             ) as c:
                 return await c.call_tool(
-                    "tg_send", {"chat": "Anna", "text": "hi there"}
+                    "send_message", {"chat": "Anna", "text": "hi there"}
                 )
 
         result = run(go())
@@ -193,7 +193,7 @@ class Elicitation(unittest.TestCase):
                         "auto", elicitation_callback=self.answer(act, cnt)
                     ) as c:
                         return await c.call_tool(
-                            "tg_send", {"chat": "Anna", "text": "hi there"}
+                            "send_message", {"chat": "Anna", "text": "hi there"}
                         )
 
                 result = run(go())
@@ -201,37 +201,44 @@ class Elicitation(unittest.TestCase):
                 self.assertIn("the owner declined this send", result.content[0].text)
                 self.assertEqual(write_calls(), [])
 
-    def test_a_model_supplied_approval_is_ignored(self):
+    def test_a_model_supplied_approval_is_rejected_before_backend(self):
         async def go():
             async with live().client(
                 "auto", elicitation_callback=self.answer("decline")
             ) as c:
-                return await c.call_tool(
-                    "tg_send",
-                    {
-                        "chat": "Anna",
-                        "text": "hi there",
-                        "approval": {"action": "accept", "data": {"confirm": True}},
-                        "confirm": True,
-                    },
+                return await refused(
+                    c.call_tool(
+                        "send_message",
+                        {
+                            "chat": "Anna",
+                            "text": "hi there",
+                            "approval": {"action": "accept", "data": {"confirm": True}},
+                            "confirm": True,
+                        },
+                    )
                 )
 
-        result = run(go())
-        self.assertTrue(result.is_error)
-        self.assertEqual(len(self.asked), 1)
+        error = run(go())
+        self.assertEqual(error.code, INVALID_PARAMS)
+        self.assertIn("Unknown argument", error.message)
+        self.assertEqual(self.asked, [])
         self.assertEqual(write_calls(), [])
 
     def test_every_write_tool_asks_and_shows_summary(self):
         cases = {
-            "tg_edit": {"chat": "Anna", "message_id": 9, "text": "new words"},
-            "tg_delete": {"chat": "Anna", "message_id": 9},
-            "tg_forward": {"from_chat": "Anna", "message_id": 9, "to_chat": "Anna"},
+            "edit_message": {"chat": "Anna", "message_id": 9, "text": "new words"},
+            "delete_message": {"chat": "Anna", "message_id": 9},
+            "forward_message": {
+                "from_chat": "Anna",
+                "message_id": 9,
+                "to_chat": "Anna",
+            },
         }
         for tool_name, args in cases.items():
             with self.subTest(tool=tool_name):
                 reset_tg_calls()
                 self.asked.clear()
-                kind = tool_name.removeprefix("tg_")
+                kind = tool_name.removesuffix("_message")
 
                 async def go(name=tool_name, params=args):
                     async with live().client(
@@ -260,7 +267,7 @@ class Elicitation(unittest.TestCase):
                     "auto", elicitation_callback=self.answer(action, content)
                 ) as c:
                     return await c.call_tool(
-                        "tg_send",
+                        "send_message",
                         {"chat": "Anna", "file_url": "https://example.com/r.pdf"},
                     )
 
@@ -290,7 +297,7 @@ class Elicitation(unittest.TestCase):
                 async def go(kw=kwargs):
                     async with live().client(**kw) as c:
                         return await c.call_tool(
-                            "tg_send", {"chat": "Anna", "text": "hi there"}
+                            "send_message", {"chat": "Anna", "text": "hi there"}
                         )
 
                 result = run(go())
@@ -316,7 +323,7 @@ class Elicitation(unittest.TestCase):
                             "auto", elicitation_callback=self.answer("decline")
                         ) as c:
                             return await c.call_tool(
-                                "tg_send", {"chat": "Anna", "text": "hi there"}
+                                "send_message", {"chat": "Anna", "text": "hi there"}
                             )
 
                     result = run(go())
@@ -367,7 +374,7 @@ class Elicitation(unittest.TestCase):
                 "auto", elicitation_callback=self.answer("accept", {"confirm": True})
             ) as c:
                 return await c.call_tool(
-                    "tg_forward",
+                    "forward_message",
                     {
                         "from_chat": "-1002947763447",
                         "message_id": 1755,
@@ -403,7 +410,8 @@ class Elicitation(unittest.TestCase):
                 "auto", elicitation_callback=self.answer("decline")
             ) as c:
                 return await c.call_tool(
-                    "tg_send", {"chat": "me", "text": "купить хлеб", "reply_to": 9}
+                    "send_message",
+                    {"chat": "me", "text": "купить хлеб", "reply_to": 9},
                 )
 
         run(go_send())
@@ -417,7 +425,8 @@ class Elicitation(unittest.TestCase):
                 "auto", elicitation_callback=self.answer("decline")
             ) as c:
                 return await c.call_tool(
-                    "tg_edit", {"chat": "3003", "message_id": 9, "text": "new words"}
+                    "edit_message",
+                    {"chat": "3003", "message_id": 9, "text": "new words"},
                 )
 
         run(go_edit())
@@ -435,7 +444,9 @@ class Elicitation(unittest.TestCase):
             async with live().client(
                 "auto", elicitation_callback=self.answer("decline")
             ) as c:
-                return await c.call_tool("tg_delete", {"chat": "3003", "message_id": 9})
+                return await c.call_tool(
+                    "delete_message", {"chat": "3003", "message_id": 9}
+                )
 
         run(go_delete())
         delete_card = self.asked[-1].message
@@ -454,7 +465,7 @@ class Elicitation(unittest.TestCase):
                 "auto", elicitation_callback=self.answer("decline")
             ) as c:
                 return await c.call_tool(
-                    "tg_send", {"chat": "999999", "text": "привет"}
+                    "send_message", {"chat": "999999", "text": "привет"}
                 )
 
         run(go())
@@ -637,7 +648,7 @@ class Tasks(unittest.TestCase):
         async def go():
             async with live().client("auto", extensions=[TasksClient()]) as c:
                 handle = await c.session.call_tool(
-                    "tg_send",
+                    "send_message",
                     {"chat": "Anna", "file_url": "https://example.com/r.pdf"},
                     allow_claimed=True,
                 )
@@ -673,7 +684,7 @@ class Tasks(unittest.TestCase):
         async def go():
             async with live().client("auto") as c:
                 return await c.session.call_tool(
-                    "tg_send",
+                    "send_message",
                     {"chat": "Anna", "file_url": "https://example.com/r.pdf"},
                     allow_claimed=True,
                 )
@@ -695,10 +706,10 @@ class Tasks(unittest.TestCase):
         async def go(extensions):
             async with live().client("auto", extensions=extensions) as c:
                 raw = await c.session.call_tool(
-                    "tg_media", {"chat": "Anna", "message_id": 5}, allow_claimed=True
+                    "get_media", {"chat": "Anna", "message_id": 5}, allow_claimed=True
                 )
                 return raw, await c.call_tool(
-                    "tg_media", {"chat": "Anna", "message_id": 5}
+                    "get_media", {"chat": "Anna", "message_id": 5}
                 )
 
         handle, via_task = run(go([TasksClient()]))
@@ -712,7 +723,7 @@ class Tasks(unittest.TestCase):
         async def go():
             async with live().client("auto", extensions=[TasksClient()]) as c:
                 return await c.session.call_tool(
-                    "tg_read", {"chat": "Anna"}, allow_claimed=True
+                    "read_messages", {"chat": "Anna"}, allow_claimed=True
                 )
 
         self.assertIsInstance(run(go()), CallToolResult)
@@ -721,7 +732,7 @@ class Tasks(unittest.TestCase):
         async def go():
             async with live().client("auto", extensions=[TasksClient()]) as c:
                 handle = await c.session.call_tool(
-                    "tg_send",
+                    "send_message",
                     {"chat": "Anna", "file_url": "https://example.com/r.pdf"},
                     allow_claimed=True,
                 )
@@ -752,7 +763,8 @@ class Tasks(unittest.TestCase):
                 "auto", extensions=[TasksClient()], elicitation_callback=accept
             ) as c:
                 return await c.call_tool(
-                    "tg_send", {"chat": "Anna", "file_url": "https://example.com/r.pdf"}
+                    "send_message",
+                    {"chat": "Anna", "file_url": "https://example.com/r.pdf"},
                 )
 
         result = run(go())
@@ -768,7 +780,7 @@ class Tasks(unittest.TestCase):
                 "auto", "client-a", extensions=[TasksClient()]
             ) as a:
                 handle = await a.session.call_tool(
-                    "tg_media", {"chat": "Anna", "message_id": 5}, allow_claimed=True
+                    "get_media", {"chat": "Anna", "message_id": 5}, allow_claimed=True
                 )
                 own = await until_done(a.session, handle.task_id)
                 unknown = await refused(get_task(a.session, "no-such-task"))
@@ -910,7 +922,7 @@ class BodyInspectionBounds(unittest.TestCase):
         srv = live()
         auth = {"Authorization": f"Bearer {srv.token('large-payload-client')}"}
         arguments = {"chat": "Anna", "file_content": "x" * 80 * 1024, "file_name": "a"}
-        params = {"name": "tg_send", "arguments": arguments}
+        params = {"name": "send_message", "arguments": arguments}
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
         payload = json.dumps(call).encode()
         headers = auth | {
