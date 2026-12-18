@@ -1,12 +1,17 @@
-"""Per-caller scoping, strict schema normalization, and dynamic instructions."""
+"""Per-caller scoping, strict schema normalization, and dynamic instructions.
+
+URL query parameters (`?read_only=true`, `?toolsets=...`) are caller-selected
+narrowing hints; authorization boundaries are enforced by `TG_MCP_READONLY`,
+OAuth scopes, and static tokens in `CONFIG/tokens.json`.
+"""
 
 from __future__ import annotations
 
 import logging
 import os
+import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Literal
 
 from mcp.server.auth.middleware.auth_context import get_access_token
@@ -29,8 +34,15 @@ ALL_TOOLSETS: tuple[Toolset, ...] = ("core", "messaging", "archive", "admin", "c
 DEFAULT_TOOLSETS: tuple[Toolset, ...] = ("core", "messaging", "archive")
 _TOOLSET_SET = frozenset(ALL_TOOLSETS)
 _WRITE_TOOLSETS = frozenset({"messaging", "admin", "clone"})
+_TELEX_SIMPLE_SCOPES = frozenset(
+    {"*", "all", "read", "read_only", "readonly", "write"} | _TOOLSET_SET
+)
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
+_EVENT_READ_METHODS = frozenset({"events/list", "events/poll", "events/subscriptions"})
+_EVENT_WRITE_METHODS = frozenset({"events/subscribe", "events/unsubscribe"})
+_FEATURE_CACHE_TTL_S = 5.0
+_feature_cache: tuple[tuple[str | None, ...], float, ServerFeatures] | None = None
 
 
 @dataclass(frozen=True)
@@ -72,16 +84,14 @@ def register_meta(
     return meta.annotations
 
 
-def _env_bool(name: str, *, default: bool = False) -> bool:
+def _env_readonly(name: str) -> bool:
     raw = os.environ.get(name)
     if raw is None:
-        return default
-    val = raw.strip().lower()
-    if val in _TRUE_VALUES:
-        return True
-    if val in _FALSE_VALUES:
         return False
-    return default
+    val = raw.strip().lower()
+    if not val or val in _FALSE_VALUES:
+        return False
+    return True
 
 
 def _env_tri(name: str) -> bool | None:
@@ -140,8 +150,30 @@ def _has_clones() -> bool:
         return False
 
 
+def clear_feature_cache() -> None:
+    global _feature_cache
+    _feature_cache = None
+
+
 def detect_features() -> ServerFeatures:
-    read_only = _env_bool("TG_MCP_READONLY", default=False)
+    global _feature_cache
+    cache_key = (
+        os.environ.get("TG_MCP_READONLY"),
+        os.environ.get("TG_MCP_ARCHIVE"),
+        os.environ.get("TG_MCP_CLONE"),
+        os.environ.get("TG_MCP_MULTI_ACCOUNT"),
+        os.environ.get("TGCLI_CONFIG"),
+        os.environ.get("TGCLI_STATE_DIR"),
+    )
+    now = time.monotonic()
+    if (
+        _feature_cache is not None
+        and _feature_cache[0] == cache_key
+        and now < _feature_cache[1]
+    ):
+        return _feature_cache[2]
+
+    read_only = _env_readonly("TG_MCP_READONLY")
     archive_override = _env_tri("TG_MCP_ARCHIVE")
     clone_override = _env_tri("TG_MCP_CLONE")
     multi_override = _env_tri("TG_MCP_MULTI_ACCOUNT")
@@ -157,12 +189,14 @@ def detect_features() -> ServerFeatures:
         if multi_override is not None
         else (cfg is not None and len(cfg.accounts) > 1)
     )
-    return ServerFeatures(
+    features = ServerFeatures(
         read_only=read_only,
         archive=archive,
         clone=clone,
         multi_account=multi_account,
     )
+    _feature_cache = (cache_key, now + _FEATURE_CACHE_TTL_S, features)
+    return features
 
 
 def _default_toolsets() -> frozenset[str]:
@@ -172,8 +206,7 @@ def _default_toolsets() -> frozenset[str]:
     parts = [p.strip().lower() for p in raw.split(",") if p.strip()]
     if "all" in parts:
         return _TOOLSET_SET
-    valid = frozenset(p for p in parts if p in _TOOLSET_SET)
-    return valid or frozenset(DEFAULT_TOOLSETS)
+    return frozenset(p for p in parts if p in _TOOLSET_SET)
 
 
 def _parse_query_bool(query: Mapping[str, str], key: str) -> bool:
@@ -211,17 +244,23 @@ def _parse_query_toolsets(query: Mapping[str, str]) -> frozenset[str] | None:
     return frozenset(parts)
 
 
+def _is_telex_scope(scope: str) -> bool:
+    return scope in _TELEX_SIMPLE_SCOPES or scope.startswith("toolset:")
+
+
 def _parse_token_scopes(scopes: Iterable[str] | None) -> tuple[frozenset[str], bool]:
     items = [s.strip().lower() for s in (scopes or ()) if s and s.strip()]
-    if not items:
+    telex_items = [s for s in items if _is_telex_scope(s)]
+    if not telex_items:
         return _TOOLSET_SET, False
 
     explicit_toolsets: set[str] = set()
+    toolset_requested = False
     allow_all = False
     allow_write = False
     force_read_only = False
 
-    for scope in items:
+    for scope in telex_items:
         if scope in {"*", "all"}:
             allow_all = True
             allow_write = True
@@ -232,6 +271,7 @@ def _parse_token_scopes(scopes: Iterable[str] | None) -> tuple[frozenset[str], b
         elif scope == "write":
             allow_write = True
         elif scope.startswith("toolset:"):
+            toolset_requested = True
             ts = scope.removeprefix("toolset:")
             if ts == "all":
                 allow_all = True
@@ -241,13 +281,14 @@ def _parse_token_scopes(scopes: Iterable[str] | None) -> tuple[frozenset[str], b
                 if ts in _WRITE_TOOLSETS:
                     allow_write = True
         elif scope in _TOOLSET_SET:
+            toolset_requested = True
             explicit_toolsets.add(scope)
             if scope in _WRITE_TOOLSETS:
                 allow_write = True
 
     if allow_all:
         allowed_toolsets = _TOOLSET_SET
-    elif explicit_toolsets:
+    elif toolset_requested:
         allowed_toolsets = frozenset(explicit_toolsets)
     else:
         allowed_toolsets = _TOOLSET_SET
@@ -294,7 +335,6 @@ def resolve_policy(
     for name in registered_names:
         meta = TOOL_REGISTRY.get(name)
         if meta is None:
-            visible.add(name)
             continue
         if meta.toolset not in enabled_toolsets:
             continue
@@ -340,10 +380,10 @@ def _clean_node(node: Any, *, is_root: bool = False) -> Any:
             continue
         if k == "default" and v is None:
             continue
-        if k == "properties" and isinstance(v, dict):
+        if k in ("properties", "$defs", "definitions") and isinstance(v, dict):
             out[k] = {
-                prop_name: _clean_node(prop_schema)
-                for prop_name, prop_schema in v.items()
+                child_name: _clean_node(child_schema)
+                for child_name, child_schema in v.items()
             }
         else:
             out[k] = _clean_node(v)
@@ -359,7 +399,7 @@ def _clean_node(node: Any, *, is_root: bool = False) -> Any:
             out = merged
 
     if is_root or out.get("type") == "object":
-        out["additionalProperties"] = False
+        out.setdefault("additionalProperties", False)
 
     return out
 
@@ -461,7 +501,7 @@ def build_instructions(
 
 
 class ScopeMiddleware:
-    """Per-caller tool filtering, strict key checks, and dynamic instructions."""
+    """Per-caller tool/event filtering, strict key checks, and dynamic instructions."""
 
     def __init__(self, server: MCPServer) -> None:
         self._server = server
@@ -486,6 +526,20 @@ class ScopeMiddleware:
         call_next: CallNext,
     ) -> HandlerResult:
         method = ctx.method
+
+        if method in _EVENT_READ_METHODS or method in _EVENT_WRITE_METHODS:
+            policy = self._caller_policy(ctx)
+            if "core" not in policy.enabled_toolsets:
+                raise MCPError(
+                    code=INVALID_PARAMS,
+                    message=f"Method {method!r} requires the 'core' toolset",
+                )
+            if method in _EVENT_WRITE_METHODS and policy.read_only:
+                raise MCPError(
+                    code=INVALID_PARAMS,
+                    message=f"Method {method!r} is disabled in read-only mode",
+                )
+            return await call_next(ctx)
 
         if method == "tools/call":
             policy = self._caller_policy(ctx)
@@ -550,7 +604,3 @@ class ScopeMiddleware:
             return result
 
         return await call_next(ctx)
-
-
-def static_tokens_path(config_dir: Path) -> Path:
-    return config_dir / "tokens.json"

@@ -14,7 +14,7 @@ from mcp_types import INVALID_PARAMS
 
 from telex_mcp import auth, scoping, tools
 
-from .harness import live, reset_tg_calls, stop_live, tg_calls
+from .harness import RAW, live, request, reset_tg_calls, stop_live, tg_calls
 
 VERB_NOUN_RE = re.compile(
     r"^(list|read|get|search|send|edit|delete|forward|update|react|pin|"
@@ -118,6 +118,7 @@ def test_dynamic_tools_list_contracts_coverage_and_end_to_end_calls(monkeypatch)
             assert not missing, f"Advertised tools missing from test matrix: {missing}"
             extra_matrix = set(TOOL_CALL_MATRIX) - set(advertised)
             assert not extra_matrix, f"Stale entries in test matrix: {extra_matrix}"
+            assert set(advertised) == set(scoping.TOOL_REGISTRY)
 
             for name, tool in advertised.items():
                 assert VERB_NOUN_RE.fullmatch(name), f"Not verb_noun: {name}"
@@ -220,17 +221,50 @@ def test_filter_modes_tokens_and_dynamic_instructions(monkeypatch):
     monkeypatch.setenv("TG_MCP_MULTI_ACCOUNT", "0")
 
     srv = live()
-    static_secret = "static-readonly-core-token-0123456789"
+    tokens_file = auth.CONFIG / "tokens.json"
+    static_ro_secret = "static-readonly-core-token-0123456789"
+    static_rw_secret = "static-write-messaging-token-0123456789"
+    static_archive_secret = "static-archive-only-token-0123456789"
+    static_expired_secret = "static-expired-token-0123456789"
+    static_bad_exp_secret = "static-bad-expiry-token-0123456789"
+    static_typo_secret = "static-typo-toolset-token-0123456789"
     auth.write_private(
-        auth.CONFIG / "tokens.json",
+        tokens_file,
         {
             "tokens": {
-                auth.digest(static_secret): {
+                auth.digest(static_ro_secret): {
                     "name": "ro-bot",
                     "read_only": True,
                     "toolsets": ["core"],
                     "expires_at": int(time.time()) + 3600,
-                }
+                },
+                auth.digest(static_rw_secret): {
+                    "name": "rw-bot",
+                    "toolsets": ["core", "messaging"],
+                    "expires_at": int(time.time()) + 3600,
+                },
+                auth.digest(static_archive_secret): {
+                    "name": "arch-bot",
+                    "read_only": True,
+                    "toolsets": ["archive"],
+                    "expires_at": int(time.time()) + 3600,
+                },
+                auth.digest(static_expired_secret): {
+                    "name": "old-bot",
+                    "read_only": True,
+                    "toolsets": ["core"],
+                    "expires_at": int(time.time()) - 10,
+                },
+                auth.digest(static_bad_exp_secret): {
+                    "name": "bad-exp",
+                    "read_only": True,
+                    "toolsets": ["core"],
+                    "expires_at": "not-a-timestamp",
+                },
+                auth.digest(static_typo_secret): {
+                    "name": "typo-bot",
+                    "toolsets": ["mesaging"],
+                },
             }
         },
     )
@@ -281,7 +315,17 @@ def test_filter_modes_tokens_and_dynamic_instructions(monkeypatch):
             assert tg_calls() == []
 
         async with srv.client(
-            "auto", query="toolsets=all", bearer_token=static_secret
+            "auto", scopes=["openid", "offline_access", "claudeai"]
+        ) as ext_oauth:
+            names = {t.name for t in (await ext_oauth.list_tools()).tools}
+            assert "send_message" in names
+
+        async with srv.client("auto", scopes=["toolset:cor", "write"]) as typo_oauth:
+            names = {t.name for t in (await typo_oauth.list_tools()).tools}
+            assert names == set()
+
+        async with srv.client(
+            "auto", query="toolsets=all", bearer_token=static_ro_secret
         ) as static_client:
             names = {t.name for t in (await static_client.list_tools()).tools}
             expected_core_reads = {
@@ -298,6 +342,45 @@ def test_filter_modes_tokens_and_dynamic_instructions(monkeypatch):
                 await static_client.call_tool("search_archive", {"query": "hi"})
             assert err.value.code == INVALID_PARAMS
             assert tg_calls() == []
+            with pytest.raises(MCPError) as ev_err:
+                await static_client.session.send_request(
+                    request("events/subscribe", name="telegram.message_new"), RAW
+                )
+            assert ev_err.value.code == INVALID_PARAMS
+
+        async with srv.client(
+            "auto", query="toolsets=all", bearer_token=static_rw_secret
+        ) as rw_client:
+            names = {t.name for t in (await rw_client.list_tools()).tools}
+            assert "send_message" in names
+            assert "ban_member" not in names
+            reset_tg_calls()
+            res = await rw_client.call_tool(
+                "send_message", {"chat": "Anna", "text": "from static rw"}
+            )
+            assert not res.is_error
+
+        async with srv.client(
+            "auto", query="toolsets=all", bearer_token=static_archive_secret
+        ) as arch_client:
+            names = {t.name for t in (await arch_client.list_tools()).tools}
+            assert names == {"search_archive", "read_archive"}
+            with pytest.raises(MCPError) as ev_err:
+                await arch_client.session.send_request(request("events/list"), RAW)
+            assert ev_err.value.code == INVALID_PARAMS
+
+        provider = srv.server._auth_server_provider
+        for bad_tok in (
+            static_expired_secret,
+            static_bad_exp_secret,
+            static_typo_secret,
+        ):
+            assert await provider.load_access_token(bad_tok) is None
+
+        loaded_rw = await provider.load_access_token(static_rw_secret)
+        assert loaded_rw is not None
+        await provider.revoke_token(loaded_rw)
+        assert await provider.load_access_token(static_rw_secret) is None
 
         with pytest.raises(BaseException) as bad_exc:
             async with srv.client("auto", query="toolsets=nonexistent") as bad_client:
@@ -310,13 +393,18 @@ def test_filter_modes_tokens_and_dynamic_instructions(monkeypatch):
             for leaf in leaves
         ), leaves
 
-    asyncio.run(exercise())
+    try:
+        asyncio.run(exercise())
+    finally:
+        tokens_file.unlink(missing_ok=True)
+        srv.server._auth_server_provider._static_cache = None
 
 
-def test_server_wide_readonly_env_hides_and_blocks_writes(monkeypatch):
-    monkeypatch.setenv("TG_MCP_READONLY", "1")
+def test_server_wide_readonly_env_is_fail_closed(monkeypatch):
+    monkeypatch.setenv("TG_MCP_READONLY", "enabled")
     monkeypatch.setenv("TG_MCP_ARCHIVE", "0")
     monkeypatch.setenv("TG_MCP_CLONE", "0")
+    scoping.clear_feature_cache()
 
     async def exercise():
         async with live().client("auto", query="toolsets=all") as client:
@@ -337,15 +425,17 @@ def test_server_wide_readonly_env_hides_and_blocks_writes(monkeypatch):
     asyncio.run(exercise())
 
 
-def test_response_payload_size_cap_truncates_lists_and_large_messages(monkeypatch):
+def test_response_payload_size_cap_updates_pagination_and_bounds_context(monkeypatch):
     monkeypatch.setenv("TG_MCP_MAX_RESPONSE_CHARS", "1500")
     big_messages = {
         "dialog": {"id": -1001, "name": "Busy Chat"},
+        "page": {"oldest_id": 1, "newest_id": 39, "count": 39},
+        "more": False,
         "messages": [
             {
-                "id": i,
+                "id": 40 - i,
                 "from": {"id": 100 + i, "name": f"User {i}"},
-                "text": f"message number {i} " + ("x" * 180),
+                "text": f"message number {40 - i} " + ("x" * 180),
             }
             for i in range(1, 40)
         ],
@@ -355,10 +445,45 @@ def test_response_payload_size_cap_truncates_lists_and_large_messages(monkeypatc
     parsed = json.loads(encoded)
     assert parsed["truncated"] is True
     assert parsed["omitted_items"] > 0
-    assert len(parsed["messages"]) < 39
+    assert parsed["more"] is True
+    kept_ids = [m["id"] for m in parsed["messages"]]
+    assert kept_ids
+    assert parsed["page"]["oldest_id"] == min(kept_ids)
+    assert parsed["page"]["newest_id"] == max(kept_ids)
+    assert parsed["page"]["count"] == len(kept_ids)
+    assert parsed["page"]["oldest_id"] > 1
     kept_sender_ids = {str(m["from_id"]) for m in parsed["messages"]}
     assert set(parsed.get("senders", {})) <= kept_sender_ids
     assert "untrusted_content" in parsed
+
+    huge_context = {
+        "dialog": {"id": -1001, "name": "Busy Chat"},
+        "message": {"id": 50, "from": {"id": 1, "name": "Alice"}, "text": "target"},
+        "context": [
+            {
+                "id": 50 - i,
+                "from": {"id": 2, "name": "Bob"},
+                "text": "ctx " + ("y" * 1000),
+            }
+            for i in range(1, 31)
+        ],
+    }
+    ctx_encoded = tools.out(huge_context)
+    assert len(ctx_encoded) <= 1500
+    ctx_parsed = json.loads(ctx_encoded)
+    assert ctx_parsed["truncated"] is True
+    assert ctx_parsed["message"]["id"] == 50
+
+    huge_first_msg = {
+        "dialog": {"id": 1, "name": "Eve"},
+        "messages": [{"id": 7, "text": "Z" * 10_000}],
+    }
+    first_encoded = tools.out(huge_first_msg)
+    assert len(first_encoded) <= 1500
+    first_parsed = json.loads(first_encoded)
+    assert first_parsed["truncated"] is True
+    assert len(first_parsed["messages"]) == 1
+    assert "untrusted_content" in first_parsed
 
     huge_single = {
         "dialog": {"id": 1, "name": "Eve"},

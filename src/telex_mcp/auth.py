@@ -8,6 +8,7 @@ import os
 import secrets
 import time
 from pathlib import Path
+from typing import Any
 
 from mcp.server.auth.provider import (
     AccessToken,
@@ -81,6 +82,41 @@ def setup_owner(password: str, totp: str) -> None:
     )
 
 
+def _parse_static_scopes(entry: dict[str, Any]) -> list[str] | None:
+    from . import scoping
+
+    valid_toolsets = frozenset(scoping.ALL_TOOLSETS) | {"all"}
+    scopes: list[str] = []
+    raw_scopes = entry.get("scopes")
+    if raw_scopes is not None:
+        if not isinstance(raw_scopes, list):
+            return None
+        for item in raw_scopes:
+            s = str(item).strip().lower()
+            if not s:
+                continue
+            if s.startswith("toolset:"):
+                if s.removeprefix("toolset:") not in valid_toolsets:
+                    return None
+            elif not scoping._is_telex_scope(s):
+                return None
+            scopes.append(s)
+    raw_toolsets = entry.get("toolsets")
+    if raw_toolsets is not None:
+        if not isinstance(raw_toolsets, list):
+            return None
+        for item in raw_toolsets:
+            ts = str(item).strip().lower()
+            if not ts:
+                continue
+            if ts not in valid_toolsets:
+                return None
+            scopes.append(f"toolset:{ts}")
+    if entry.get("read_only"):
+        scopes.append("read_only")
+    return scopes or ["read_only"]
+
+
 class OwnerProvider:
     """State: registered clients and hashed tokens persist in STATE/oauth.json.
 
@@ -94,10 +130,12 @@ class OwnerProvider:
         self.db = json.loads(self.path.read_text()) if self.path.exists() else {}
         for table in ("clients", "access", "refresh"):
             self.db.setdefault(table, {})
+        self.db.setdefault("revoked_static", [])
         self.pending: dict[str, tuple[float, str, AuthorizationParams]] = {}
         self.codes: dict[str, AuthorizationCode] = {}
         self.failures: list[float] = []
         self.last_totp = 0
+        self._static_cache: tuple[Path, int, int, dict[str, Any]] | None = None
 
     def save(self) -> None:
         now = time.time()
@@ -194,47 +232,71 @@ class OwnerProvider:
             return AccessToken(token=token, **row)
         return self._load_static_token(token, hashed)
 
-    def _load_static_token(self, raw_token: str, hashed: str) -> AccessToken | None:
+    def _read_static_tokens(self) -> dict[str, Any]:
         path = CONFIG / "tokens.json"
-        if not path.is_file():
-            return None
+        try:
+            st = path.stat()
+        except OSError:
+            self._static_cache = None
+            return {}
+        if (
+            self._static_cache is not None
+            and self._static_cache[0] == path
+            and self._static_cache[1] == st.st_mtime_ns
+            and self._static_cache[2] == st.st_size
+        ):
+            return self._static_cache[3]
         try:
             data = json.loads(path.read_text())
         except (OSError, ValueError):
-            return None
+            self._static_cache = (path, st.st_mtime_ns, st.st_size, {})
+            return {}
         tokens = data.get("tokens") if isinstance(data, dict) else None
-        if not isinstance(tokens, dict):
+        parsed = tokens if isinstance(tokens, dict) else {}
+        self._static_cache = (path, st.st_mtime_ns, st.st_size, parsed)
+        return parsed
+
+    def _load_static_token(self, raw_token: str, hashed: str) -> AccessToken | None:
+        if hashed in self.db.get("revoked_static", ()):
             return None
-        entry = tokens.get(hashed)
+        entry = self._read_static_tokens().get(hashed)
         if not isinstance(entry, dict):
             return None
         expires_at = entry.get("expires_at")
-        if expires_at is not None and float(expires_at) <= time.time():
+        parsed_expiry: int | None = None
+        if expires_at is not None:
+            if isinstance(expires_at, bool):
+                return None
+            try:
+                exp_float = float(expires_at)
+            except (TypeError, ValueError):
+                return None
+            if exp_float <= time.time():
+                return None
+            parsed_expiry = int(exp_float)
+
+        scopes = _parse_static_scopes(entry)
+        if scopes is None:
             return None
-        scopes: list[str] = []
-        raw_scopes = entry.get("scopes")
-        if isinstance(raw_scopes, list):
-            scopes.extend(str(s) for s in raw_scopes if s)
-        raw_toolsets = entry.get("toolsets")
-        if isinstance(raw_toolsets, list):
-            scopes.extend(f"toolset:{s}" for s in raw_toolsets if s)
-        if entry.get("read_only"):
-            scopes.append("read_only")
-        if not scopes:
-            scopes = ["read_only"]
         name = str(entry.get("name") or "static")
         return AccessToken(
             token=raw_token,
             client_id=f"static:{name}",
             scopes=scopes,
-            expires_at=int(expires_at) if expires_at is not None else None,
+            expires_at=parsed_expiry,
             resource=entry.get("resource"),
             subject="owner",
         )
 
     async def revoke_token(self, token) -> None:
-        self.db["access"].pop(digest(token.token), None)
-        self.db["refresh"].pop(digest(token.token), None)
+        hashed = digest(token.token)
+        removed = self.db["access"].pop(hashed, None) is not None
+        removed = (self.db["refresh"].pop(hashed, None) is not None) or removed
+        if not removed and hashed in self._read_static_tokens():
+            revoked = list(self.db.get("revoked_static", ()))
+            if hashed not in revoked:
+                revoked.append(hashed)
+            self.db["revoked_static"] = revoked
         self.save()
 
     async def exchange_identity_assertion(

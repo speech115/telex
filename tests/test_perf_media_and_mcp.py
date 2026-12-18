@@ -265,23 +265,36 @@ def test_mcp_worker_survives_single_timeout(tmp_path, monkeypatch):
     assert payload["ok"] is True
 
 
-def test_mcp_status_uses_worker_when_available(monkeypatch):
-    calls: list[list[str]] = []
+def test_mcp_status_uses_worker_when_scoped_and_unscoped_lists_all_accounts(
+    monkeypatch,
+):
+    worker_calls: list[list[str]] = []
+    proc_calls: list[tuple[list[str], bool]] = []
 
     class FakeWorker:
         async def call_json(self, argv, timeout=None):
-            calls.append(list(argv))
+            worker_calls.append(list(argv))
             return 0, {"accounts": [{"alias": "main"}]}, ""
 
-    async def fail_subprocess(*args, **kwargs):
-        raise AssertionError("should not spawn subprocess when worker succeeds")
+    async def fake_subprocess(args, *, account=None, with_session=True):
+        proc_calls.append((list(args), with_session))
+        return (
+            0,
+            json.dumps({"accounts": [{"alias": "main"}, {"alias": "work"}]}).encode(),
+            b"",
+        )
 
     monkeypatch.setattr(mcp_tools, "worker", FakeWorker())
-    monkeypatch.setattr(mcp_tools, "run_process", fail_subprocess)
+    monkeypatch.setattr(mcp_tools, "run_process", fake_subprocess)
     from mcp.server.mcpserver import MCPServer
 
     srv = MCPServer(name="test-acct")
     mcp_tools.register(srv)
-    result = asyncio.run(srv.call_tool("get_status", {})).content
-    assert calls == [["status"]]
-    assert "main" in result[0].text
+    scoped = asyncio.run(srv.call_tool("get_status", {"account": "main"})).content
+    assert worker_calls == [["status"]]
+    assert "main" in scoped[0].text
+    assert proc_calls == []
+
+    unscoped = asyncio.run(srv.call_tool("get_status", {})).content
+    assert proc_calls == [(["status"], False)]
+    assert "main" in unscoped[0].text and "work" in unscoped[0].text

@@ -84,7 +84,7 @@ def test_extended_mcp_tools_route_to_tg_cli_and_block_flag_injection(monkeypatch
         return json.loads(block.text)
 
     async def exercise():
-        res = await call("get_status")
+        res = await call("get_status", account="main")
         assert res["args"] == ["status"]
 
         res = await call("list_members", chat="@group", mode="admins", limit=10)

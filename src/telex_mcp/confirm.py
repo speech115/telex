@@ -510,6 +510,8 @@ async def _ask_send_poll(
     account: str | None = None,
     ctx: Context = _UNSET,
 ) -> Elicit[Approval] | None:
+    if len(options) < 2:
+        raise ToolError("send_poll requires at least 2 options")
     if not asks(ctx):
         return None
     from . import tools
@@ -1196,6 +1198,10 @@ async def _ask_clone_sync(
 ) -> Elicit[Approval] | None:
     from . import tools
 
+    if all and source is not None:
+        raise ToolError("sync_clone accepts source or all=true, not both")
+    if not all and not source:
+        raise ToolError("sync_clone requires source or all=true")
     acct = tools._resolve_account(account)
     key = action_key("clone_sync", acct, source, all, limit)
     peers: list[tuple[str, str | None]] = [("Источник", source)] if not all else []

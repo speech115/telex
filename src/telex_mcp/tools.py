@@ -69,10 +69,11 @@ _UNSET: Any = ...
 READ = ToolAnnotations(
     read_only_hint=True, destructive_hint=False, open_world_hint=True
 )
-_PHONE_REF = re.compile(r"^\+\d[\d ]{4,}$")
+_PHONE_REF = re.compile(r"^\+[\d ()-]{5,}$")
 DEFAULT_MAX_RESPONSE_CHARS = 32_000
 _PRIMARY_LIST_KEYS = (
     "messages",
+    "context",
     "dialogs",
     "members",
     "invites",
@@ -960,12 +961,45 @@ def _render_wrapped(document: dict[str, Any]) -> str:
     return json.dumps(body, ensure_ascii=False, separators=(",", ":"))
 
 
+def _update_page_after_trim(
+    document: dict[str, Any], list_key: str, kept: list[Any]
+) -> dict[str, Any]:
+    if list_key != "messages":
+        return document
+    out_doc = dict(document)
+    out_doc["more"] = True
+    raw_page = out_doc.get("page")
+    if isinstance(raw_page, dict):
+        ids = [
+            item["id"]
+            for item in kept
+            if isinstance(item, dict)
+            and isinstance(item.get("id"), int)
+            and not isinstance(item.get("id"), bool)
+        ]
+        page = dict(raw_page)
+        if ids:
+            page["oldest_id"] = min(ids)
+            page["newest_id"] = max(ids)
+            page["count"] = len(kept)
+        else:
+            page.pop("oldest_id", None)
+            page.pop("newest_id", None)
+            page["count"] = 0
+        out_doc["page"] = page
+    return out_doc
+
+
 def _prune_hoisted_refs(document: dict[str, Any], kept: list[Any]) -> dict[str, Any]:
     out_doc = dict(document)
+    extra_items: list[Any] = list(kept)
+    single_msg = out_doc.get("message")
+    if isinstance(single_msg, dict):
+        extra_items.append(single_msg)
     if isinstance(out_doc.get("senders"), dict):
         used_senders = {
             str(item["from_id"])
-            for item in kept
+            for item in extra_items
             if isinstance(item, dict) and item.get("from_id") is not None
         }
         out_doc["senders"] = {
@@ -976,7 +1010,7 @@ def _prune_hoisted_refs(document: dict[str, Any], kept: list[Any]) -> dict[str, 
     if isinstance(out_doc.get("chats"), dict):
         used_chats = {
             str(item["dialog_id"])
-            for item in kept
+            for item in extra_items
             if isinstance(item, dict) and item.get("dialog_id") is not None
         }
         out_doc["chats"] = {
@@ -987,16 +1021,22 @@ def _prune_hoisted_refs(document: dict[str, Any], kept: list[Any]) -> dict[str, 
     return out_doc
 
 
-def _truncate_strings(value: Any, max_len: int) -> tuple[Any, bool]:
+def _truncate_strings(
+    value: Any, max_len: int, *, all_strings: bool = False
+) -> tuple[Any, bool]:
     if isinstance(value, dict):
         changed = False
         out_dict: dict[str, Any] = {}
         for k, v in value.items():
-            if isinstance(v, str) and k in _TRUNCATE_STR_KEYS and len(v) > max_len:
+            if (
+                isinstance(v, str)
+                and (all_strings or k in _TRUNCATE_STR_KEYS)
+                and len(v) > max_len
+            ):
                 out_dict[k] = v[:max_len] + "…"
                 changed = True
             else:
-                child, sub = _truncate_strings(v, max_len)
+                child, sub = _truncate_strings(v, max_len, all_strings=all_strings)
                 out_dict[k] = child
                 changed = changed or sub
         return out_dict, changed
@@ -1004,11 +1044,41 @@ def _truncate_strings(value: Any, max_len: int) -> tuple[Any, bool]:
         changed = False
         items: list[Any] = []
         for item in value:
-            child, sub = _truncate_strings(item, max_len)
+            child, sub = _truncate_strings(item, max_len, all_strings=all_strings)
             items.append(child)
             changed = changed or sub
         return items, changed
     return value, False
+
+
+def _fit_trimmed_document(document: dict[str, Any], max_chars: int) -> str:
+    current = dict(document)
+    best_rendered = _render_wrapped({**current, "truncated": True})
+    for all_strings in (False, True):
+        str_limit = max(64, max_chars // 4)
+        while str_limit >= 16:
+            shrunk, changed = _truncate_strings(
+                current, str_limit, all_strings=all_strings
+            )
+            candidate_doc = {**shrunk, "truncated": True}
+            cand_rendered = _render_wrapped(candidate_doc)
+            if len(cand_rendered) < len(best_rendered):
+                best_rendered = cand_rendered
+            if len(cand_rendered) <= max_chars:
+                return cand_rendered
+            if changed:
+                current = shrunk
+            str_limit //= 2
+    if len(best_rendered) <= max_chars:
+        return best_rendered
+    minimal: dict[str, Any] = {"truncated": True}
+    for key in ("dialog", "page", "more", "omitted_items"):
+        if key in current:
+            minimal[key] = current[key]
+    cand = _render_wrapped(minimal)
+    if len(cand) <= max_chars:
+        return cand
+    return _render_wrapped({"truncated": True})
 
 
 def _cap_payload(document: dict[str, Any], max_chars: int) -> str:
@@ -1026,19 +1096,23 @@ def _cap_payload(document: dict[str, Any], max_chars: int) -> str:
     )
     if list_key is not None:
         items = document[list_key]
-        lo, hi = 0, len(items)
+        lo, hi = 1, len(items)
         best_rendered: str | None = None
         while lo <= hi:
             mid = (lo + hi) // 2
             kept = items[:mid]
             omitted = len(items) - mid
-            candidate = _prune_hoisted_refs(
-                {
-                    **document,
-                    list_key: kept,
-                    "truncated": True,
-                    "omitted_items": omitted,
-                },
+            candidate = _update_page_after_trim(
+                _prune_hoisted_refs(
+                    {
+                        **document,
+                        list_key: kept,
+                        "truncated": True,
+                        "omitted_items": omitted,
+                    },
+                    kept,
+                ),
+                list_key,
                 kept,
             )
             cand_rendered = _render_wrapped(candidate)
@@ -1049,17 +1123,23 @@ def _cap_payload(document: dict[str, Any], max_chars: int) -> str:
                 hi = mid - 1
         if best_rendered is not None:
             return best_rendered
+        kept = items[:1]
+        single_doc = _update_page_after_trim(
+            _prune_hoisted_refs(
+                {
+                    **document,
+                    list_key: kept,
+                    "truncated": True,
+                    "omitted_items": len(items) - 1,
+                },
+                kept,
+            ),
+            list_key,
+            kept,
+        )
+        return _fit_trimmed_document(single_doc, max_chars)
 
-    trimmed = dict(document)
-    str_limit = max(64, max_chars // 4)
-    while str_limit >= 16:
-        shrunk, changed = _truncate_strings(trimmed, str_limit)
-        candidate_doc = {**shrunk, "truncated": True}
-        cand_rendered = _render_wrapped(candidate_doc)
-        if len(cand_rendered) <= max_chars or not changed:
-            return cand_rendered
-        str_limit //= 2
-    return _render_wrapped({**trimmed, "truncated": True})
+    return _fit_trimmed_document(document, max_chars)
 
 
 def out(result: dict | list, note: dict | None = None) -> str:
@@ -1185,6 +1265,17 @@ def _register_read_tools(server: MCPServer) -> None:
         """Show offline status of configured Telegram accounts, daemons, local archives,
         and clones with zero Telegram RPCs.
         """
+        if account is None or account == "":
+            code, stdout, stderr = await run_process(["status"], with_session=False)
+            if code:
+                raise ToolError(
+                    stderr.decode(errors="replace").strip()[-800:] or f"tg exit {code}"
+                )
+            try:
+                parsed = json.loads(stdout) if stdout.strip() else {}
+            except json.JSONDecodeError:
+                parsed = {"output": stdout.decode(errors="replace")}
+            return out(parsed)
         return out(await tg("status", account=account))
 
     @server.tool(
@@ -1356,20 +1447,18 @@ def _register_read_tools(server: MCPServer) -> None:
         """
         stripped = chat.strip()
         if _PHONE_REF.fullmatch(stripped):
-            compact = stripped.replace(" ", "")
-            resolved = await tg("resolve", "--", compact, account=account)
-            if full and isinstance(resolved, dict):
-                peer = resolved.get("peer")
-                if isinstance(peer, dict) and peer.get("id") is not None:
-                    try:
+            compact = re.sub(r"[ ()-]", "", stripped)
+            if compact[1:].isdigit():
+                resolved = await tg("resolve", "--", compact, account=account)
+                if full and isinstance(resolved, dict):
+                    peer = resolved.get("peer")
+                    if isinstance(peer, dict) and peer.get("id") is not None:
                         return out(
                             await tg(
                                 "info", "--full", "--", str(peer["id"]), account=account
                             )
                         )
-                    except ToolError:
-                        return out(resolved)
-            return out(resolved)
+                return out(resolved)
         ref, note = await chat_ref(chat, account=account)
         return out(
             await tg("info", flag("--full", full), "--", ref, account=account), note
