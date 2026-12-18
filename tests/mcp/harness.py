@@ -83,16 +83,31 @@ class Live:
         self.uvicorn.should_exit = True
         self._thread.join(timeout=5)
 
-    def token(self, client_id: str) -> str:
-        return self.server._auth_server_provider.issue(client_id, [], None).access_token
+    def token(self, client_id: str, scopes: list[str] | None = None) -> str:
+        return self.server._auth_server_provider.issue(
+            client_id, scopes or [], None
+        ).access_token
 
     @contextlib.asynccontextmanager
-    async def client(self, mode: str, client_id: str = "test-client", **kwargs):
+    async def client(
+        self,
+        mode: str,
+        client_id: str = "test-client",
+        *,
+        query: str = "",
+        scopes: list[str] | None = None,
+        bearer_token: str | None = None,
+        **kwargs,
+    ):
         """SDK client: `legacy` speaks 2025-11-25, `auto` discovers 2026-07-28."""
-        headers = {"Authorization": f"Bearer {self.token(client_id)}"}
+        tok = (
+            bearer_token if bearer_token is not None else self.token(client_id, scopes)
+        )
+        headers = {"Authorization": f"Bearer {tok}"}
+        endpoint = f"{self.url}/mcp?{query}" if query else f"{self.url}/mcp"
         async with httpx2.AsyncClient(headers=headers, timeout=30) as http:
             async with Client(
-                streamable_http_client(f"{self.url}/mcp", http_client=http),
+                streamable_http_client(endpoint, http_client=http),
                 mode=mode,
                 **kwargs,
             ) as c:

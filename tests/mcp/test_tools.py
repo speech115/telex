@@ -45,7 +45,7 @@ class Tools(unittest.TestCase):
 
     def test_text_file_is_staged_and_sent_with_caption(self):
         doc = self.echoed(
-            "tg_send",
+            "send_message",
             chat="Anna",
             text="see notes",
             file_content="# hi\n",
@@ -60,7 +60,11 @@ class Tools(unittest.TestCase):
 
     def test_caption_cannot_become_a_flag(self):
         args = self.echoed(
-            "tg_send", chat="Anna", text="--silent", file_content="a", file_name="a.txt"
+            "send_message",
+            chat="Anna",
+            text="--silent",
+            file_content="a",
+            file_name="a.txt",
         )["argv"]
         self.assertIn("--caption=--silent", args)
         self.assertNotIn("--silent", args)
@@ -75,7 +79,7 @@ class Tools(unittest.TestCase):
         real, outbox.from_url = outbox.from_url, fake_fetch
         try:
             sent = self.echoed(
-                "tg_send",
+                "send_message",
                 chat="Anna",
                 text="- report",
                 file_url="https://example.com/r.pdf",
@@ -90,26 +94,28 @@ class Tools(unittest.TestCase):
 
     def test_bad_url_is_refused(self):
         with self.assertRaises(ToolError):
-            call("tg_send", chat="Anna", file_url="file:///etc/passwd")
+            call("send_message", chat="Anna", file_url="file:///etc/passwd")
 
     def test_topic_is_passed(self):
-        args = self.echoed("tg_send", chat="Anna", text="hi", topic=7)["argv"]
+        args = self.echoed("send_message", chat="Anna", text="hi", topic=7)["argv"]
         self.assertEqual(args[args.index("--topic") + 1], "7")
         self.assertEqual(args[-3:], ["--", "3003", "hi"])
 
     def test_file_content_needs_a_name(self):
         with self.assertRaises(ToolError):
-            call("tg_send", chat="Anna", file_content="x")
+            call("send_message", chat="Anna", file_content="x")
 
     def test_edit_sends_direct_command(self):
-        args = self.echoed("tg_edit", chat="Anna", message_id=9, text="fixed")["argv"]
+        args = self.echoed("edit_message", chat="Anna", message_id=9, text="fixed")[
+            "argv"
+        ]
         self.assertEqual(
             args[args.index("edit") :],
             ["edit", "--format", "plain", "--", "3003", "9", "fixed"],
         )
 
     def test_delete_sends_direct_command(self):
-        args = self.echoed("tg_delete", chat="Anna", message_id=9)["argv"]
+        args = self.echoed("delete_message", chat="Anna", message_id=9)["argv"]
         self.assertEqual(args[args.index("delete") :], ["delete", "--", "3003", "9"])
 
     def test_forward_sends_direct_command(self):
@@ -121,7 +127,7 @@ class Tools(unittest.TestCase):
             ],
         )
         args = self.echoed(
-            "tg_forward", from_chat="Anna", message_id=9, to_chat="Work", copy=True
+            "forward_message", from_chat="Anna", message_id=9, to_chat="Work", copy=True
         )["argv"]
         self.assertEqual(
             args[args.index("forward") :],
@@ -129,31 +135,35 @@ class Tools(unittest.TestCase):
         )
 
     def test_media_returns_the_photo_as_an_image(self):
-        blocks = call("tg_media", chat="Anna", message_id=5)
+        blocks = call("get_media", chat="Anna", message_id=5)
         self.assertEqual([b.type for b in blocks], ["text", "image"])
         self.assertEqual(blocks[1].mime_type, "image/jpeg")
         self.assertEqual(list(Path(f"{TMP}/media").rglob("media")), [])
 
     def test_media_handles_multi_attachment_rich_message_photos_and_docs(self):
-        photo_blocks = call("tg_media", chat="Anna", message_id=77)
+        photo_blocks = call("get_media", chat="Anna", message_id=77)
         self.assertEqual([b.type for b in photo_blocks], ["text", "image"])
         self.assertEqual(photo_blocks[1].mime_type, "image/jpeg")
         self.assertIn("b.jpg", photo_blocks[0].text)
 
-        doc_blocks = call("tg_media", chat="Anna", message_id=78)
+        doc_blocks = call("get_media", chat="Anna", message_id=78)
         self.assertEqual([b.type for b in doc_blocks], ["text"])
         self.assertIn("report.pdf", doc_blocks[0].text)
         self.assertIn("notes.md", doc_blocks[0].text)
 
     def test_account_parameter_routes_reads_and_writes(self):
-        args = self.echoed("tg_info", chat="@alice", account="vermassov")["argv"]
+        args = self.echoed("get_chat", chat="@alice", account="vermassov")["argv"]
         self.assertEqual(args[args.index("--account") + 1], "vermassov")
-        acct_args = self.echoed("tg_accounts")["argv"]
-        self.assertEqual(acct_args, ["--json", "accounts", "list"])
-        sent = self.echoed("tg_send", chat="@alice", text="hi", account="vermassov")
+        status_args = self.echoed("get_status")["argv"]
+        self.assertIn("status", status_args)
+        phone_res = self.echoed("get_chat", chat="+15551234567")
+        self.assertEqual(phone_res["peer"]["id"], 3003)
+        sent = self.echoed(
+            "send_message", chat="@alice", text="hi", account="vermassov"
+        )
         self.assertEqual(sent["argv"][sent["argv"].index("--account") + 1], "vermassov")
         with self.assertRaises(ToolError):
-            call("tg_read", chat="@alice", account="--evil")
+            call("read_messages", chat="@alice", account="--evil")
 
     def test_worker_multiplexes_concurrent_requests_by_id(self):
         fake_serve = Path(TMP) / "fake-serve"
@@ -268,8 +278,8 @@ class Tools(unittest.TestCase):
         old = os.environ.get("TG_FAKE_LOG")
         os.environ["TG_FAKE_LOG"] = str(log)
         try:
-            call("tg_message", chat="Anna", message_id=9, read_by=True)
-            call("tg_message", chat="Anna", message_id=9)
+            call("get_message", chat="Anna", message_id=9, read_by=True)
+            call("get_message", chat="Anna", message_id=9)
         finally:
             if old is None:
                 os.environ.pop("TG_FAKE_LOG", None)
@@ -545,9 +555,9 @@ class Tools(unittest.TestCase):
         tools._dialogs = (0.0, [])
         custom = {"unanswered_only": True, "kind": "user", "exclude_kinds": ["channel"]}
         for name, args, expected in (
-            ("tg_inbox", {}, "inbox --max-dialogs 10 --per-dialog-limit 10"),
+            ("read_inbox", {}, "inbox --max-dialogs 10 --per-dialog-limit 10"),
             (
-                "tg_inbox",
+                "read_inbox",
                 custom
                 | {"unread_only": False, "since": "2026-07-06", "max_dialogs": 5}
                 | {"per_dialog_limit": 8},
@@ -556,7 +566,7 @@ class Tools(unittest.TestCase):
                 " --max-dialogs 5 --per-dialog-limit 8",
             ),
             (
-                "tg_dialogs",
+                "list_dialogs",
                 custom | {"limit": 25, "exclude_kinds": ["channel", "group"]},
                 "dialogs --limit 25 --unanswered-only --kind user"
                 " --exclude-kind channel --exclude-kind group",
