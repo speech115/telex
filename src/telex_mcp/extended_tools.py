@@ -51,7 +51,6 @@ def _register_archive_tools(server: MCPServer) -> None:
     tg = tools.tg
     out = tools.out
     opt = tools.opt
-    chat_ref = tools.chat_ref
 
     @server.tool(
         annotations=scoping.register_meta(
@@ -70,23 +69,21 @@ def _register_archive_tools(server: MCPServer) -> None:
         """Full-text search the local offline SQLite message archive with zero Telegram
         RPCs (default limit=20). Pick over search_messages for fast offline lookup.
         """
-        ref: str | None = None
-        note: dict[str, Any] | None = None
-        if chat:
-            ref, note = await chat_ref(chat, account=account)
+        chat_arg = chat.strip() if chat is not None else None
+        if chat is not None and not chat_arg:
+            raise ToolError("chat reference cannot be empty")
         return out(
             await tg(
                 "archive",
                 "search",
-                *opt("--chat", ref),
+                *_eq_opt("--chat", chat_arg),
                 *_eq_opt("--from", from_user),
                 *opt("--since", since),
                 *opt("--limit", limit),
                 "--",
                 query,
                 account=account,
-            ),
-            note,
+            )
         )
 
     @server.tool(
@@ -104,7 +101,9 @@ def _register_archive_tools(server: MCPServer) -> None:
         """Read one chat's history from the local offline SQLite archive with zero
         Telegram RPCs (default limit=30). Pass around_id to center on a message.
         """
-        ref, note = await chat_ref(chat, account=account)
+        chat_arg = chat.strip()
+        if not chat_arg:
+            raise ToolError("chat reference cannot be empty")
         return out(
             await tg(
                 "archive",
@@ -112,10 +111,9 @@ def _register_archive_tools(server: MCPServer) -> None:
                 *opt("--around-id", around_id),
                 *opt("--limit", limit),
                 "--",
-                ref,
+                chat_arg,
                 account=account,
-            ),
-            note,
+            )
         )
 
 

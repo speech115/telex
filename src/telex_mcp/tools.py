@@ -962,12 +962,15 @@ def _render_wrapped(document: dict[str, Any]) -> str:
 
 
 def _update_page_after_trim(
-    document: dict[str, Any], list_key: str, kept: list[Any]
+    document: dict[str, Any], list_key: str, kept: list[Any], omitted: int
 ) -> dict[str, Any]:
     if list_key != "messages":
         return document
     out_doc = dict(document)
-    out_doc["more"] = True
+    if omitted > 0 or bool(out_doc.get("more")):
+        out_doc["more"] = True
+    else:
+        out_doc.pop("more", None)
     raw_page = out_doc.get("page")
     if isinstance(raw_page, dict):
         ids = [
@@ -1051,7 +1054,13 @@ def _truncate_strings(
     return value, False
 
 
-def _fit_trimmed_document(document: dict[str, Any], max_chars: int) -> str:
+def _fit_trimmed_document(
+    document: dict[str, Any],
+    max_chars: int,
+    *,
+    list_key: str | None = None,
+    original_total: int = 0,
+) -> str:
     current = dict(document)
     best_rendered = _render_wrapped({**current, "truncated": True})
     for all_strings in (False, True):
@@ -1071,11 +1080,46 @@ def _fit_trimmed_document(document: dict[str, Any], max_chars: int) -> str:
             str_limit //= 2
     if len(best_rendered) <= max_chars:
         return best_rendered
-    minimal: dict[str, Any] = {"truncated": True}
-    for key in ("dialog", "page", "more", "omitted_items"):
-        if key in current:
-            minimal[key] = current[key]
-    cand = _render_wrapped(minimal)
+
+    if (
+        list_key is not None
+        and isinstance(current.get(list_key), list)
+        and current[list_key]
+    ):
+        first = current[list_key][0]
+        if isinstance(first, dict) and first.get("id") is not None:
+            compact_item: dict[str, Any] = {"id": first["id"]}
+            if first.get("date") is not None:
+                compact_item["date"] = first["date"]
+            omitted = max(0, original_total - 1)
+            minimal_with_item: dict[str, Any] = {
+                list_key: [compact_item],
+                "truncated": True,
+            }
+            if omitted > 0:
+                minimal_with_item["omitted_items"] = omitted
+            if isinstance(current.get("page"), dict):
+                minimal_with_item["page"] = current["page"]
+            if current.get("more"):
+                minimal_with_item["more"] = True
+            minimal_with_item = _update_page_after_trim(
+                minimal_with_item, list_key, [compact_item], omitted
+            )
+            cand = _render_wrapped(minimal_with_item)
+            if len(cand) <= max_chars:
+                return cand
+
+    empty_doc: dict[str, Any] = {"truncated": True}
+    if list_key is not None:
+        empty_doc[list_key] = []
+        if original_total > 0:
+            empty_doc["omitted_items"] = original_total
+        if isinstance(current.get("page"), dict):
+            empty_doc["page"] = current["page"]
+        if current.get("more"):
+            empty_doc["more"] = True
+        empty_doc = _update_page_after_trim(empty_doc, list_key, [], original_total)
+    cand = _render_wrapped(empty_doc)
     if len(cand) <= max_chars:
         return cand
     return _render_wrapped({"truncated": True})
@@ -1096,24 +1140,25 @@ def _cap_payload(document: dict[str, Any], max_chars: int) -> str:
     )
     if list_key is not None:
         items = document[list_key]
-        lo, hi = 1, len(items)
+        total = len(items)
+        lo, hi = 1, total
         best_rendered: str | None = None
         while lo <= hi:
             mid = (lo + hi) // 2
             kept = items[:mid]
-            omitted = len(items) - mid
+            omitted = total - mid
+            candidate: dict[str, Any] = {
+                **document,
+                list_key: kept,
+                "truncated": True,
+            }
+            if omitted > 0:
+                candidate["omitted_items"] = omitted
             candidate = _update_page_after_trim(
-                _prune_hoisted_refs(
-                    {
-                        **document,
-                        list_key: kept,
-                        "truncated": True,
-                        "omitted_items": omitted,
-                    },
-                    kept,
-                ),
+                _prune_hoisted_refs(candidate, kept),
                 list_key,
                 kept,
+                omitted,
             )
             cand_rendered = _render_wrapped(candidate)
             if len(cand_rendered) <= max_chars:
@@ -1124,20 +1169,23 @@ def _cap_payload(document: dict[str, Any], max_chars: int) -> str:
         if best_rendered is not None:
             return best_rendered
         kept = items[:1]
+        omitted = total - 1
+        single_doc: dict[str, Any] = {
+            **document,
+            list_key: kept,
+            "truncated": True,
+        }
+        if omitted > 0:
+            single_doc["omitted_items"] = omitted
         single_doc = _update_page_after_trim(
-            _prune_hoisted_refs(
-                {
-                    **document,
-                    list_key: kept,
-                    "truncated": True,
-                    "omitted_items": len(items) - 1,
-                },
-                kept,
-            ),
+            _prune_hoisted_refs(single_doc, kept),
             list_key,
             kept,
+            omitted,
         )
-        return _fit_trimmed_document(single_doc, max_chars)
+        return _fit_trimmed_document(
+            single_doc, max_chars, list_key=list_key, original_total=total
+        )
 
     return _fit_trimmed_document(document, max_chars)
 

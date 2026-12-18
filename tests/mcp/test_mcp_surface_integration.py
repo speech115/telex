@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 import pytest
+from mcp.server.auth.provider import TokenError
 from mcp.shared.exceptions import MCPError
 from mcp_types import INVALID_PARAMS
 
@@ -347,6 +348,17 @@ def test_filter_modes_tokens_and_dynamic_instructions(monkeypatch):
                     request("events/subscribe", name="telegram.message_new"), RAW
                 )
             assert ev_err.value.code == INVALID_PARAMS
+            with pytest.raises(MCPError) as poll_err:
+                await static_client.session.send_request(
+                    request("events/poll", subscriptionId="sub_missing"), RAW
+                )
+            assert poll_err.value.code == INVALID_PARAMS
+            assert "ack=false" in poll_err.value.message
+            with pytest.raises(MCPError) as poll_noack_err:
+                await static_client.session.send_request(
+                    request("events/poll", subscriptionId="sub_missing", ack=False), RAW
+                )
+            assert "ack=false" not in poll_noack_err.value.message
 
         async with srv.client(
             "auto", query="toolsets=all", bearer_token=static_rw_secret
@@ -368,6 +380,13 @@ def test_filter_modes_tokens_and_dynamic_instructions(monkeypatch):
             with pytest.raises(MCPError) as ev_err:
                 await arch_client.session.send_request(request("events/list"), RAW)
             assert ev_err.value.code == INVALID_PARAMS
+            reset_tg_calls()
+            tools._dialogs = (0.0, [])
+            res = await arch_client.call_tool("read_archive", {"chat": "Secret Group"})
+            assert not res.is_error
+            calls = tg_calls()
+            assert calls and all(" dialogs " not in f" {c} " for c in calls)
+            assert any("archive read" in c for c in calls)
 
         provider = srv.server._auth_server_provider
         for bad_tok in (
@@ -381,6 +400,58 @@ def test_filter_modes_tokens_and_dynamic_instructions(monkeypatch):
         assert loaded_rw is not None
         await provider.revoke_token(loaded_rw)
         assert await provider.load_access_token(static_rw_secret) is None
+
+        static_nan_secret = "static-nan-expiry-token-0123456789"
+        static_inf_secret = "static-inf-expiry-token-0123456789"
+        static_dup_a = "static-dup-name-a-token-0123456789"
+        static_dup_b = "static-dup-name-b-token-0123456789"
+        auth.write_private(
+            tokens_file,
+            {
+                "tokens": {
+                    auth.digest(static_nan_secret): {
+                        "name": "nan-bot",
+                        "read_only": True,
+                        "expires_at": "NaN",
+                    },
+                    auth.digest(static_inf_secret): {
+                        "name": "inf-bot",
+                        "read_only": True,
+                        "expires_at": "Infinity",
+                    },
+                    auth.digest(static_dup_a): {
+                        "name": "shared-name",
+                        "read_only": True,
+                        "toolsets": ["core"],
+                    },
+                    auth.digest(static_dup_b): {
+                        "name": "shared-name",
+                        "read_only": True,
+                        "toolsets": ["core"],
+                    },
+                }
+            },
+        )
+        assert await provider.load_access_token(static_nan_secret) is None
+        assert await provider.load_access_token(static_inf_secret) is None
+        tok_a = await provider.load_access_token(static_dup_a)
+        tok_b = await provider.load_access_token(static_dup_b)
+        assert tok_a is not None and tok_b is not None
+        assert tok_a.client_id != tok_b.client_id
+
+        ro_oauth = provider.issue("refresh-client", ["openid", "read_only"], None)
+        assert ro_oauth.refresh_token is not None
+        loaded_ref = await provider.load_refresh_token(
+            type("C", (), {"client_id": "refresh-client"})(), ro_oauth.refresh_token
+        )
+        assert loaded_ref is not None
+        with pytest.raises(TokenError) as ref_err:
+            await provider.exchange_refresh_token(
+                type("C", (), {"client_id": "refresh-client"})(),
+                loaded_ref,
+                ["openid"],
+            )
+        assert ref_err.value.error == "invalid_scope"
 
         with pytest.raises(BaseException) as bad_exc:
             async with srv.client("auto", query="toolsets=nonexistent") as bad_client:
@@ -494,3 +565,26 @@ def test_response_payload_size_cap_updates_pagination_and_bounds_context(monkeyp
     single_parsed = json.loads(single_encoded)
     assert single_parsed["truncated"] is True
     assert "untrusted_content" in single_parsed
+
+    monkeypatch.setenv("TG_MCP_MAX_RESPONSE_CHARS", "512")
+    tight_single = {
+        "dialog": {"id": -1001, "name": "Long Dialog Name " + ("d" * 200)},
+        "page": {"oldest_id": 7, "newest_id": 7, "count": 1},
+        "more": False,
+        "messages": [
+            {
+                "id": 7,
+                "date": "2026-12-18T10:00:00Z",
+                "from": {"id": 42, "name": "Alice " + ("a" * 200)},
+                "text": "Z" * 1000,
+            }
+        ],
+    }
+    tight_encoded = tools.out(tight_single)
+    assert len(tight_encoded) <= 512
+    tight_parsed = json.loads(tight_encoded)
+    assert tight_parsed["truncated"] is True
+    assert tight_parsed["messages"][0]["id"] == 7
+    assert tight_parsed["page"] == {"oldest_id": 7, "newest_id": 7, "count": 1}
+    assert "omitted_items" not in tight_parsed
+    assert not tight_parsed.get("more")

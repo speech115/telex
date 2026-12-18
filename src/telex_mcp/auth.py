@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import html
 import json
+import math
 import os
 import secrets
 import time
@@ -219,11 +220,18 @@ class OwnerProvider:
     async def exchange_refresh_token(
         self, client, refresh_token: RefreshToken, scopes: list[str]
     ) -> OAuthToken:
+        from . import scoping
+
+        next_scopes = scopes or refresh_token.scopes
+        old_toolsets, old_ro = scoping._parse_token_scopes(refresh_token.scopes)
+        new_toolsets, new_ro = scoping._parse_token_scopes(next_scopes)
+        if not (new_toolsets <= old_toolsets) or (old_ro and not new_ro):
+            raise TokenError(
+                "invalid_scope", "refresh token cannot expand effective scopes"
+            )
         if self.db["refresh"].pop(digest(refresh_token.token), None) is None:
             raise TokenError("invalid_grant", "refresh token already used")
-        return self.issue(
-            client.client_id, scopes or refresh_token.scopes, refresh_token.resource
-        )
+        return self.issue(client.client_id, next_scopes, refresh_token.resource)
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         hashed = digest(token)
@@ -269,9 +277,9 @@ class OwnerProvider:
                 return None
             try:
                 exp_float = float(expires_at)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return None
-            if exp_float <= time.time():
+            if not math.isfinite(exp_float) or exp_float <= time.time():
                 return None
             parsed_expiry = int(exp_float)
 
@@ -281,7 +289,7 @@ class OwnerProvider:
         name = str(entry.get("name") or "static")
         return AccessToken(
             token=raw_token,
-            client_id=f"static:{name}",
+            client_id=f"static:{name}:{hashed[:16]}",
             scopes=scopes,
             expires_at=parsed_expiry,
             resource=entry.get("resource"),

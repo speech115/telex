@@ -539,6 +539,15 @@ class ScopeMiddleware:
                     code=INVALID_PARAMS,
                     message=f"Method {method!r} is disabled in read-only mode",
                 )
+            if method == "events/poll" and policy.read_only:
+                params = ctx.params if isinstance(ctx.params, Mapping) else {}
+                if params.get("ack", True) is not False:
+                    raise MCPError(
+                        code=INVALID_PARAMS,
+                        message=(
+                            "Method 'events/poll' requires ack=false in read-only mode"
+                        ),
+                    )
             return await call_next(ctx)
 
         if method == "tools/call":
