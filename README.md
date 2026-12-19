@@ -11,7 +11,7 @@ Runs on your Mac or Linux machine. Nothing is sent until you confirm.
 [![CI](https://img.shields.io/github/actions/workflow/status/speech115/telex/ci.yml?branch=main&label=CI&color=2aabee)](https://github.com/speech115/telex/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1c2936)](LICENSE)
 
-[Install](#install) · [What you can ask](#what-you-can-ask) · [How it works](#how-it-works) · [Privacy](#privacy) · [FAQ](#faq) · [Developers](#for-developers) · [Telex MCP](https://github.com/speech115/telex-mcp)
+[Install](#install) · [What you can ask](#what-you-can-ask) · [How it works](#how-it-works) · [Privacy](#privacy) · [FAQ](#faq) · [Developers](#for-developers) · [Telex MCP](src/telex_mcp)
 
 </div>
 
@@ -48,7 +48,7 @@ and connect my account
 - **One warm connection.** A local `tg-serve` process keeps your Telegram session open so reads and searches answer in milliseconds instead of reconnecting on every call.
 - **Offline archive.** Telex can maintain a local SQLite copy of your chats with full-text search and voice transcription. Fresh reads answer straight from disk without calling Telegram.
 - **Channel and group cloning.** Mirror posts, albums, media, formatting, and discussion comments with resumable `clone sync` and `clone verify`. Use `tg clone sync SOURCE --posts-first` to prioritize posts. When the post history is exhausted, broadcast clones check the profile and edit supported internal links before the remaining discussion. Add `--pins` to sync missing pins or run `tg clone sync SOURCE --pins` later. Telegram may mark these posts as edited. Manual pins stay in place. See [clone sync and verification](docs/clone-replication.md). A post replying to a comment waits for the discussion through that comment. The flag applies to one run and works with `--limit` and `--all`. Initial unlimited syncs prioritize posts automatically. Subsequent and limited syncs alternate unless flagged. Clone state has one owner: with `[clone] remote = "<ssh host>"` in `config.toml`, every `tg clone` command runs on that host over ssh. Use `tg clone init SOURCE --start` to return the link immediately and [copy and verify in the background](docs/clone-replication.md).
-- **Real-time events.** Stream incoming messages over a local socket, signed webhooks, or [Telex MCP](https://github.com/speech115/telex-mcp) so ChatGPT (including Dots), Claude, and Grok can react as messages arrive.
+- **Real-time events.** Stream incoming messages over a local socket, signed webhooks, or [Telex MCP](src/telex_mcp) so ChatGPT (including Dots), Claude, and Grok can react as messages arrive.
 
 ## Privacy
 
@@ -95,7 +95,7 @@ telex --json send @masha "At 7, see you!"
 ```
 
 - **Command reference and agent contract:** [SKILL.md](SKILL.md) and `telex COMMAND --help`
-- **Remote server for ChatGPT, Claude, and Grok:** [speech115/telex-mcp](https://github.com/speech115/telex-mcp)
+- **Remote server for ChatGPT, Claude, and Grok:** [Telex MCP](src/telex_mcp)
 - **Development and security:** [AGENTS.md](AGENTS.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [Releases](https://github.com/speech115/telex/releases)
 
 <div align="center">

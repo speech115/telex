@@ -334,7 +334,7 @@ def _isolated(client: BenchClient) -> Iterator[None]:
 
     with tempfile.TemporaryDirectory(prefix="telex-bench-") as scratch:
         for name in list(os.environ):
-            if name.startswith("TELEX_"):
+            if name.startswith(("TELEX_", "TGCLI_")):
                 del os.environ[name]
         config = Path(scratch) / "config.toml"
         config.write_text(SAMPLE)

@@ -481,7 +481,9 @@ def _run_pytest(
 ) -> int:
     home_dir = tree / "home"
     home_dir.mkdir(exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("TELEX_")}
+    env = {
+        k: v for k, v in os.environ.items() if not k.startswith(("TELEX_", "TGCLI_"))
+    }
     pythonpath = str(tree / "src")
     if extra_env and "PYTHONPATH_PREPEND" in extra_env:
         pythonpath = f"{extra_env['PYTHONPATH_PREPEND']}{os.pathsep}{pythonpath}"
