@@ -4,6 +4,8 @@ import json
 
 from telethon.tl import functions, types
 
+from telex.cli import main
+from telex.clone import state
 from tests.conftest import make_session_fake
 from tests.fakes.clone import (
     CloneReuploadClient,
@@ -12,8 +14,6 @@ from tests.fakes.clone import (
     message,
     seed_clone,
 )
-from tgcli.cli import main
-from tgcli.clone import state
 
 
 def test_clone_sync_keeps_native_forward_header_for_reforwarded_broadcast_post(
@@ -44,7 +44,7 @@ def test_clone_sync_coalesces_consecutive_forwards_up_to_batch_cap(
     config_env, monkeypatch, run_json
 ):
     """Consecutive compatible broadcast posts travel in vectorized chunks."""
-    from tgcli.clone import send as clone_send
+    from telex.clone import send as clone_send
 
     seed_clone()
     total = clone_send.FORWARD_BATCH_MAX * 2 + 7
@@ -346,8 +346,8 @@ def test_clone_sync_reuploads_nested_reply_with_mapped_root(
 def test_refused_forward_cap_leaves_no_intent(config_env, monkeypatch, run_json):
     from telethon import errors
 
-    from tgcli import pace
-    from tgcli.clone import state
+    from telex import pace
+    from telex.clone import state
 
     clone = seed_clone()
 

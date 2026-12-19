@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tgcli import desktop
-from tgcli.errors import PolicyError
+from telex import desktop
+from telex.errors import PolicyError
 
 pytestmark = pytest.mark.macos_os
 

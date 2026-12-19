@@ -1,0 +1,91 @@
+"""Per-account archive SQLite/WAL store facade.
+
+Persistence lives in peer modules; this module re-exports the historical
+``telex.archive.store`` public surface so callers stay stable.
+"""
+
+from __future__ import annotations
+
+from telex.archive.messages import (
+    counts,
+    find_message_peers,
+    insert_tombstone,
+    upsert_message,
+)
+from telex.archive.schema import (
+    BUSY_TIMEOUT_MS,
+    SCHEMA_VERSION,
+    connect,
+    connect_readonly,
+    db_path_for,
+    default_archive_root,
+    ensure_account_dir,
+    ensure_meta,
+    fold_yo,
+    read_meta,
+    reading,
+    require_bound_alias,
+    require_bound_user,
+    schema_version,
+)
+from telex.archive.sync_state import (
+    add_scope,
+    get_sync_state,
+    in_explicit_scope,
+    list_scope,
+    list_scoped_sync_state,
+    list_sync_state,
+    read_account_sync,
+    remove_scope,
+    upsert_sync_state,
+    write_account_sync,
+)
+from telex.archive.transcripts import (
+    ensure_transcript_queue,
+    exhaust_transcripts,
+    list_transcript_queue,
+    record_transcript_failure,
+    record_transcript_success,
+    transcript_errors,
+    transcript_row,
+    transcript_status_counts,
+)
+
+__all__ = [
+    "BUSY_TIMEOUT_MS",
+    "SCHEMA_VERSION",
+    "add_scope",
+    "connect",
+    "connect_readonly",
+    "counts",
+    "db_path_for",
+    "default_archive_root",
+    "ensure_account_dir",
+    "ensure_meta",
+    "ensure_transcript_queue",
+    "find_message_peers",
+    "fold_yo",
+    "get_sync_state",
+    "in_explicit_scope",
+    "insert_tombstone",
+    "list_scope",
+    "list_scoped_sync_state",
+    "list_sync_state",
+    "exhaust_transcripts",
+    "list_transcript_queue",
+    "read_account_sync",
+    "read_meta",
+    "reading",
+    "record_transcript_failure",
+    "record_transcript_success",
+    "remove_scope",
+    "require_bound_alias",
+    "require_bound_user",
+    "schema_version",
+    "transcript_errors",
+    "transcript_row",
+    "transcript_status_counts",
+    "upsert_message",
+    "upsert_sync_state",
+    "write_account_sync",
+]

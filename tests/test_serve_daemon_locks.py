@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
+from telex import cli, keep as keep_mod, pace, serve, session
+from telex.config import Account
+from telex.errors import ConfigError
 from tests.fakes.connecting import ConnectingClient
-from tgcli import cli, keep as keep_mod, pace, serve, session
-from tgcli.config import Account
-from tgcli.errors import ConfigError
 
 
 def _account():
@@ -40,8 +40,8 @@ def isolated_state(tmp_path: Path, monkeypatch):
     (state / "sessions").mkdir(parents=True)
     (state / "keep").mkdir(parents=True)
     (state / "sessions" / "main.session").write_bytes(b"x")
-    monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    monkeypatch.setenv("TELEX_CONFIG", str(cfg))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(state))
     return state
 
 
@@ -125,7 +125,7 @@ def test_input_peer_id_uses_self_id_cache_without_get_me_rpc():
 
     from telethon.tl import types
 
-    from tgcli import chatref
+    from telex import chatref
 
     calls = 0
 
@@ -207,10 +207,10 @@ def test_session_file_lock_release_grace_respects_max_runtime(
 def test_listener_clone_edit_sync_serializes_with_held_mutation_safe(
     isolated_state, monkeypatch
 ):
-    from tgcli import loop as loop_mod
+    from telex import loop as loop_mod
 
-    monkeypatch.delenv("TGCLI_READONLY", raising=False)
-    monkeypatch.delenv("TGCLI_NO_SEND", raising=False)
+    monkeypatch.delenv("TELEX_READONLY", raising=False)
+    monkeypatch.delenv("TELEX_NO_SEND", raising=False)
     fake = ConnectingClient()
     fake._request_retries = 5
     fake.flood_sleep_threshold = 30
@@ -235,7 +235,7 @@ def test_listener_clone_edit_sync_serializes_with_held_mutation_safe(
         active -= 1
         return {"edited": 1}
 
-    monkeypatch.setattr("tgcli.clone.sync.sync_text", fake_sync_text)
+    monkeypatch.setattr("telex.clone.sync.sync_text", fake_sync_text)
 
     listener = serve.Listener("main", ["--account", "main"], clone_sync=True)
     listener._tg = fake
@@ -301,8 +301,8 @@ def test_listener_clone_edit_sync_serializes_with_held_mutation_safe(
 def test_holding_bounds_stalled_connect_and_disconnect(
     isolated_state, monkeypatch, capsys, phase
 ):
-    from tgcli import loop as loop_mod
-    from tgcli.errors import CommandTimeoutError
+    from telex import loop as loop_mod
+    from telex.errors import CommandTimeoutError
 
     client = ConnectingClient()
     monkeypatch.setattr(client, phase, asyncio.Event().wait)

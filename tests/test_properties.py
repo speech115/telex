@@ -15,11 +15,11 @@ import string
 from hypothesis import HealthCheck, assume, given, settings, strategies as st
 from telethon.tl.types import MessageEntityBold
 
-from tgcli import chatref
-from tgcli.clone import state, statedb
-from tgcli.clone.state import CloneState
-from tgcli.errors import PolicyError
-from tgcli.markup import render
+from telex import chatref
+from telex.clone import state, statedb
+from telex.clone.state import CloneState
+from telex.errors import PolicyError
+from telex.markup import render
 
 DETERMINISTIC = settings(max_examples=200, derandomize=True)
 
@@ -185,7 +185,7 @@ def long_caption(draw):
 @DETERMINISTIC
 @given(long_caption())
 def test_a_split_caption_fits_loses_no_text_and_keeps_every_entity(caption):
-    from tgcli.clone.send import CAPTION_LIMIT, split_caption
+    from telex.clone.send import CAPTION_LIMIT, split_caption
 
     text, entities = caption
     assume(utf16_units(text) > CAPTION_LIMIT)

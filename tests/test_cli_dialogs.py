@@ -4,13 +4,13 @@ import json
 import pytest
 from telethon.tl import functions, types
 
+from telex.archive import dialogs_cache, fast_read, store as store_mod
+from telex.cli import main
+from telex.commands import archive as archive_cmd
 from telex_mcp import tools as mcp_tools
 from tests.conftest import FakeClient, make_session_fake, ns
 from tests.fakes.archive import block_telegram_session
 from tests.fakes.messages import message
-from tgcli.archive import dialogs_cache, fast_read, store as store_mod
-from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd
 
 NOW = dt.datetime(2026, 7, 6, 12, 0, tzinfo=dt.UTC)
 LEGACY_DIALOGS_CACHE = (
@@ -252,7 +252,7 @@ def test_inbox_reads_matching_dialogs_in_one_pass(
     def no_preview(_):
         pytest.fail("inbox does not need to render the dialog preview")
 
-    monkeypatch.setattr("tgcli.commands.dialogs.body_text", no_preview)
+    monkeypatch.setattr("telex.commands.dialogs.body_text", no_preview)
     argv = "inbox --exclude-kind channel --since 2026-07-06T00:00:00Z"
     raw = _run(capsys, f"{argv} --max-dialogs 50 --per-dialog-limit 100")
     assert (raw["dialogs_matched"], raw["dialogs_more"]) == (2, False)
@@ -295,7 +295,7 @@ def test_inbox_caps_max_dialogs_at_25(config_env, monkeypatch, capsys):
 def test_dialogs_cache_migrates_and_serves_direction_filters(
     config_env, monkeypatch, capsys
 ):
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     conn = store_mod.connect(archive_cmd.db_path("main"))
     conn.executescript(LEGACY_DIALOGS_CACHE)
     with conn:
@@ -330,10 +330,10 @@ def test_dialogs_cache_migrates_and_serves_direction_filters(
     assert fast_read.try_dialogs("main", limit=10, unanswered_only=True) is None
 
     make_session_fake(monkeypatch, FakeClient(dialogs=[waiting]))
-    monkeypatch.setenv("TGCLI_READONLY", "1")
+    monkeypatch.setenv("TELEX_READONLY", "1")
     _run(capsys, "dialogs --limit 10 --live")
     assert cached_out() is None
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     _run(capsys, "dialogs --limit 10 --exclude-kind channel")
     assert cached_out() is None
     conn.close()

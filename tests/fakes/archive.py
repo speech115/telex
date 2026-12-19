@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 from telethon.tl.types import Message, PeerUser, User
 
+from telex.cli import main
+from telex.commands import archive as archive_cmd
 from tests.conftest import FakeClient, make_session_fake
-from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd
 
 
 def archive_me(*, user_id: int = 42):
@@ -71,7 +71,7 @@ def archive_dialog(entity, *, name=None):
 
 @contextmanager
 def open_archive(account: str = "main"):
-    from tgcli.archive import store as store_mod
+    from telex.archive import store as store_mod
 
     conn = store_mod.connect(archive_cmd.db_path(account))
     try:
@@ -82,7 +82,7 @@ def open_archive(account: str = "main"):
 
 def seed_search_corpus(monkeypatch):
     """Init store + insert searchable rows without a live Telegram read path."""
-    from tgcli.archive import store as store_mod
+    from telex.archive import store as store_mod
 
     make_session_fake(monkeypatch, archive_client())
     assert main(["archive", "init", "--json"]) == 0
@@ -138,7 +138,7 @@ def seed_search_corpus(monkeypatch):
 def block_telegram_session(monkeypatch):
     from contextlib import asynccontextmanager
 
-    from tgcli import session
+    from telex import session
 
     opened = {"n": 0}
 

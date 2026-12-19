@@ -1,10 +1,10 @@
 """Live smoke against a real account. Run explicitly:
 
-    TGCLI_LIVE_SMOKE=1 .venv/bin/pytest tests/live -q
+    TELEX_LIVE_SMOKE=1 .venv/bin/pytest tests/live -q
 
-Requires a real ~/.config/tgcli/config.toml and an authorized session.
-`TGCLI_LIVE_ACCOUNT` picks the alias (default `main`). Every call runs under
-`TGCLI_READONLY=1`.
+Requires a real ~/.config/telex/config.toml and an authorized session.
+`TELEX_LIVE_ACCOUNT` picks the alias (default `main`). Every call runs under
+`TELEX_READONLY=1`.
 """
 
 import json
@@ -16,20 +16,20 @@ from pathlib import Path
 import pytest
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("TGCLI_LIVE_SMOKE") != "1",
-    reason="live smoke is opt-in (TGCLI_LIVE_SMOKE=1)",
+    os.environ.get("TELEX_LIVE_SMOKE") != "1",
+    reason="live smoke is opt-in (TELEX_LIVE_SMOKE=1)",
 )
 
 
 def run_tg(*argv):
     environment = os.environ.copy()
-    environment.pop("TGCLI_STATE_DIR", None)
-    environment["TGCLI_READONLY"] = "1"
+    environment.pop("TELEX_STATE_DIR", None)
+    environment["TELEX_READONLY"] = "1"
     return subprocess.run(
         [
             Path(sys.executable).with_name("tg"),
             "--account",
-            os.environ.get("TGCLI_LIVE_ACCOUNT", "main"),
+            os.environ.get("TELEX_LIVE_ACCOUNT", "main"),
             *argv,
         ],
         capture_output=True,
@@ -53,8 +53,8 @@ def test_live_harness_uses_console_script(monkeypatch):
     run_tg("--json", "info", "me")
 
     assert command[0] == Path(sys.executable).with_name("tg")
-    assert "TGCLI_STATE_DIR" not in environment
-    assert environment["TGCLI_READONLY"] == "1"
+    assert "TELEX_STATE_DIR" not in environment
+    assert environment["TELEX_READONLY"] == "1"
 
 
 def test_live_dialogs():
@@ -81,7 +81,7 @@ def test_live_info_saved_messages_has_json_shape():
 
 
 def test_live_bounded_search_saved_messages_has_json_shape():
-    result = run_tg("--json", "search", "me", "tgcli-live-smoke", "--limit", "1")
+    result = run_tg("--json", "search", "me", "telex-live-smoke", "--limit", "1")
     assert result.returncode == 0, result.stderr
     data = json.loads(result.stdout)
     assert {"dialog", "query", "messages"} <= data.keys()

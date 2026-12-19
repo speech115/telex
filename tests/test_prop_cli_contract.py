@@ -17,10 +17,10 @@ from contextlib import asynccontextmanager
 from hypothesis import HealthCheck, given, settings, strategies as st
 from telethon import errors as telethon_errors
 
-from tgcli import cli, errors, registry, session
-from tgcli.cli import main
-from tgcli.parser import build_parser
-from tgcli.state_paths import state_dir
+from telex import cli, errors, registry, session
+from telex.cli import main
+from telex.parser import build_parser
+from telex.state_paths import state_dir
 
 FIXTURES_OK = [HealthCheck.function_scoped_fixture]
 CONTROLS = {*range(0x00, 0x20), 0x7F, *range(0x80, 0xA0)}
@@ -42,7 +42,7 @@ JOURNAL_KEYS = {
 }
 MARKER = "zqxjv"
 PHONE_CHARS = set("+0123456789 ()-.")
-OWN = (errors.TgcliError,)
+OWN = (errors.TelexError,)
 
 PHONES = st.builds(
     lambda head, rest: "+" + head + "".join(sep + digit for sep, digit in rest),
@@ -109,7 +109,7 @@ FAILURES = st.one_of(
     _translated(errors.PolicyError),
     _translated(errors.ConfigError),
     _translated(errors.NotFoundError),
-    _translated(errors.TgcliError),
+    _translated(errors.TelexError),
     _translated(errors.CommandTimeoutError),
     st.tuples(MESSAGES, SECONDS).map(_rate_limited),
     _flood(telethon_errors.FloodWaitError),
@@ -396,8 +396,8 @@ def test_confirm_confirmed_ids_handles_duplicates_fail_closed(
     import pytest
     from telethon.tl import types as tl_types
 
-    from tgcli import confirm
-    from tgcli.errors import PolicyError
+    from telex import confirm
+    from telex.errors import PolicyError
 
     updates = [
         tl_types.UpdateMessageID(id=100 + i, random_id=rid)

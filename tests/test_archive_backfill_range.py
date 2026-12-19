@@ -9,10 +9,10 @@ from telethon.tl.functions.updates import GetDifferenceRequest
 from telethon.tl.types import PeerUser, UpdateEditMessage
 from telethon.tl.types.updates import Difference, State
 
+from telex.cli import main
 from tests.conftest import FakeClient, make_session_fake
 from tests.fakes.archive import archive_me, archive_msg, archive_user, open_archive
 from tests.fakes.clone import SAMPLE
-from tgcli.cli import main
 
 
 def _state(pts):
@@ -34,8 +34,8 @@ def test_edit_of_an_unfetched_old_message_leaves_no_hole_in_backfill(
     tmp_path, monkeypatch, capsys
 ):
     (tmp_path / "config.toml").write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(tmp_path / "config.toml"))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("TELEX_CONFIG", str(tmp_path / "config.toml"))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path / "state"))
     user = archive_user()
     edited = archive_msg(
         mid=2,

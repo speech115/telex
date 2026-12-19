@@ -8,8 +8,8 @@ import subprocess
 import threading
 from pathlib import Path
 
-from tgcli import keep, remote, serve
-from tgcli.parser import build_parser
+from telex import keep, remote, serve
+from telex.parser import build_parser
 
 
 def test_keep_target_classifies_warm_writes_and_offline() -> None:
@@ -48,8 +48,8 @@ def test_keep_write_never_retries_after_socket_drop(
 
     t = threading.Thread(target=_drop_after_recv, daemon=True)
     t.start()
-    monkeypatch.setenv("TGCLI_KEEP", "300")
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_KEEP", "300")
+    monkeypatch.setenv("TELEX_READONLY", "0")
 
     try:
         code = keep.try_kept(["--json", "send", "me", "hello"])
@@ -73,7 +73,7 @@ def test_serve_answer_resolves_cwd_and_enforces_readonly_on_warm_write(
     sample.write_bytes(b"hello")
     req = {
         "argv": ["--json", "send", "me", "--file", "note.txt"],
-        "env": {**keep.tgcli_env(), "TGCLI_READONLY": "1"},
+        "env": {**keep.telex_env(), "TELEX_READONLY": "1"},
         "fingerprint": mark,
         "transport": "keeper",
         "cwd": str(tmp_path),
@@ -112,7 +112,7 @@ def test_read_request_rejects_partial_line_without_newline() -> None:
 
 
 def test_warm_offline_timeout_falls_back_to_cold(config_env, monkeypatch) -> None:
-    monkeypatch.setenv("TGCLI_KEEP", "300")
+    monkeypatch.setenv("TELEX_KEEP", "300")
 
     def _timeout(*args, **kwargs):
         raise keep.ReplyTimeout("busy")
@@ -123,14 +123,14 @@ def test_warm_offline_timeout_falls_back_to_cold(config_env, monkeypatch) -> Non
 
 
 def test_remote_ssh_mux_options(monkeypatch, tmp_path) -> None:
-    short_state = Path("/tmp/tgcli-mux-test")
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(short_state))
-    monkeypatch.delenv("TGCLI_SSH_MUX", raising=False)
+    short_state = Path("/tmp/telex-mux-test")
+    monkeypatch.setenv("TELEX_STATE_DIR", str(short_state))
+    monkeypatch.delenv("TELEX_SSH_MUX", raising=False)
     opts = remote._ssh_mux_options("ubuntu-vps")
     assert "ControlMaster=auto" in opts
     assert any(opt.startswith("ControlPath=") for opt in opts)
 
-    monkeypatch.setenv("TGCLI_SSH_MUX", "0")
+    monkeypatch.setenv("TELEX_SSH_MUX", "0")
     assert remote._ssh_mux_options("ubuntu-vps") == []
 
 
@@ -138,7 +138,7 @@ def test_offline_doctor_and_accounts_do_not_import_telethon(config_env) -> None:
     import sys
 
     script = (
-        "import sys; from tgcli import cli; "
+        "import sys; from telex import cli; "
         "assert cli.main(['--json', 'accounts', 'list']) == 0; "
         "assert cli.main(['--json', 'status']) == 0; "
         "assert 'asyncio' not in sys.modules, 'asyncio imported'; "

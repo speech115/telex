@@ -156,7 +156,7 @@ def test_auto_update_marks_bad_and_skips_uv_when_shim_prebuild_fails(tmp_path: P
     ).strip()
 
     home = tmp_path / "home"
-    for rel in (".local/bin", ".local/state/tgcli", "Library/Caches", "Library/Logs"):
+    for rel in (".local/bin", ".local/state/telex", "Library/Caches", "Library/Logs"):
         (home / rel).mkdir(parents=True, exist_ok=True)
     uv_marker = tmp_path / "uv-called"
     _make_exec(
@@ -171,13 +171,13 @@ def test_auto_update_marks_bad_and_skips_uv_when_shim_prebuild_fails(tmp_path: P
         '{"name":"test","status":"completed","conclusion":"success"}]}\'\n',
     )
     fake_cc = _make_exec(tmp_path / "fail-cc", "#!/bin/sh\nexit 1\n")
-    log_file = home / "Library/Logs/tgcli-mac-update.log"
+    log_file = home / "Library/Logs/telex-mac-update.log"
     env = {
         **os.environ,
         "HOME": str(home),
         "TELEX_MAC_REPO": str(repo),
-        "TGCLI_MAC_UPDATE_LOG": str(log_file),
-        "TGCLI_MAC_UPDATE_QUIET_WAIT": "0",
+        "TELEX_MAC_UPDATE_LOG": str(log_file),
+        "TELEX_MAC_UPDATE_QUIET_WAIT": "0",
         "CC": str(fake_cc),
     }
 
@@ -190,7 +190,7 @@ def test_auto_update_marks_bad_and_skips_uv_when_shim_prebuild_fails(tmp_path: P
     )
     assert first.returncode == 1, first.stderr
     assert not uv_marker.exists()
-    bad_file = home / "Library/Caches/tgcli-mac-update.bad"
+    bad_file = home / "Library/Caches/telex-mac-update.bad"
     assert bad_file.read_text().strip() == target
 
     second = subprocess.run(

@@ -7,15 +7,15 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import types
 
-from tests.conftest import TRANSIENT_ERRORS
-from tests.fakes.clone import discussion
-from tests.fakes.messages import message as real_message
-from tgcli.clone import (
+from telex.clone import (
     attribution,
     quote_fallback,
     quotes,
     transport,
 )
+from tests.conftest import TRANSIENT_ERRORS
+from tests.fakes.clone import discussion
+from tests.fakes.messages import message as real_message
 
 
 def _msg(message_id=10, *, reply_to=None, message="body", entities=None):
@@ -402,7 +402,7 @@ def test_quote_fallback_prefix_leads_the_rendered_body():
     fallback prefix, then the source text."""
     from types import SimpleNamespace
 
-    from tgcli.clone import quote_fallback
+    from telex.clone import quote_fallback
 
     plan = SimpleNamespace(body_prefix="> quoted\n", body_prefix_entities=())
     text, _ = quote_fallback.apply_to_text("body", None, None, plan)

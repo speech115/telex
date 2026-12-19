@@ -33,18 +33,18 @@ from telethon.tl import types
 from telethon.tl.functions.updates import GetDifferenceRequest, GetStateRequest
 from telethon.tl.types.updates import Difference, DifferenceEmpty, State
 
-from tests.conftest import FakeClient, make_session_fake, ns
-from tests.fakes.archive import archive_me, archive_user
-from tgcli import pace
-from tgcli.archive import (
+from telex import pace
+from telex.archive import (
     media as archive_media,
     store as store_mod,
     transcribe as transcribe_mod,
 )
-from tgcli.archive.media import MAX_MEDIA_ATTEMPTS
-from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd, media as media_cmd
-from tgcli.errors import RateLimitError
+from telex.archive.media import MAX_MEDIA_ATTEMPTS
+from telex.cli import main
+from telex.commands import archive as archive_cmd, media as media_cmd
+from telex.errors import RateLimitError
+from tests.conftest import FakeClient, make_session_fake, ns
+from tests.fakes.archive import archive_me, archive_user
 
 SAMPLE = """
 default_account = "main"
@@ -210,9 +210,9 @@ class VoiceNoteMachine(RuleBasedStateMachine):
         self.directory = tempfile.TemporaryDirectory()
         root = Path(self.directory.name)
         (root / "config.toml").write_text(SAMPLE)
-        self.patch.setenv("TGCLI_CONFIG", str(root / "config.toml"))
-        self.patch.setenv("TGCLI_STATE_DIR", str(root / "state"))
-        for name in ("TGCLI_READONLY", "TGCLI_NO_SEND", "TGCLI_ACCOUNT"):
+        self.patch.setenv("TELEX_CONFIG", str(root / "config.toml"))
+        self.patch.setenv("TELEX_STATE_DIR", str(root / "state"))
+        for name in ("TELEX_READONLY", "TELEX_NO_SEND", "TELEX_ACCOUNT"):
             self.patch.delenv(name, raising=False)
         (root / "state" / "sessions").mkdir(parents=True)
         (root / "state" / "sessions" / "main.session").write_bytes(b"x")
@@ -375,7 +375,7 @@ class VoiceNoteMachine(RuleBasedStateMachine):
         }
         assert len(set(chat.asked)) == len(chat.asked)
         assert set(chat.asked) <= candidates
-        from tgcli.archive import sync as sync_mod
+        from telex.archive import sync as sync_mod
 
         stopped = [
             mid for mid in chat.asked if chat.plan[mid] in (*RUN_FAILURES, "server")
@@ -527,11 +527,11 @@ test_voice_notes = VoiceNoteMachine.TestCase
 def _memory_archive_db():
     import sqlite3
 
-    from tgcli.archive import schema as schema_mod
+    from telex.archive import schema as schema_mod
 
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    conn.create_function("tgcli_casefold", 1, schema_mod._casefold)
+    conn.create_function("telex_casefold", 1, schema_mod._casefold)
     conn.executescript(schema_mod._SCHEMA_SQL)
     for statement in schema_mod._INDEX_SQL:
         conn.execute(statement)

@@ -9,15 +9,15 @@ from datetime import UTC, datetime
 
 import pytest
 
+from telex.archive import schema
+from telex.cli import main
+from telex.commands import archive as archive_cmd
 from tests.conftest import make_session_fake
 from tests.fakes.archive import (
     archive_client,
     block_telegram_session,
     seed_search_corpus,
 )
-from tgcli.archive import schema
-from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd
 
 READS = [
     ["--json", "archive", "search", "елка"],
@@ -160,7 +160,7 @@ def test_archive_connect_creates_secondary_indexes(tmp_path):
 def test_archive_read_uses_peer_date_index_without_temp_btree(
     archive_config_env, monkeypatch, kwargs
 ):
-    from tgcli.archive import explore
+    from telex.archive import explore
 
     seed_search_corpus(monkeypatch)
     with closing(schema.connect(archive_cmd.db_path("main"))) as conn:

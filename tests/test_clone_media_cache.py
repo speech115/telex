@@ -4,16 +4,16 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import types
 
+from telex.cli import main
+from telex.clone import reupload, state
+from telex.errors import PolicyError
+from telex.transfer import CHUNK_SIZE
 from tests.conftest import make_session_fake
 from tests.fakes.clone import (
     CloneReuploadClient,
     message,
     seed_clone,
 )
-from tgcli.cli import main
-from tgcli.clone import reupload, state
-from tgcli.errors import PolicyError
-from tgcli.transfer import CHUNK_SIZE
 
 
 def _photo_message(message_id=2, size=100):
@@ -57,7 +57,7 @@ def test_successful_reupload_removes_media_cache(config_env, monkeypatch, capsys
 @pytest.mark.asyncio
 async def test_resumed_download_reports_absolute_progress(state_dir_env, monkeypatch):
     """The percentage must describe the file, not this run's slice of it."""
-    from tgcli import transfer
+    from telex import transfer
 
     monkeypatch.setattr(transfer, "PROGRESS_EVERY_CHUNKS", 1)
     clone_state = _striped_clone_state()
@@ -161,7 +161,7 @@ def test_cached_album_items_skip_media_pace_wait(
 @pytest.mark.real_fsync
 @pytest.mark.asyncio
 async def test_small_download_marker_skips_fsync(tmp_path, monkeypatch):
-    from tgcli import atomic
+    from telex import atomic
 
     fsyncs: list[int] = []
     monkeypatch.setattr(atomic.os, "fsync", fsyncs.append)

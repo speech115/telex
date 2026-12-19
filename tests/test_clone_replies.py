@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import pytest
 from telethon.tl import types
 
+from telex.clone import legs, replies, state
+from telex.errors import PolicyError
 from tests.fakes.clone import discussion
-from tgcli.clone import legs, replies, state
-from tgcli.errors import PolicyError
 
 
 def _posts(id_map=None, *, discussion_source_peer_id=None, discussion_id_map=None):

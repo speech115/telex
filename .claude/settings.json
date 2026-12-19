@@ -5,7 +5,7 @@
     "code-simplifier@claude-plugins-official": true
   },
   "env": {
-    "TGCLI_READONLY": "1",
+    "TELEX_READONLY": "1",
     "UV_FROZEN": "1"
   },
   "hooks": {

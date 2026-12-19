@@ -20,7 +20,7 @@ from hypothesis import given, settings, strategies as st
 from telethon.helpers import add_surrogate
 from telethon.tl import types
 
-from tgcli.messages import message_to_dict
+from telex.messages import message_to_dict
 
 DETERMINISTIC = settings(max_examples=300, derandomize=True, deadline=None)
 CHAT = types.PeerChannel(channel_id=1234)
@@ -183,7 +183,7 @@ def test_any_message_serializes_to_utf8_json(message, chat):
 @DETERMINISTIC
 @given(TEXT.flatmap(lambda text: st.tuples(st.just(text), entities(text))))
 def test_draft_custom_emoji_survive_any_entities(case):
-    from tgcli.messages import custom_emoji as draft_custom_emoji
+    from telex.messages import custom_emoji as draft_custom_emoji
 
     text, found = case
     rows = draft_custom_emoji(text, found)
@@ -209,7 +209,7 @@ def test_rich_message_projection_and_custom_emoji_ids_are_string_safe(blocks, do
     """Covers #622/#623 and dacb6be: RichMessage rendering and 64-bit emoji ids."""
     from types import SimpleNamespace
 
-    from tgcli import rich_message
+    from telex import rich_message
 
     docs = [
         types.Document(

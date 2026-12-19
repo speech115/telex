@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from tgcli.cli import main
+from telex.cli import main
 
 REFUSALS = [
     (["dialogs", "--limit", "-1"], "dialogs --limit must not be negative"),

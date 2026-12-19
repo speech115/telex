@@ -8,12 +8,12 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
+from telex.archive import store as store_mod
+from telex.archive.explore import tg_link
+from telex.cli import main
+from telex.commands import archive as archive_cmd
 from tests.conftest import make_session_fake
 from tests.fakes.archive import archive_client, block_telegram_session
-from tgcli.archive import store as store_mod
-from tgcli.archive.explore import tg_link
-from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd
 
 
 def _seed_phase5_corpus(monkeypatch):

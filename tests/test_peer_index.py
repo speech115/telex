@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 from telethon.tl import functions, types
 
+from telex import chatref, cli, peer_index
 from tests.conftest import FakeClient, make_session_fake
-from tgcli import chatref, cli, peer_index
 
 
 class _ContactsFake(FakeClient):
@@ -65,7 +65,7 @@ def test_contacts_populates_index_and_serves_cached_with_zero_rpcs(
     assert [c["id"] for c in third["contacts"]] == [202]
     assert len(fake.call_requests) == 2
 
-    monkeypatch.setenv("TGCLI_INDEX_TTL", "0")
+    monkeypatch.setenv("TELEX_INDEX_TTL", "0")
     assert cli.main(["--json", "contacts"]) == 0
     fourth = json.loads(capsys.readouterr().out)
     assert fourth["source"] == "live"
@@ -120,7 +120,7 @@ def test_resolve_and_info_hit_local_index_and_respect_live_and_deny(
     def _boom(*args, **kwargs):
         raise AssertionError("network session should not open on fresh index hit")
 
-    monkeypatch.setattr("tgcli.session.client", _boom)
+    monkeypatch.setattr("telex.session.client", _boom)
 
     assert cli.main(["--json", "resolve", "@alice_u"]) == 0
     resolved = json.loads(capsys.readouterr().out)
@@ -138,7 +138,7 @@ def test_resolve_and_info_hit_local_index_and_respect_live_and_deny(
     assert cli.main(["--json", "resolve", "--live", "me"]) == 0
     capsys.readouterr()
 
-    monkeypatch.setattr("tgcli.session.client", _boom)
+    monkeypatch.setattr("telex.session.client", _boom)
     assert cli.main(["--json", "resolve", "me"]) == 0
     me_res = json.loads(capsys.readouterr().out)
     assert me_res["peer"]["id"] == 777
@@ -159,7 +159,7 @@ def test_chatref_resolve_input_uses_peer_index_without_network(config_env) -> No
     peer_index.record_entity("main", alice)
 
     class _NoNetClient:
-        _tgcli_session_name = "main"
+        _telex_session_name = "main"
 
         async def get_input_entity(self, ref):
             raise AssertionError(f"should not call network for {ref!r}")
@@ -170,7 +170,7 @@ def test_chatref_resolve_input_uses_peer_index_without_network(config_env) -> No
     assert peer_id.access_hash == 999
 
     class _MustHitNet:
-        _tgcli_session_name = "main"
+        _telex_session_name = "main"
 
         def __init__(self):
             self.seen: list[object] = []
@@ -206,7 +206,7 @@ def test_bare_username_not_shadowed_and_stale_duplicate_name_rejected(
     assert resolved["peer"]["id"] == 2
 
     class _SpyClient:
-        _tgcli_session_name = "main"
+        _telex_session_name = "main"
 
         async def get_input_entity(self, ref):
             return types.InputPeerUser(user_id=2, access_hash=20)
@@ -231,7 +231,7 @@ def test_corrupt_or_unwritable_index_fails_open(
 ) -> None:
     from datetime import UTC, datetime
 
-    from tgcli import state_paths
+    from telex import state_paths
 
     anna = types.User(id=1, access_hash=10, first_name="Anna", username="anna")
     dialog = SimpleNamespace(
@@ -338,7 +338,7 @@ def test_reassigned_phone_and_tme_username_verification_and_truncation_flag(
 ) -> None:
     from datetime import UTC, datetime
 
-    from tgcli.commands import contacts as contacts_cmd
+    from telex.commands import contacts as contacts_cmd
 
     old_owner = types.User(
         id=1, access_hash=10, first_name="OldOwner", phone="79991234567", contact=True
@@ -440,9 +440,9 @@ def test_contacts_sort_order_parity_between_live_and_index(
 def test_account_remove_and_relogin_clear_peer_index(
     tmp_path, monkeypatch, capsys
 ) -> None:
+    from telex import session as session_mod
     from tests.conftest import write_config
     from tests.test_commands_login import FakeAuthClient
-    from tgcli import session as session_mod
 
     cfg = (
         'default_account = "main"\n'
@@ -452,7 +452,7 @@ def test_account_remove_and_relogin_clear_peer_index(
         'session = "work"\n'
     )
     write_config(tmp_path, monkeypatch, cfg, state_dir=True, session=True)
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     sessions_dir = tmp_path / "state" / "sessions"
     (sessions_dir / "work.session").write_bytes(b"work-session")
 

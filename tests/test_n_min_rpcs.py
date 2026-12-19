@@ -8,14 +8,14 @@ from types import SimpleNamespace
 
 from telethon.tl import functions, types
 
+from telex import cli, peer_index
 from tests.conftest import FakeClient, make_session_fake
-from tgcli import cli, peer_index
 
 
 class _CountingClient(FakeClient):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._tgcli_session_name = "main"
+        self._telex_session_name = "main"
         self.get_entity_calls: list[object] = []
 
     async def get_entity(self, ref):
@@ -229,7 +229,7 @@ def test_inbox_reuses_top_message_when_per_dialog_limit_is_one(
 
 
 def test_session_reuse_keeps_cached_me() -> None:
-    from tgcli import session as session_mod
+    from telex import session as session_mod
 
     fake_tg = SimpleNamespace(
         _cached_me=types.User(id=1, first_name="Me"),
@@ -265,7 +265,7 @@ def test_read_empty_username_chat_revalidates_moved_handle(
 
 
 def test_profile_set_invalidates_cached_me(config_env, monkeypatch, capsys) -> None:
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     me = types.User(id=777, access_hash=777, first_name="Old", is_self=True)
     fake = _CountingClient(me=me)
     fake._cached_me = me

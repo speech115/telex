@@ -10,6 +10,8 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex import pace
+from telex.clone import state
 from tests.conftest import make_session_fake
 from tests.fakes.clone import (
     CloneCommentsClient,
@@ -22,8 +24,6 @@ from tests.fakes.clone import (
     seed_clone,
     seed_comments_clone,
 )
-from tgcli import pace
-from tgcli.clone import state
 
 MUTATING_REQUESTS = (
     functions.messages.CreateForumTopicRequest,

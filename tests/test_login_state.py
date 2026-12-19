@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from tgcli import login_state
-from tgcli.errors import NotFoundError
+from telex import login_state
+from telex.errors import NotFoundError
 
 pytestmark = pytest.mark.macos_os
 
@@ -19,7 +19,7 @@ NOW = datetime(2026, 7, 24, 12, 0, tzinfo=UTC)
 
 @pytest.fixture
 def state(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     return tmp_path
 
 
@@ -96,8 +96,8 @@ def test_promote_then_runs_under_the_lock_and_rolls_back(state, before):
     """Two new-alias logins: the config write and its rollback must not let
     another promote of the same file in between, or the rollback deletes the
     session a login that already finished just installed."""
-    from tgcli.errors import ConfigError
-    from tgcli.session import session_file_lock
+    from telex.errors import ConfigError
+    from telex.session import session_file_lock
 
     record = login_state.create_attempt(
         "main", "phone", api_id=1, api_hash="h", now=NOW
@@ -127,7 +127,7 @@ def test_promote_then_runs_under_the_lock_and_rolls_back(state, before):
 
 def test_load_attempt_rejects_a_naive_expiry(tmp_path, monkeypatch):
     """Same class as the store fix: a naive stamp must not raise TypeError."""
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     record = login_state.create_attempt("main", "phone", api_id=1, api_hash="h")
     path = login_state.logins_dir() / f"{record['login_id']}.json"
     stored = json.loads(path.read_text())

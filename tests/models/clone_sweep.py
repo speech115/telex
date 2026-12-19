@@ -29,12 +29,12 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex import pace
+from telex.cli import main
+from telex.clone import legs, state
 from tests.conftest import make_session_fake
 from tests.fakes import clone_faults, clone_world
 from tests.fakes.clone import SAMPLE, message
-from tgcli import pace
-from tgcli.cli import main
-from tgcli.clone import legs, state
 
 SENDS = (
     functions.messages.ForwardMessagesRequest,
@@ -201,9 +201,9 @@ class _Env:
         self.directory = tempfile.TemporaryDirectory()
         root = Path(self.directory.name)
         (root / "config.toml").write_text(SAMPLE)
-        self.patch.setenv("TGCLI_CONFIG", str(root / "config.toml"))
-        self.patch.setenv("TGCLI_STATE_DIR", str(root / "state"))
-        self.patch.delenv("TGCLI_READONLY", raising=False)
+        self.patch.setenv("TELEX_CONFIG", str(root / "config.toml"))
+        self.patch.setenv("TELEX_STATE_DIR", str(root / "state"))
+        self.patch.delenv("TELEX_READONLY", raising=False)
         self.now = datetime.now(UTC)
         self.patch.setattr(state, "_now", lambda: self.now)
         clock = [0.0]

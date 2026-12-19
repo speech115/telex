@@ -15,9 +15,9 @@ pytestmark = pytest.mark.macos_os
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "INSTALL_FOR_AGENTS.md"
-PLUGIN = ROOT / "plugins" / "tgcli"
+PLUGIN = ROOT / "plugins" / "telex"
 HOOK = PLUGIN / "hooks" / "session-start.sh"
-BEGIN = "<!-- tgcli:begin -->"
+BEGIN = "<!-- telex:begin -->"
 CONNECT = "6. Connect your agents"
 UNINSTALL = "Uninstall"
 CODEX_CONFIG = 'model = "gpt"\n\n[projects."/p"]\ntrust_level = "trusted"\n'
@@ -32,7 +32,7 @@ def guide_script(heading: str) -> str:
 
 def agent_home(tmp_path: Path, *agents: str) -> Path:
     home = tmp_path / "home"
-    skill = home / ".agents" / "skills" / "tgcli" / "SKILL.md"
+    skill = home / ".agents" / "skills" / "telex" / "SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("skill v1\n")
     for agent in agents:
@@ -89,25 +89,25 @@ def test_connect_sets_up_every_agent_and_a_rerun_changes_nothing(tmp_path):
     assert claude_md.startswith("# Mine\n\n")
     for path in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".gemini/GEMINI.md"):
         assert (home / path).read_text().count(BEGIN) == 1
-    antigravity = home / ".gemini" / "config" / "skills" / "tgcli" / "SKILL.md"
+    antigravity = home / ".gemini" / "config" / "skills" / "telex" / "SKILL.md"
     assert antigravity.read_text() == "skill v1\n"
     config = tomllib.loads((home / ".codex" / "config.toml").read_text())
     assert config["model"] == "gpt"
     assert config["projects"] == {"/p": {"trust_level": "trusted"}}
     assert config["sandbox_workspace_write"] == {
-        "writable_roots": [f"{home}/.config/tgcli", f"{home}/.local/state/tgcli"],
+        "writable_roots": [f"{home}/.config/telex", f"{home}/.local/state/telex"],
         "network_access": True,
     }
-    backups = list((home / ".codex").glob("config.toml.bak-tgcli-*"))
+    backups = list((home / ".codex").glob("config.toml.bak-telex-*"))
     assert [backup.read_text() for backup in backups] == [CODEX_CONFIG]
-    rule = (home / ".codex" / "rules" / "tgcli.rules").read_text()
+    rule = (home / ".codex" / "rules" / "telex.rules").read_text()
     expected = json.dumps(
         ["tg", f"{home}/.local/bin/tg", "telex", f"{home}/.local/bin/telex"]
     )
     assert f"pattern=[{expected}]" in rule
     assert 'decision="allow"' in rule
     assert rule.count('decision="prompt"') == 2
-    policy = home / ".codex" / "rules" / "tgcli.rules"
+    policy = home / ".codex" / "rules" / "telex.rules"
     tg = f"{home}/.local/bin/tg"
     telex = f"{home}/.local/bin/telex"
     if shutil.which("codex"):
@@ -131,7 +131,7 @@ def test_connect_sets_up_every_agent_and_a_rerun_changes_nothing(tmp_path):
 def test_connect_replaces_an_outdated_block_and_keeps_the_rest(tmp_path):
     home = agent_home(tmp_path, ".claude")
     claude_md = home / ".claude" / "CLAUDE.md"
-    claude_md.write_text(f"top\n\n{BEGIN}\nold advice\n<!-- tgcli:end -->\nbottom\n")
+    claude_md.write_text(f"top\n\n{BEGIN}\nold advice\n<!-- telex:end -->\nbottom\n")
 
     run_guide(home, CONNECT)
 
@@ -152,7 +152,7 @@ def test_connect_leaves_a_users_own_sandbox_table_for_a_hand_merge(tmp_path):
 
     assert config.read_text() == own
     assert "merge by hand" in result.stdout
-    assert not list((home / ".codex").glob("config.toml.bak-tgcli-*"))
+    assert not list((home / ".codex").glob("config.toml.bak-telex-*"))
 
 
 def test_connect_writes_codex_instructions_to_a_non_empty_override(tmp_path):
@@ -177,10 +177,10 @@ def test_connect_touches_only_agents_that_are_installed(tmp_path):
 def test_connect_leaves_antigravity_to_its_plugin_once_installed(tmp_path):
     home = agent_home(tmp_path, ".gemini")
     run_guide(home, CONNECT)
-    copy = home / ".gemini" / "config" / "skills" / "tgcli"
+    copy = home / ".gemini" / "config" / "skills" / "telex"
     assert (copy / "SKILL.md").is_file()
 
-    (home / ".gemini" / "config" / "plugins" / "tgcli").mkdir(parents=True)
+    (home / ".gemini" / "config" / "plugins" / "telex").mkdir(parents=True)
     run_guide(home, CONNECT)
 
     assert not copy.exists()
@@ -190,7 +190,7 @@ def test_connect_leaves_antigravity_to_its_plugin_once_installed(tmp_path):
 def test_codex_manifest_names_the_same_plugin_without_a_version():
     manifest = json.loads((PLUGIN / ".codex-plugin" / "plugin.json").read_text())
 
-    assert manifest["name"] == "tgcli"
+    assert manifest["name"] == "telex"
     assert "version" not in manifest
 
 
@@ -224,9 +224,9 @@ def run_hook(home: Path, **env: str) -> str:
 
 def installed(tmp_path: Path) -> Path:
     home = agent_home(tmp_path)
-    (home / ".config" / "tgcli").mkdir(parents=True)
-    (home / ".config" / "tgcli" / "config.toml").write_text("")
-    sessions = home / ".local" / "state" / "tgcli" / "sessions"
+    (home / ".config" / "telex").mkdir(parents=True)
+    (home / ".config" / "telex" / "config.toml").write_text("")
+    sessions = home / ".local" / "state" / "telex" / "sessions"
     sessions.mkdir(parents=True)
     (sessions / "main.session").write_text("")
     return home
@@ -234,6 +234,13 @@ def installed(tmp_path: Path) -> Path:
 
 def test_hook_is_silent_when_tg_is_installed_and_logged_in(tmp_path):
     assert run_hook(installed(tmp_path)) == ""
+
+
+def test_hook_recognizes_existing_login_after_upgrade(tmp_path):
+    home = installed(tmp_path)
+    for parent in (home / ".config", home / ".local/state"):
+        (parent / "telex").rename(parent / "tgcli")
+    assert run_hook(home) == ""
 
 
 def test_hook_says_when_tg_is_not_installed(tmp_path):
@@ -245,7 +252,7 @@ def test_hook_says_when_tg_is_not_installed(tmp_path):
 
 def test_hook_says_when_no_account_is_logged_in(tmp_path):
     home = installed(tmp_path)
-    (home / ".local" / "state" / "tgcli" / "sessions" / "main.session").unlink()
+    (home / ".local" / "state" / "telex" / "sessions" / "main.session").unlink()
 
     assert "tg setup" in run_hook(home)
 
@@ -256,8 +263,8 @@ def test_hook_reads_the_config_and_state_overrides(tmp_path):
 
     out = run_hook(
         home,
-        TGCLI_CONFIG=str(elsewhere / "config.toml"),
-        TGCLI_STATE_DIR=str(elsewhere / "state"),
+        TELEX_CONFIG=str(elsewhere / "config.toml"),
+        TELEX_STATE_DIR=str(elsewhere / "state"),
     )
 
     assert "tg setup" in out
@@ -271,10 +278,10 @@ def test_hook_names_the_retired_tg_harness(tmp_path):
 
 
 def test_plugin_skill_is_a_copy_of_skill_md():
-    copy = PLUGIN / "skills" / "tgcli" / "SKILL.md"
+    copy = PLUGIN / "skills" / "telex" / "SKILL.md"
 
     assert copy.read_bytes() == (ROOT / "SKILL.md").read_bytes(), (
-        "run: cp SKILL.md plugins/tgcli/skills/tgcli/SKILL.md"
+        "run: cp SKILL.md plugins/telex/skills/telex/SKILL.md"
     )
 
 
@@ -285,7 +292,7 @@ def test_marketplace_lists_the_plugin_and_omits_versions_so_commits_reach_users(
         (ROOT / entry["source"] / ".claude-plugin" / "plugin.json").read_text()
     )
 
-    assert marketplace["name"] == entry["name"] == manifest["name"] == "tgcli"
+    assert marketplace["name"] == entry["name"] == manifest["name"] == "telex"
     assert (ROOT / entry["source"]).resolve() == PLUGIN
     assert "version" not in entry
     assert "version" not in manifest

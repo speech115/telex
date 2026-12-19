@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from tgcli.clone import progress
+from telex.clone import progress
 
 
 def collector() -> tuple[list[str], object]:

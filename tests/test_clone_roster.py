@@ -8,8 +8,8 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import types
 
+from telex.clone import roster, state
 from tests.conftest import TRANSIENT_ERRORS
-from tgcli.clone import roster, state
 
 
 def user(uid, **overrides):

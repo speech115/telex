@@ -11,6 +11,9 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex.cli import main
+from telex.clone import state
+from telex.errors import PolicyError
 from tests.conftest import make_session_fake
 from tests.fakes import messages
 from tests.fakes.clone import (
@@ -21,9 +24,6 @@ from tests.fakes.clone import (
     seed_clone,
 )
 from tests.test_clone_rich_layout import slideshow
-from tgcli.cli import main
-from tgcli.clone import state
-from tgcli.errors import PolicyError
 
 
 def _photo_media(photo_id: int = 101) -> types.MessageMediaPhoto:

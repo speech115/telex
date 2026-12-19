@@ -7,11 +7,11 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex.clone import state
 from tests.conftest import make_session_fake
 from tests.fakes import messages
 from tests.fakes.clone import CloneSyncClient, message, poll_media, seed_clone
 from tests.test_cli_clone_verify import _verify
-from tgcli.clone import state
 
 
 def slideshow():

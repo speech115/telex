@@ -10,7 +10,7 @@ import warnings
 
 import pytest
 
-from tgcli import loop
+from telex import loop
 
 VAR: contextvars.ContextVar[str] = contextvars.ContextVar("pin_var", default="unset")
 
@@ -225,8 +225,8 @@ def test_cancelled_task_ignoring_cancel_returns_within_drain_timeout(
 ):
     import time
 
-    from tgcli import deadline
-    from tgcli.errors import CommandTimeoutError
+    from telex import deadline
+    from telex.errors import CommandTimeoutError
 
     if mode == "shared":
         request.getfixturevalue("shared")

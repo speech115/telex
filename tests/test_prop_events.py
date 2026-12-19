@@ -14,9 +14,9 @@ from hypothesis import given, settings, strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, rule
 from telethon.tl import types
 
+from telex import events as events_mod
 from telex_mcp import events_ext, untrusted
 from tests.models.events_model import verify_webhook_lifecycle
-from tgcli import events as events_mod
 
 _FENCE_RE = re.compile(r"^⟦u:([0-9a-f]{8})⟧(.*)⟦/u:\1⟧$", re.DOTALL)
 
@@ -104,7 +104,7 @@ def test_mcp_event_payload_fences_all_untrusted_fields_even_when_truncated(
 async def test_subscribe_refresh_preserves_concurrent_cursor_and_dead_letters(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(events_ext.auth, "STATE", tmp_path)
     events_ext.store.reset_for_tests()
     url = "https://example.com/hook"
@@ -140,7 +140,7 @@ async def test_subscribe_refresh_preserves_concurrent_cursor_and_dead_letters(
 
 
 async def test_sweep_once_stops_immediately_after_unsubscribe(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(events_ext.auth, "STATE", tmp_path)
     events_ext.store.reset_for_tests()
     ev_store = events_mod.EventStore(tmp_path / "events.db")

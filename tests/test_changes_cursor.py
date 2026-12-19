@@ -8,8 +8,8 @@ import json
 import pytest
 from hypothesis import given, strategies as st
 
-from tgcli.archive.changes_cursor import ChangesCursor, decode, encode
-from tgcli.errors import PolicyError
+from telex.archive.changes_cursor import ChangesCursor, decode, encode
+from telex.errors import PolicyError
 
 
 def test_a_cursor_from_channel_polling_days_decodes_without_its_channels():

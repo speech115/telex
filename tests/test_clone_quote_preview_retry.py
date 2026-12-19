@@ -9,6 +9,7 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions as f, types as t
 
+from telex.clone import state
 from tests.conftest import make_session_fake
 from tests.fakes.clone import (
     CloneCommentsClient,
@@ -22,7 +23,6 @@ from tests.test_clone_interactive_forward import (
     InteractiveClient,
     InteractiveForumClient,
 )
-from tgcli.clone import state
 
 FOREIGN_PEER = t.PeerChannel(777)
 FOREIGN_INPUT = t.InputPeerChannel(channel_id=777, access_hash=99)

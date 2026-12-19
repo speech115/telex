@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from telethon.tl import types
 
-from tgcli.clone import capabilities, fidelity, replies
+from telex.clone import capabilities, fidelity, replies
 
 
 def _tl_classes(prefix: str) -> set[type]:
@@ -98,7 +98,7 @@ def test_account_capabilities_from_me_and_config():
 def test_account_capabilities_cache_roundtrip_and_tier_invalidation(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     caps = capabilities.AccountCapabilities(
         premium=True,
         caption_limit=4096,

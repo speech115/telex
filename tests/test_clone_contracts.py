@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from telethon.tl import types
 
+from telex.clone import capabilities, fidelity, legs, state, transport
 from tests.conftest import make_session_fake
 from tests.fakes.clone import CloneSyncClient, message, seed_clone
-from tgcli.clone import capabilities, fidelity, legs, state, transport
 
 
 class VerifyClient(CloneSyncClient):

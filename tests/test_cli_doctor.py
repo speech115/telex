@@ -3,9 +3,9 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from tgcli import state_paths
-from tgcli.cli import main
-from tgcli.errors import ConfigError
+from telex import state_paths
+from telex.cli import main
+from telex.errors import ConfigError
 
 SAMPLE = """
 default_account = "main"
@@ -24,7 +24,7 @@ api_hash = "abcdef0123456789"
 def config_env(tmp_path, monkeypatch):
     path = tmp_path / "config.toml"
     path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
+    monkeypatch.setenv("TELEX_CONFIG", str(path))
 
 
 def _touch_session(name):
@@ -35,7 +35,7 @@ def _touch_session(name):
 
 
 def test_doctor_reports_config_error_in_payload(config_env, monkeypatch, run_json):
-    from tgcli import session
+    from telex import session
 
     _touch_session("main")
 
@@ -88,7 +88,7 @@ def test_doctor_names_the_failed_checks(config_env, capsys):
 
 
 def test_doctor_offline_does_not_open_client(config_env, monkeypatch, run_json):
-    from tgcli import session
+    from telex import session
 
     _touch_session("main")
 

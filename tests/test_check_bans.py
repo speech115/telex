@@ -12,7 +12,7 @@ SCRIPT = Path(__file__).parents[1] / "scripts" / "check-bans.py"
 
 
 def _load_script() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("tgcli_check_bans_script", SCRIPT)
+    spec = importlib.util.spec_from_file_location("telex_check_bans_script", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -32,12 +32,12 @@ def _run(root: Path, *extra: str) -> SimpleNamespace:
 def _write_minimal_tree(
     root: Path,
 ) -> None:
-    (root / "src/tgcli").mkdir(parents=True, exist_ok=True)
+    (root / "src/telex").mkdir(parents=True, exist_ok=True)
 
 
 def test_ban_check_rejects_a_flood_caught_by_one_class(tmp_path):
     _write_minimal_tree(tmp_path)
-    module = tmp_path / "src/tgcli/archive/media.py"
+    module = tmp_path / "src/telex/archive/media.py"
     module.parent.mkdir(parents=True, exist_ok=True)
     module.write_text(
         "from telethon import errors\n"
@@ -48,9 +48,9 @@ def test_ban_check_rejects_a_flood_caught_by_one_class(tmp_path):
 
     assert result.returncode == 1
     assert "media.py:4 names FloodWaitError" in result.stdout
-    assert "tgcli.tg_errors.FLOOD_ERRORS" in result.stdout
+    assert "telex.tg_errors.FLOOD_ERRORS" in result.stdout
 
-    taxonomy = tmp_path / "src/tgcli/tg_errors.py"
+    taxonomy = tmp_path / "src/telex/tg_errors.py"
     taxonomy.write_text(
         "from telethon import errors\n"
         "FLOOD_ERRORS = (errors.FloodWaitError, errors.FloodPremiumWaitError)\n"
@@ -61,7 +61,7 @@ def test_ban_check_rejects_a_flood_caught_by_one_class(tmp_path):
 
 def test_ban_check_rejects_a_history_read_with_no_page_wait(tmp_path):
     _write_minimal_tree(tmp_path)
-    module = tmp_path / "src/tgcli/commands/read.py"
+    module = tmp_path / "src/telex/commands/read.py"
     module.parent.mkdir(parents=True, exist_ok=True)
     module.write_text(
         "async def fetch(tg, entity):\n"
@@ -99,21 +99,21 @@ def test_repository_passes_ban_checks():
 
 def test_ban_check_rejects_write_text_in_state_module(tmp_path):
     _write_minimal_tree(tmp_path)
-    module = tmp_path / "src/tgcli/login_state.py"
+    module = tmp_path / "src/telex/login_state.py"
     module.write_text("def save(path, text):\n    path.write_text(text)\n")
 
     result = _run(tmp_path)
 
     assert result.returncode == 1
     assert "login_state.py:2 calls write_text" in result.stdout
-    assert "tgcli.atomic.replace_text" in result.stdout
+    assert "telex.atomic.replace_text" in result.stdout
 
 
 def test_ban_check_accepts_atomic_writer_in_state_module(tmp_path):
     _write_minimal_tree(tmp_path)
-    module = tmp_path / "src/tgcli/login_state.py"
+    module = tmp_path / "src/telex/login_state.py"
     module.write_text(
-        "from tgcli import atomic\n\n"
+        "from telex import atomic\n\n"
         "def save(path, text):\n    atomic.replace_text(path, text)\n"
     )
 
@@ -124,10 +124,10 @@ def test_ban_check_accepts_atomic_writer_in_state_module(tmp_path):
 
 def test_ban_check_rejects_raw_chatref_parse_outside_chatref(tmp_path):
     _write_minimal_tree(tmp_path)
-    module = tmp_path / "src/tgcli/commands/send.py"
+    module = tmp_path / "src/telex/commands/send.py"
     module.parent.mkdir(parents=True, exist_ok=True)
     module.write_text(
-        "from tgcli import chatref\n"
+        "from telex import chatref\n"
         "async def go(tg, chat):\n"
         "    return await tg.get_entity(chatref.parse(chat))\n"
     )
@@ -136,10 +136,10 @@ def test_ban_check_rejects_raw_chatref_parse_outside_chatref(tmp_path):
 
     assert result.returncode == 1
     assert "send.py:3 calls chatref.parse directly" in result.stdout
-    assert "tgcli.chatref.resolve" in result.stdout
+    assert "telex.chatref.resolve" in result.stdout
 
     module.write_text(
-        "from tgcli import chatref\n"
+        "from telex import chatref\n"
         "async def go(tg, chat):\n"
         "    return await chatref.resolve(tg, chat)\n"
     )
@@ -148,7 +148,7 @@ def test_ban_check_rejects_raw_chatref_parse_outside_chatref(tmp_path):
 
 def test_ban_check_rejects_async_except_exception_without_abort_guard(tmp_path):
     _write_minimal_tree(tmp_path)
-    module = tmp_path / "src/tgcli/clone/ergonomics.py"
+    module = tmp_path / "src/telex/clone/ergonomics.py"
     module.parent.mkdir(parents=True, exist_ok=True)
     module.write_text(
         "async def mute(tg):\n"
@@ -165,7 +165,7 @@ def test_ban_check_rejects_async_except_exception_without_abort_guard(tmp_path):
     assert "RUN_ABORTING_ERRORS" in result.stdout
 
     module.write_text(
-        "from tgcli.tg_errors import NOT_REFUSALS\n"
+        "from telex.tg_errors import NOT_REFUSALS\n"
         "async def mute(tg):\n"
         "    try:\n"
         "        await tg()\n"
@@ -179,7 +179,7 @@ def test_ban_check_rejects_async_except_exception_without_abort_guard(tmp_path):
 
 def test_ban_check_rejects_write_bytes_in_state_module(tmp_path):
     _write_minimal_tree(tmp_path)
-    module = tmp_path / "src/tgcli/cooldown.py"
+    module = tmp_path / "src/telex/cooldown.py"
     module.write_text("def save(path, raw):\n    path.write_bytes(raw)\n")
 
     result = _run(tmp_path)
@@ -190,7 +190,7 @@ def test_ban_check_rejects_write_bytes_in_state_module(tmp_path):
 
 def test_ban_check_rejects_direct_stdout_and_stderr_writes(tmp_path):
     _write_minimal_tree(tmp_path)
-    module = tmp_path / "src/tgcli/commands/read.py"
+    module = tmp_path / "src/telex/commands/read.py"
     module.parent.mkdir(parents=True, exist_ok=True)
     module.write_text(
         "import sys\n"
@@ -205,7 +205,7 @@ def test_ban_check_rejects_direct_stdout_and_stderr_writes(tmp_path):
     assert "read.py:3 writes directly to sys.stdout" in result.stdout
     assert "read.py:4 writes directly to sys.stderr" in result.stdout
 
-    allowed = tmp_path / "src/tgcli/output.py"
+    allowed = tmp_path / "src/telex/output.py"
     allowed.write_text(module.read_text())
     module.unlink()
     assert _run(tmp_path).returncode == 0
@@ -213,7 +213,7 @@ def test_ban_check_rejects_direct_stdout_and_stderr_writes(tmp_path):
 
 def test_ban_check_rejects_exit_codes_outside_errors_and_entrypoints(tmp_path):
     _write_minimal_tree(tmp_path)
-    module = tmp_path / "src/tgcli/commands/info.py"
+    module = tmp_path / "src/telex/commands/info.py"
     module.parent.mkdir(parents=True, exist_ok=True)
     module.write_text(
         "import sys\n"
@@ -228,14 +228,14 @@ def test_ban_check_rejects_exit_codes_outside_errors_and_entrypoints(tmp_path):
     result = _run(tmp_path)
 
     assert result.returncode == 1
-    assert "info.py:3 defines exit_code outside tgcli.errors" in result.stdout
+    assert "info.py:3 defines exit_code outside telex.errors" in result.stdout
     assert "info.py:5 calls sys.exit" in result.stdout
     assert "info.py:7 raises SystemExit" in result.stdout
 
 
 def test_ban_check_rejects_direct_telegram_client_construction(tmp_path):
     _write_minimal_tree(tmp_path)
-    module = tmp_path / "src/tgcli/commands/info.py"
+    module = tmp_path / "src/telex/commands/info.py"
     module.parent.mkdir(parents=True, exist_ok=True)
     module.write_text(
         "from telethon import TelegramClient\n"
@@ -277,8 +277,8 @@ def test_ban_check_covers_telex_mcp_raw_sqlite_and_silent_except(tmp_path):
 
 
 def test_connect_readonly_sqlite_opens_paths_with_uri_special_chars(tmp_path):
-    from tgcli.archive import schema
-    from tgcli.state_paths import connect_readonly_sqlite
+    from telex.archive import schema
+    from telex.state_paths import connect_readonly_sqlite
 
     weird = tmp_path / "dir#1?a%20b" / "archive.db"
     rw = schema.connect(weird)
@@ -363,7 +363,7 @@ def test_atomic_replace_text_and_outbox_utf8_under_non_utf8_locale(tmp_path):
     outbox_dir = tmp_path / "outbox"
     code = (
         "from pathlib import Path\n"
-        "from tgcli import atomic\n"
+        "from telex import atomic\n"
         "from telex_mcp import outbox\n"
         f"outbox.OUTBOX = Path({str(outbox_dir)!r})\n"
         f"p = Path({str(out_file)!r})\n"
@@ -379,7 +379,7 @@ def test_atomic_replace_text_and_outbox_utf8_under_non_utf8_locale(tmp_path):
         "LANG": "C",
         "PYTHONUTF8": "0",
         "PYTHONCOERCECLOCALE": "0",
-        "TGCLI_STATE_DIR": str(tmp_path / "state"),
+        "TELEX_STATE_DIR": str(tmp_path / "state"),
     }
     proc = subprocess.run(
         [sys.executable, "-c", code],
@@ -395,9 +395,9 @@ def test_atomic_replace_text_and_outbox_utf8_under_non_utf8_locale(tmp_path):
 def test_fast_read_overflow_before_id_falls_back_cleanly(tmp_path, monkeypatch):
     from datetime import UTC, datetime
 
+    from telex.archive import fast_read, store as store_mod
+    from telex.config import load_config
     from tests.fakes.archive import open_archive, seed_search_corpus
-    from tgcli.archive import fast_read, store as store_mod
-    from tgcli.config import load_config
 
     state = tmp_path / "state"
     (state / "sessions").mkdir(parents=True)
@@ -407,8 +407,8 @@ def test_fast_read_overflow_before_id_falls_back_cleanly(tmp_path, monkeypatch):
         'default_account = "main"\n'
         "[accounts.main]\napi_id = 1\napi_hash = 'a'\nsession = 'main'\n"
     )
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
-    monkeypatch.setenv("TGCLI_CONFIG", str(cfg_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(state))
+    monkeypatch.setenv("TELEX_CONFIG", str(cfg_path))
     seed_search_corpus(monkeypatch)
     with open_archive() as conn, conn:
         store_mod.upsert_sync_state(

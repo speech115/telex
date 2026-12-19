@@ -12,9 +12,9 @@ from pathlib import Path
 import pytest
 from telethon.tl import types
 
+from telex import cli, events as events_mod, keep, serve
+from telex.errors import ConfigError
 from tests.conftest import short_env
-from tgcli import cli, events as events_mod, keep, serve
-from tgcli.errors import ConfigError
 
 pytestmark = pytest.mark.macos_os
 
@@ -106,16 +106,16 @@ def test_tick_notes_failed_per_source_clone_sync(monkeypatch, capsys):
 
 
 def test_tick_falls_back_to_clone_sync_when_live_edit_fails(monkeypatch, capsys):
-    monkeypatch.delenv("TGCLI_READONLY", raising=False)
-    monkeypatch.delenv("TGCLI_NO_SEND", raising=False)
+    monkeypatch.delenv("TELEX_READONLY", raising=False)
+    monkeypatch.delenv("TELEX_NO_SEND", raising=False)
     invoked = recording_invoke(monkeypatch)
     monkeypatch.setattr(serve, "_cloned_peers_for", lambda uid: {-100123: "@src"})
 
     async def failing_sync_text(tg, source_ref, alias, *, pending_edits=None):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr("tgcli.clone.sync.sync_text", failing_sync_text)
-    monkeypatch.setattr("tgcli.session.mutation_safe_scope", _null_scope)
+    monkeypatch.setattr("telex.clone.sync.sync_text", failing_sync_text)
+    monkeypatch.setattr("telex.session.mutation_safe_scope", _null_scope)
     listener = clone_listener(_tg=object(), clone_pending_edits={"@src": [object()]})
 
     listener.tick()
@@ -125,8 +125,8 @@ def test_tick_falls_back_to_clone_sync_when_live_edit_fails(monkeypatch, capsys)
 
 
 def test_tick_skips_source_when_live_edit_applied(monkeypatch):
-    monkeypatch.delenv("TGCLI_READONLY", raising=False)
-    monkeypatch.delenv("TGCLI_NO_SEND", raising=False)
+    monkeypatch.delenv("TELEX_READONLY", raising=False)
+    monkeypatch.delenv("TELEX_NO_SEND", raising=False)
     invoked = recording_invoke(monkeypatch)
     monkeypatch.setattr(serve, "_cloned_peers_for", lambda uid: {})
     applied: list[tuple[str, object]] = []
@@ -134,8 +134,8 @@ def test_tick_skips_source_when_live_edit_applied(monkeypatch):
     async def sync_text(tg, source_ref, alias, *, pending_edits=None):
         applied.append((source_ref, pending_edits))
 
-    monkeypatch.setattr("tgcli.clone.sync.sync_text", sync_text)
-    monkeypatch.setattr("tgcli.session.mutation_safe_scope", _null_scope)
+    monkeypatch.setattr("telex.clone.sync.sync_text", sync_text)
+    monkeypatch.setattr("telex.session.mutation_safe_scope", _null_scope)
     edit = object()
     listener = clone_listener(
         _tg=object(),
@@ -150,10 +150,10 @@ def test_tick_skips_source_when_live_edit_applied(monkeypatch):
     assert listener.clone_pending_edits == {}
 
 
-@pytest.mark.parametrize("env_var", ["TGCLI_READONLY", "TGCLI_NO_SEND"])
+@pytest.mark.parametrize("env_var", ["TELEX_READONLY", "TELEX_NO_SEND"])
 def test_tick_skips_source_when_live_edit_blocked(monkeypatch, capsys, env_var):
-    monkeypatch.delenv("TGCLI_READONLY", raising=False)
-    monkeypatch.delenv("TGCLI_NO_SEND", raising=False)
+    monkeypatch.delenv("TELEX_READONLY", raising=False)
+    monkeypatch.delenv("TELEX_NO_SEND", raising=False)
     monkeypatch.setenv(env_var, "1")
     invoked = recording_invoke(monkeypatch)
     monkeypatch.setattr(serve, "_cloned_peers_for", lambda uid: {})
@@ -251,9 +251,9 @@ def test_on_update_queues_channel_edits_for_cloned_source():
 def test_on_update_uses_stat_cached_config_and_picks_up_new_deny_chats(
     env, monkeypatch
 ):
-    from tgcli import config as config_mod
+    from telex import config as config_mod
 
-    monkeypatch.delenv("TGCLI_READONLY", raising=False)
+    monkeypatch.delenv("TELEX_READONLY", raising=False)
     config_mod._CONFIG_CACHE.clear()
     real_loads = config_mod.tomllib.loads
     parses: list[int] = []
@@ -523,7 +523,7 @@ def test_daemon_starts_one_worker_per_account_with_a_session(env, monkeypatch):
 
 
 def test_daemon_worker_notes_a_crashed_listen(monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
 
     def crash(*args, **kwargs):
         raise RuntimeError("exploded")
@@ -554,8 +554,8 @@ def test_keep_rejects_overlong_socket_path_before_publishing_sock(monkeypatch):
         (state / "sessions" / "main.session").write_bytes(b"x")
         cfg = root / "config.toml"
         cfg.write_text(CONFIG)
-        monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
-        monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+        monkeypatch.setenv("TELEX_CONFIG", str(cfg))
+        monkeypatch.setenv("TELEX_STATE_DIR", str(state))
 
         @contextlib.contextmanager
         def fake_holding(*args, **kwargs):

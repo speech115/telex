@@ -10,6 +10,9 @@ from telethon import errors as telethon_errors
 from telethon.client.downloads import DownloadMethods
 from telethon.tl import functions, types
 
+from telex import safety
+from telex.cli import main
+from telex.clone import reforward, state
 from tests.conftest import (
     TRANSIENT_ERRORS,
     make_session_fake,
@@ -23,9 +26,6 @@ from tests.fakes.clone import (
     message,
     seed_clone,
 )
-from tgcli import safety
-from tgcli.cli import main
-from tgcli.clone import reforward, state
 
 
 def test_clone_sync_reupload_album_keeps_source_spoiler(
@@ -421,7 +421,7 @@ def test_clone_sync_downloads_large_media_in_four_parallel_streams(
 ):
     """Four chunk requests in flight, strided over the file, and the
     reassembled bytes are what gets uploaded."""
-    from tgcli.transfer import CHUNK_SIZE
+    from telex.transfer import CHUNK_SIZE
 
     seed_clone()
     size = 8 * CHUNK_SIZE
@@ -462,8 +462,8 @@ def test_clone_sync_max_runtime_stops_a_large_download_between_chunks(
 ):
     """--max-runtime is checked between download chunks, not only between
     batches: a big video stops mid-file and the next run resumes it."""
-    from tgcli import pace
-    from tgcli.transfer import CHUNK_SIZE
+    from telex import pace
+    from telex.transfer import CHUNK_SIZE
 
     clone_state = seed_clone()
     size = 8 * CHUNK_SIZE
@@ -780,8 +780,8 @@ def test_clone_does_not_prefetch_skipped_or_over_budget_media(
 
 
 def test_paused_download_has_no_send_intent(config_env, monkeypatch, run_json):
-    from tgcli import pace
-    from tgcli.clone import reupload
+    from telex import pace
+    from telex.clone import reupload
 
     async def paused(*args, **kwargs):
         pace.reset(0)

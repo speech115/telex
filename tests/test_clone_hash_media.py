@@ -1,11 +1,11 @@
 import pytest
 from telethon.tl import types
 
+from telex.clone import state
 from tests.conftest import make_session_fake
 from tests.fakes import messages
 from tests.fakes.clone import message, seed_clone
 from tests.test_cli_clone_verify import VerifyClient
-from tgcli.clone import state
 
 
 @pytest.mark.parametrize("second", [b"abcd", b"abce", b"", b"abc"])
@@ -282,7 +282,7 @@ def test_repeat_media_hashes_are_independent(
     make_session_fake(monkeypatch, client)
     import json
 
-    from tgcli.cli import main
+    from telex.cli import main
 
     code = main(["clone", "verify", "@source", "--hash-media", "--json"])
     assert code == (2 if case in {"short", "corrupt", "protected"} else 0)
@@ -301,8 +301,8 @@ def test_repeat_media_hashes_are_independent(
 def test_hash_progress(config_env, monkeypatch, capsys):
     import json
 
-    from tgcli.cli import main
-    from tgcli.clone import media_hash
+    from telex.cli import main
+    from telex.clone import media_hash
 
     clone = seed_clone()
     for i in (2, 3):

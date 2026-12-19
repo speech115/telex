@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import time
 
+from telex import cooldown
 from tests.fakes.archive import seed_search_corpus
-from tgcli import cooldown
 
 CONFIG = """
 default_account = "main"
@@ -28,8 +28,8 @@ def _setup_env(tmp_path, monkeypatch):
     state = tmp_path / "state"
     (state / "sessions").mkdir(parents=True)
     (state / "sessions" / "main.session").write_bytes(b"x")
-    monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    monkeypatch.setenv("TELEX_CONFIG", str(cfg))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(state))
     return state
 
 
@@ -39,7 +39,7 @@ def test_status_reports_all_accounts_cooldowns_and_archive(
     _setup_env(tmp_path, monkeypatch)
     seed_search_corpus(monkeypatch)
     capsys.readouterr()
-    monkeypatch.setenv("TGCLI_READONLY", "1")
+    monkeypatch.setenv("TELEX_READONLY", "1")
     cooldown.record(cooldown.cooldown_path("main"), 1234, 120, now=time.time())
 
     payload = run_json(["--json", "status"])
@@ -69,9 +69,9 @@ def test_status_and_doctor_surface_stale_archive_archive_modes_and_daemon_health
     import json
     from datetime import UTC, datetime, timedelta
 
-    from tgcli import keep
-    from tgcli.archive import store as store_mod
-    from tgcli.commands import archive as archive_cmd
+    from telex import keep
+    from telex.archive import store as store_mod
+    from telex.commands import archive as archive_cmd
 
     state = _setup_env(tmp_path, monkeypatch)
     (state / "sessions" / "main.session").chmod(0o600)
@@ -91,7 +91,7 @@ def test_status_and_doctor_surface_stale_archive_archive_modes_and_daemon_health
     assert main_row["archive"]["fresh"] is False
     assert main_row["degraded"] == []
 
-    from tgcli.cli import main as cli_main
+    from telex.cli import main as cli_main
 
     assert cli_main(["--json", "doctor", "--account", "main"]) == 0
     captured_auto = capsys.readouterr()
@@ -159,9 +159,9 @@ def test_daemon_crash_loop_exposes_restarts_sanitized_error_and_role_isolation(
     import time
     from pathlib import Path
 
-    from tgcli import keep, serve
-    from tgcli.commands import status as status_cmd
-    from tgcli.config import load_config
+    from telex import keep, serve
+    from telex.commands import status as status_cmd
+    from telex.config import load_config
 
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="tg-d-") as td:
         _setup_env(Path(td), monkeypatch)

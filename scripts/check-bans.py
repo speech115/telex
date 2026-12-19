@@ -4,10 +4,10 @@
   the other 420 (FLOOD_PREMIUM_WAIT) pass as a refusal.
 - Every ``iter_messages`` call passes ``wait_time``: Telethon otherwise reads
   history pages back to back.
-- State read back later is written through ``tgcli.atomic.replace_text``,
+- State read back later is written through ``telex.atomic.replace_text``,
   never bare ``write_text`` / ``write_bytes`` a crash can leave half-written.
-- Chat references resolve through ``tgcli.chatref.resolve`` or
-  ``tgcli.chatref.resolve_input``, never bare ``chatref.parse(...)``: raw
+- Chat references resolve through ``telex.chatref.resolve`` or
+  ``telex.chatref.resolve_input``, never bare ``chatref.parse(...)``: raw
   parsing skips marked peer-id verification and preview peer pinning.
 - Async ``except Exception`` handlers that swallow errors must re-raise
   ``tg_errors.RUN_ABORTING_ERRORS`` or ``tg_errors.NOT_REFUSALS`` first so
@@ -18,7 +18,7 @@
 - Exit codes and process exits stay centralized in ``errors.py`` and the CLI
   entrypoints, never scattered through command handlers.
 - ``TelegramClient`` / ``SQLiteSession`` are constructed only in ``session.py``
-  and ``client.py`` so every connection uses tgcli's pacing and lock checks.
+  and ``client.py`` so every connection uses telex's pacing and lock checks.
 - ``sqlite3.connect`` stays inside store openers and
   ``state_paths.connect_readonly_sqlite`` so read-only URIs are percent-encoded
   and store invariants are not bypassed.
@@ -39,45 +39,45 @@ FLOOD_CLASSES = {"FloodWaitError", "FloodPremiumWaitError"}
 
 ABORT_GUARD_ALLOWLIST = frozenset(
     {
-        "src/tgcli/cli.py",
-        "src/tgcli/commands/doctor.py",
-        "src/tgcli/commands/setup.py",
+        "src/telex/cli.py",
+        "src/telex/commands/doctor.py",
+        "src/telex/commands/setup.py",
     }
 )
 
 STREAM_WRITE_ALLOWLIST = frozenset(
     {
-        "src/tgcli/output.py",
-        "src/tgcli/cli.py",
-        "src/tgcli/keep.py",
-        "src/tgcli/serve.py",
+        "src/telex/output.py",
+        "src/telex/cli.py",
+        "src/telex/keep.py",
+        "src/telex/serve.py",
         "src/telex_mcp/__init__.py",
     }
 )
 
 EXIT_ALLOWLIST = frozenset(
     {
-        "src/tgcli/errors.py",
-        "src/tgcli/cli.py",
-        "src/tgcli/keep.py",
-        "src/tgcli/serve.py",
+        "src/telex/errors.py",
+        "src/telex/cli.py",
+        "src/telex/keep.py",
+        "src/telex/serve.py",
         "src/telex_mcp/auth.py",
     }
 )
 
 RAW_CLIENT_ALLOWLIST = frozenset(
     {
-        "src/tgcli/session.py",
-        "src/tgcli/client.py",
+        "src/telex/session.py",
+        "src/telex/client.py",
     }
 )
 
 RAW_SQLITE_ALLOWLIST = frozenset(
     {
-        "src/tgcli/state_paths.py",
-        "src/tgcli/archive/schema.py",
-        "src/tgcli/clone/statedb.py",
-        "src/tgcli/events.py",
+        "src/telex/state_paths.py",
+        "src/telex/archive/schema.py",
+        "src/telex/clone/statedb.py",
+        "src/telex/events.py",
     }
 )
 
@@ -260,7 +260,7 @@ def _check_call(
     if check_raw_sqlite and _is_sqlite_open_call(func, imports):
         errors.append(
             f"{relative}:{node.lineno} calls sqlite3.connect directly; "
-            "use tgcli.state_paths.connect_readonly_sqlite or the store opener"
+            "use telex.state_paths.connect_readonly_sqlite or the store opener"
         )
     if _is_broad_suppress_call(node, imports):
         errors.append(
@@ -272,7 +272,7 @@ def _check_call(
         if check_state_write and attr in {"write_text", "write_bytes"}:
             errors.append(
                 f"{relative}:{node.lineno} calls {attr}; state files must "
-                "go through tgcli.atomic.replace_text"
+                "go through telex.atomic.replace_text"
             )
         if attr == "iter_messages" and not any(
             keyword.arg == "wait_time" for keyword in node.keywords
@@ -291,7 +291,7 @@ def _check_call(
         ):
             errors.append(
                 f"{relative}:{node.lineno} calls chatref.parse directly; use "
-                "tgcli.chatref.resolve or tgcli.chatref.resolve_input instead so "
+                "telex.chatref.resolve or telex.chatref.resolve_input instead so "
                 "marked peer ids and preview targets are verified"
             )
         if (
@@ -305,8 +305,8 @@ def _check_call(
             stream = func.value.attr
             errors.append(
                 f"{relative}:{node.lineno} writes directly to sys.{stream}; "
-                "use tgcli.output.emit_json/emit_readable for stdout and "
-                "tgcli.output.note() for stderr"
+                "use telex.output.emit_json/emit_readable for stdout and "
+                "telex.output.note() for stderr"
             )
         if (
             check_exit
@@ -319,12 +319,12 @@ def _check_call(
             target = f"{func.value.id}.{attr}"
             errors.append(
                 f"{relative}:{node.lineno} calls {target}; "
-                "raise a tgcli.errors.TgcliError subclass instead"
+                "raise a telex.errors.TelexError subclass instead"
             )
         if check_raw_client and attr in {"TelegramClient", "SQLiteSession"}:
             errors.append(
                 f"{relative}:{node.lineno} constructs {attr} directly; "
-                "open sessions through tgcli.session or tgcli.authclient"
+                "open sessions through telex.session or telex.authclient"
             )
     elif (
         check_raw_client
@@ -333,7 +333,7 @@ def _check_call(
     ):
         errors.append(
             f"{relative}:{node.lineno} constructs {func.id} directly; "
-            "open sessions through tgcli.session or tgcli.authclient"
+            "open sessions through telex.session or telex.authclient"
         )
 
 
@@ -341,13 +341,13 @@ def _check_try(
     node: ast.Try, relative: str, *, check_abort_guard: bool, errors: list[str]
 ) -> None:
     is_async = _contains_async(node.body)
-    is_tgcli = relative.startswith("src/tgcli/")
+    is_telex = relative.startswith("src/telex/")
     prior_names: set[str] = set()
     for handler in node.handlers:
         names = _handler_names(handler)
         catches_broad = handler.type is None or bool(names & _BROAD_EXCEPTIONS)
         if catches_broad and not _always_reraises(handler):
-            if is_async and is_tgcli:
+            if is_async and is_telex:
                 if check_abort_guard:
                     guarded = (
                         "RUN_ABORTING_ERRORS" in prior_names
@@ -360,8 +360,8 @@ def _check_try(
                     if not guarded:
                         errors.append(
                             f"{relative}:{handler.lineno} swallows Exception in an "
-                            "async block without guarding tgcli.tg_errors."
-                            "RUN_ABORTING_ERRORS or tgcli.tg_errors.NOT_REFUSALS first"
+                            "async block without guarding telex.tg_errors."
+                            "RUN_ABORTING_ERRORS or telex.tg_errors.NOT_REFUSALS first"
                         )
             elif not _handler_observes_error(handler):
                 errors.append(
@@ -374,9 +374,9 @@ def _check_try(
 def _check_file(path: Path, relative: str) -> list[str]:
     tree = ast.parse(path.read_text(), filename=str(path))
     imports = _FileImports(tree)
-    check_state_write = relative != "src/tgcli/atomic.py"
-    check_flood = relative != "src/tgcli/tg_errors.py"
-    check_raw_chatref = relative != "src/tgcli/chatref.py"
+    check_state_write = relative != "src/telex/atomic.py"
+    check_flood = relative != "src/telex/tg_errors.py"
+    check_raw_chatref = relative != "src/telex/chatref.py"
     check_abort_guard = relative not in ABORT_GUARD_ALLOWLIST
     check_stream_write = relative not in STREAM_WRITE_ALLOWLIST
     check_exit = relative not in EXIT_ALLOWLIST
@@ -417,13 +417,13 @@ def _check_file(path: Path, relative: str) -> list[str]:
             if node.attr in FLOOD_CLASSES:
                 errors.append(
                     f"{relative}:{node.lineno} names {node.attr}; catch floods through "
-                    "tgcli.tg_errors.FLOOD_ERRORS"
+                    "telex.tg_errors.FLOOD_ERRORS"
                 )
         elif check_flood and isinstance(node, ast.Name):
             if node.id in FLOOD_CLASSES:
                 errors.append(
                     f"{relative}:{node.lineno} names {node.id}; catch floods through "
-                    "tgcli.tg_errors.FLOOD_ERRORS"
+                    "telex.tg_errors.FLOOD_ERRORS"
                 )
         elif isinstance(node, ast.Try):
             _check_try(
@@ -434,7 +434,7 @@ def _check_file(path: Path, relative: str) -> list[str]:
             if isinstance(exc, ast.Name) and exc.id == "SystemExit":
                 errors.append(
                     f"{relative}:{node.lineno} raises SystemExit; "
-                    "raise a tgcli.errors.TgcliError subclass instead"
+                    "raise a telex.errors.TelexError subclass instead"
                 )
         elif check_exit and isinstance(node, ast.ClassDef):
             for stmt in node.body:
@@ -444,7 +444,7 @@ def _check_file(path: Path, relative: str) -> list[str]:
                 ):
                     errors.append(
                         f"{relative}:{stmt.lineno} defines exit_code outside "
-                        "tgcli.errors; keep all exit codes in tgcli/errors.py"
+                        "telex.errors; keep all exit codes in telex/errors.py"
                     )
     return errors
 

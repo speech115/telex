@@ -1,0 +1,112 @@
+"""The `--timeout` invocation deadline (CONTRACT §1).
+
+Two halves: `armed` holds a SIGALRM backstop over the whole invocation, and
+`run` bounds one network coroutine. Both count plain wall time.
+"""
+
+import contextlib
+import math
+import signal
+import threading
+
+from telex import output
+from telex.errors import CommandTimeoutError, PartialFailure
+
+GRACE = 1.0
+DRAIN_TIMEOUT = 5.0
+_EXPIRED_TASKS: set[object] = set()
+
+
+def expired() -> bool:
+    """Return True when the current asyncio task was cancelled by ``deadline.run``."""
+    import asyncio
+
+    task = asyncio.current_task()
+    return task is not None and task in _EXPIRED_TASKS
+
+
+class AlarmFired(BaseException):
+    """SIGALRM escape: a BaseException so no `except Exception` swallows it."""
+
+
+@contextlib.contextmanager
+def armed(seconds: float | None):
+    """Hold the invocation deadline over the whole body, preflight included.
+
+    asyncio.wait_for covers only the network coroutine; stdin reads etc.
+    would otherwise run with no deadline at all.
+    """
+    if (
+        seconds is None
+        or not math.isfinite(seconds)
+        or seconds <= 0
+        or threading.current_thread() is not threading.main_thread()
+    ):
+        yield
+        return
+
+    def fire(signum, frame):
+        raise AlarmFired
+
+    previous = signal.signal(signal.SIGALRM, fire)
+    signal.setitimer(signal.ITIMER_REAL, seconds + GRACE)
+    try:
+        yield
+    finally:
+        if threading.current_thread() is threading.main_thread():
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+class _Expired(Exception):
+    """The `--timeout` deadline ran out inside `run`.
+
+    Private so that a command's own `TimeoutError` (a script's `wait_for`, a
+    socket timeout) is not mistaken for the invocation deadline.
+    """
+
+
+def run(coro, timeout):
+    """Run one coroutine under `--timeout` as the documented TIMEOUT error."""
+    import asyncio
+
+    from telex import loop
+
+    async def bounded():
+        if timeout is None:
+            return await coro
+        task = asyncio.create_task(coro)
+        done, _ = await asyncio.wait({task}, timeout=timeout)
+        if done:
+            return task.result()
+        if threading.current_thread() is threading.main_thread():
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        done, _ = await asyncio.wait({task}, timeout=GRACE)
+        if done:
+            try:
+                return task.result()
+            except (asyncio.CancelledError, TimeoutError):
+                raise _Expired from None
+        _EXPIRED_TASKS.add(task)
+        try:
+            task.cancel()
+            _, pending = await asyncio.wait({task}, timeout=DRAIN_TIMEOUT)
+            if pending:
+                loop.abandon(task)
+                output.note(
+                    f"deadline: cancelled task did not exit within {DRAIN_TIMEOUT:g}s"
+                )
+            elif not task.cancelled():
+                exc = task.exception()
+                if isinstance(exc, PartialFailure):
+                    raise exc
+        finally:
+            _EXPIRED_TASKS.discard(task)
+        raise _Expired
+
+    try:
+        return loop.run(bounded())
+    except _Expired:
+        raise CommandTimeoutError(
+            f"invocation exceeded the --timeout deadline of {timeout}s"
+        ) from None

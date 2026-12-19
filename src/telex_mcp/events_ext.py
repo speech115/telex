@@ -1,6 +1,6 @@
 """Real-time Telegram push events over MCP (`io.modelcontextprotocol/events`).
 
-Exposes Telegram updates captured by `tgcli`'s `tg-serve --daemon`
+Exposes Telegram updates captured by `telex`'s `tg-serve --daemon`
 (`events.sock` + `events.db`) to ChatGPT / OpenAI Dots and other MCP Events clients.
 
 Wire methods:
@@ -44,7 +44,7 @@ from mcp.shared.exceptions import MCPError
 from mcp_types import INVALID_PARAMS, PaginatedRequestParams, RequestParams
 from pydantic import BaseModel, ConfigDict, Field
 
-from tgcli.state_paths import connect_readonly_sqlite
+from telex.state_paths import connect_readonly_sqlite, state_dir
 
 from . import auth, outbox, skill_catalog, untrusted
 
@@ -201,14 +201,9 @@ def _iso(ts: float) -> str:
     )
 
 
-def tgcli_state_dir() -> Path:
-    raw = os.environ.get("TGCLI_STATE_DIR") or "~/.local/state/tgcli"
-    return Path(raw).expanduser()
-
-
 def events_db_path() -> Path:
     override = os.environ.get("TG_MCP_EVENTS_DB")
-    return Path(override).expanduser() if override else tgcli_state_dir() / "events.db"
+    return Path(override).expanduser() if override else state_dir() / "events.db"
 
 
 def events_socket_path() -> Path:
@@ -216,7 +211,7 @@ def events_socket_path() -> Path:
     return (
         Path(override).expanduser()
         if override
-        else tgcli_state_dir() / "keep" / "events.sock"
+        else state_dir() / "keep" / "events.sock"
     )
 
 
@@ -553,7 +548,7 @@ def read_events_after(
     db_path: Path | None = None,
     include_service: bool = False,
 ) -> list[dict[str, Any]]:
-    """Read stored events with `seq > cursor` from tgcli's SQLite WAL event log."""
+    """Read stored events with `seq > cursor` from telex's SQLite WAL event log."""
     path = db_path or events_db_path()
     if not path.is_file():
         return []
@@ -565,7 +560,7 @@ def read_events_after(
                 (cursor, limit),
             ).fetchall()
     except sqlite3.Error as exc:
-        logger.warning("Failed reading tgcli events.db at %s: %s", path, exc)
+        logger.warning("Failed reading telex events.db at %s: %s", path, exc)
         return []
     return _decode_event_rows(rows, include_service=include_service)
 
@@ -1039,7 +1034,7 @@ async def sweep_once(http_client: httpx2.AsyncClient | None = None) -> int:
 
 
 class EventPump:
-    """Background task that tails `tgcli`'s `events.sock` and sweeps `events.db`."""
+    """Background task that tails `telex`'s `events.sock` and sweeps `events.db`."""
 
     def __init__(self) -> None:
         self._task: asyncio.Task[None] | None = None

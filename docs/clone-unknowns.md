@@ -1,13 +1,13 @@
 # Layer 233 clone fidelity unknowns audit
 
-Primary-source resolution, local Telethon layer 233 wire experiments, and local `tgcli` seam checks for all ten unknown scopes originally separated in `docs/clone-fidelity.md`.
+Primary-source resolution, local Telethon layer 233 wire experiments, and local `telex` seam checks for all ten unknown scopes originally separated in `docs/clone-fidelity.md`.
 
 ## Evidence baseline
 
 - Installed Telethon: `1.46.0`, TL schema layer `233`.
 - Official TDLib primary source: `tdlib/td` commit `ba53e6aefe05047ca11c476bfad519c5d580e7d5` (`td/generate/scheme/td_api.tl`, `td/generate/scheme/telegram_api.tl`, `td/telegram/*.cpp`).
 - Official Telegram Desktop primary source: `telegramdesktop/tdesktop` commit `a963d09456f2ebe9990987e99c0821347fab9e33` (`Telegram/SourceFiles/**`).
-- Local `tgcli` clone code: `src/tgcli/clone/` (`fidelity.py`, `replies.py`, `quotes.py`, `quote_fallback.py`, `send.py`, `sync.py`, `verify.py`).
+- Local `telex` clone code: `src/telex/clone/` (`fidelity.py`, `replies.py`, `quotes.py`, `quote_fallback.py`, `send.py`, `sync.py`, `verify.py`).
 - Automated offline verification: `tests/test_clone_unknowns.py`.
 
 ## Epistemic bar
@@ -17,7 +17,7 @@ When server-side rollout or acceptance behavior cannot be deduced from official 
 
 ## Per-case outcome summary
 
-| # | Scope | Outcome | Ceiling | tgcli | Certainty | Evidence | Priority | Remaining live test |
+| # | Scope | Outcome | Ceiling | telex | Certainty | Evidence | Priority | Remaining live test |
 |---|---|---|---|---|---|---|---|---|
 | 1 | `Channel.in_news` | Resolved | `viewer_state` | `not_applicable` | `proven` | `docs+tl` | `-` | None (viewer-local subscription state) |
 | 2 | `Channel.linked_community_id` | Narrowed, kept unknown | `conditional` | `not_implemented` | `unknown` | `unverified_live` | `-` | Compare only. No community creation or linking. |
@@ -116,11 +116,11 @@ Totals: 8 of 10 scopes (18 of 20 matrix entries) promoted to `proven`; 2 of 10 s
   - `tdlib/td:td/generate/scheme/td_api.tl` (`textQuote` L3895-3907, `inputTextQuote` L3908-3920): regular user clients quote `RichMessage` posts via `quote_rich` (up to 32 allowed inline `RichText` items, total length up to `message_reply_quote_length_max`), ignoring flat `quote_text` when `quote_rich` is non-empty.
   - `tdlib/td:td/telegram/MessageQuote.cpp` (L31-101, L147-178, L216-237): `update_input_reply_to_message` populates `input_reply_to_message->quote_rich_` and `quote_offset_` for user accounts (mutually exclusive with `quote_text_` / `quote_entities_`).
   - `telegramdesktop/tdesktop:Telegram/SourceFiles/data/data_histories.cpp` (L91-111) and `history/history_item_components.cpp` (L494-510): TDesktop sends `Flag::f_quote_rich` from regular user accounts and explicitly documents `"WHY: the server rejects a flat copy of a rich quote, so the flat fields stay empty and replyTo() resends it only as richQuote."`
-- **Local TL wire experiment & `tgcli` seam verification:**
+- **Local TL wire experiment & `telex` seam verification:**
   - `types.MessageReplyHeader(reply_to_msg_id=10, quote=True, quote_offset=7, quote_rich=[TextBold(TextPlain("excerpt"))])` and `types.InputReplyToMessage(reply_to_msg_id=10, quote_offset=7, quote_rich=[...])` round-trip cleanly in 40 bytes on layer 233.
-  - `src/tgcli/clone/replies.py:51-67` accepts `quote_offset` with `quote_rich` when `quote_text is None`, and rejects ambiguous headers that combine `quote_rich` with `quote_text` or `quote_entities`.
-  - `src/tgcli/clone/quotes.py:181,203,275`, `quote_fallback.py:131-143,185-215`, and `verify.py:1047-1064` forward `quote_rich`, render rich excerpts on unreachable foreign fallbacks, strip `quote_rich` on `QUOTE_*` errors, and verify read-back equality.
-- **Verdict:** **Resolved (`proven`, `conditional`, `preserved`, `-`).** Regular user-account support is proven by both TDLib and TDesktop, and local `tgcli` paths match the TDLib/TDesktop mutual-exclusivity and fallback rules.
+  - `src/telex/clone/replies.py:51-67` accepts `quote_offset` with `quote_rich` when `quote_text is None`, and rejects ambiguous headers that combine `quote_rich` with `quote_text` or `quote_entities`.
+  - `src/telex/clone/quotes.py:181,203,275`, `quote_fallback.py:131-143,185-215`, and `verify.py:1047-1064` forward `quote_rich`, render rich excerpts on unreachable foreign fallbacks, strip `quote_rich` on `QUOTE_*` errors, and verify read-back equality.
+- **Verdict:** **Resolved (`proven`, `conditional`, `preserved`, `-`).** Regular user-account support is proven by both TDLib and TDesktop, and local `telex` paths match the TDLib/TDesktop mutual-exclusivity and fallback rules.
 - **Remaining live test (parity check):** Send `InputReplyToMessage(reply_to_msg_id=dest_rich_id, quote_rich=[TextBold(TextPlain(...))], quote_offset=...)` from a user account to a cloned `RichMessage` post and verify read-back equality.
 
 ### 8. `MessageMedia.MessageMediaWidget` (and all 10 fields)
@@ -133,7 +133,7 @@ Totals: 8 of 10 scopes (18 of 20 matrix entries) promoted to `proven`; 2 of 10 s
     - L7053-7082 (`can_forward_message_content`): returns `false` when `is_copy=true` (`drop_author=True` / `ServerCopy`), returns `true` when `is_copy=false` (`ForwardMessagesRequest(drop_author=False)`).
     - L11080-11095 (`dup_message_content`): on `MessageContentDupType::Forward`, preserves `width`, `height`, `payload` (zlib-compressed HTML), `public_data`, `public_data_hash`, and `widget_id`, while clearing `chat_data` and setting `is_copy=true`, `can_query=false`, `background_query=false`.
   - `telegramdesktop/tdesktop:Telegram/SourceFiles/tgw/tgw_media.cpp` (L101-124, L187-240): independently confirms all 10 fields and `WidgetMedia::forceForwardedInfo() == true` (cannot drop forward author).
-- **Local TL wire experiment & `tgcli` seam findings:**
+- **Local TL wire experiment & `telex` seam findings:**
   - `types.MessageMediaWidget` (`0x2238f214`, all 10 fields with zlib-compressed HTML `payload`, 68 bytes), `types.InputMediaWidget` (`0x44f6c04e`, 48 bytes), and `types.InputMediaWidgetId` (`0x7c855cb5`, 24 bytes) round-trip cleanly on layer 233.
   - The clone attempts a native forward with attribution for eligible widgets. The readback checks dimensions, payload, public data, its hash and widget ID. Chat state and query permissions can reset. A refused forward falls back to a marked snapshot without private data.
 - **Verdict** Conditional support with offline verification. See `tests/test_clone_interactive_forward.py`. Real server parity is pending.
@@ -145,10 +145,10 @@ Totals: 8 of 10 scopes (18 of 20 matrix entries) promoted to `proven`; 2 of 10 s
 - **Primary-source evidence:**
   - `tdlib/td:td/telegram/MessageEntity.cpp` (`match_ton_addresses` L644-671, `get_continuous_entities_mask` L1544-1553, `get_user_entities_mask` L1560-1564, `get_input_message_entities` L4827-4884) and `td_api.tl` (L974, L6854-6855): proves `MessageEntityTonAddress` is an auto-parsed non-user entity (same family as `Mention`, `Hashtag`, `BotCommand`, `Url`, `Email`, `Phone`, `Cashtag`, `BankCard`) that TDLib strips before sending (`!is_user_entity`) and matches from text via `TonWalletManager::check_ton_address`.
   - `telegramdesktop/tdesktop:Telegram/SourceFiles/api/api_text_entities.cpp` (L230-232, L300-315, L343-345): `EntitiesToMTP(..., ConvertOption::SkipLocal)` likewise strips `EntityType::TonAddress` on outgoing sends.
-- **Local TL wire experiment & `tgcli` seam findings:**
+- **Local TL wire experiment & `telex` seam findings:**
   - `types.MessageEntityTonAddress(offset=4, length=48)` (`0xfdabbfcd`, 12 bytes) and `functions.messages.SendMessageRequest(..., entities=[MessageEntityTonAddress(...)])` (112 bytes) round-trip cleanly on layer 233.
   - The sender currently passes the entity through. Verification checks both missing and extra TON spans and their UTF-16 offsets, including text following emoji.
-- **Verdict:** **Narrowed to `Ceiling.NATIVE`, kept `unknown` (`unverified_live`, `preserved`, `-`).** Because neither TDLib nor TDesktop ever sends explicit `MessageEntityTonAddress` on outgoing requests, client source proves `Ceiling.NATIVE` (via text auto-parsing) but cannot prove whether Telegram's live servers silently ignore vs reject the explicit outgoing entity that `tgcli` currently transmits.
+- **Verdict:** **Narrowed to `Ceiling.NATIVE`, kept `unknown` (`unverified_live`, `preserved`, `-`).** Because neither TDLib nor TDesktop ever sends explicit `MessageEntityTonAddress` on outgoing requests, client source proves `Ceiling.NATIVE` (via text auto-parsing) but cannot prove whether Telegram's live servers silently ignore vs reject the explicit outgoing entity that `telex` currently transmits.
 - **Remaining live check** One message in Saved Messages after synchronization and cooldown, containing both an explicitly marked neutral example and an unmarked control. Delete only the test message. This cannot establish behavior in every peer type.
 
 ### 10. `MessageAction.MessageActionChangeCommunity`

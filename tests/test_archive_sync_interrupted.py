@@ -9,6 +9,7 @@ from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 from telethon.tl.types.updates import DifferenceEmpty, DifferenceSlice, State
 
+from telex.cli import main
 from tests.conftest import FakeClient, make_session_fake
 from tests.fakes.archive import (
     archive_dialog,
@@ -18,7 +19,6 @@ from tests.fakes.archive import (
     open_archive,
 )
 from tests.fakes.clone import SAMPLE
-from tgcli.cli import main
 
 DAY = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -48,8 +48,8 @@ def test_an_edit_read_before_a_failure_is_stored_and_not_read_again(
     tmp_path, monkeypatch, capsys, failure, code
 ):
     (tmp_path / "config.toml").write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(tmp_path / "config.toml"))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("TELEX_CONFIG", str(tmp_path / "config.toml"))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path / "state"))
     user = archive_user()
     asked: list[int] = []
     answers: dict[int, object] = {}

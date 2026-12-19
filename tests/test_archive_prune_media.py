@@ -7,16 +7,16 @@ from pathlib import Path
 
 import pytest
 
-from tgcli.archive import (
+from telex.archive import (
     media as media_mod,
     preflight,
     store as store_mod,
     sync as sync_mod,
 )
-from tgcli.commands import archive as archive_cmd
-from tgcli.config import Config
-from tgcli.errors import ConfigError, PolicyError
-from tgcli.parser import build_parser
+from telex.commands import archive as archive_cmd
+from telex.config import Config
+from telex.errors import ConfigError, PolicyError
+from telex.parser import build_parser
 
 
 def _seed_msg(conn, peer_id: int, msg_id: int, date_iso: str) -> None:
@@ -211,7 +211,7 @@ def test_prune_media_preflight_bounds():
     with pytest.raises(PolicyError, match="non-negative"):
         preflight.prepare_prune_media(args_neg)
 
-    from tgcli.registry import COMMANDS
+    from telex.registry import COMMANDS
 
     spec = COMMANDS["archive prune-media"]
     assert spec.gated(args) is True

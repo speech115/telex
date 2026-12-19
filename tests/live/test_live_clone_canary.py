@@ -2,10 +2,10 @@
 
 Run explicitly:
 
-    TGCLI_LIVE_CLONE_CANARY=1 .venv/bin/pytest tests/live/test_live_clone_canary.py -q
+    TELEX_LIVE_CLONE_CANARY=1 .venv/bin/pytest tests/live/test_live_clone_canary.py -q
 
 Uses `main` (Premium) and `teamsyncsage` (non-Premium) by default; never touches
-`recklessou`. Runs strictly read-only (`TGCLI_READONLY=1`) unless write tests are
+`recklessou`. Runs strictly read-only (`TELEX_READONLY=1`) unless write tests are
 explicitly requested.
 """
 
@@ -19,24 +19,24 @@ from pathlib import Path
 
 import pytest
 
-from tgcli.clone import capabilities
-from tgcli.config import load_config, resolve_account
-from tgcli.session import client as open_client
+from telex.clone import capabilities
+from telex.config import load_config, resolve_account
+from telex.session import client as open_client
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("TGCLI_LIVE_CLONE_CANARY") != "1",
-    reason="live clone canary is opt-in (TGCLI_LIVE_CLONE_CANARY=1)",
+    os.environ.get("TELEX_LIVE_CLONE_CANARY") != "1",
+    reason="live clone canary is opt-in (TELEX_LIVE_CLONE_CANARY=1)",
 )
 
-PREMIUM_ACCOUNT = os.environ.get("TGCLI_CANARY_PREMIUM", "main")
-FREE_ACCOUNT = os.environ.get("TGCLI_CANARY_FREE", "teamsyncsage")
+PREMIUM_ACCOUNT = os.environ.get("TELEX_CANARY_PREMIUM", "main")
+FREE_ACCOUNT = os.environ.get("TELEX_CANARY_FREE", "teamsyncsage")
 
 
 def _run_tg(account: str, *argv: str) -> subprocess.CompletedProcess[str]:
     assert account != "recklessou", "recklessou must never be used for canary tests"
     env = os.environ.copy()
-    env.pop("TGCLI_STATE_DIR", None)
-    env["TGCLI_READONLY"] = "1"
+    env.pop("TELEX_STATE_DIR", None)
+    env["TELEX_READONLY"] = "1"
     return subprocess.run(
         [Path(sys.executable).with_name("tg"), "--account", account, *argv],
         capture_output=True,
@@ -48,7 +48,7 @@ def _run_tg(account: str, *argv: str) -> subprocess.CompletedProcess[str]:
 
 @pytest.mark.asyncio
 async def test_live_capabilities_match_premium_and_non_premium_accounts(monkeypatch):
-    monkeypatch.delenv("TGCLI_STATE_DIR", raising=False)
+    monkeypatch.delenv("TELEX_STATE_DIR", raising=False)
     cfg = load_config()
     for alias, expected_premium in (
         (PREMIUM_ACCOUNT, True),

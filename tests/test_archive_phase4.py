@@ -9,13 +9,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from tgcli.archive import (
+from telex.archive import (
     explore as explore_module,
     media as media_module,
     store,
     transcribe as transcribe_module,
 )
-from tgcli.errors import PolicyError
+from telex.errors import PolicyError
 
 
 def _payload(message_id: int, text: str, *, media_kind: str = "voice") -> dict:
@@ -261,7 +261,7 @@ def test_archive_connect_issues_busy_timeout_pragma(tmp_path, monkeypatch):
         conn.set_trace_callback(statements.append)
         return conn
 
-    monkeypatch.setattr("tgcli.archive.schema.sqlite3.connect", traced_connect)
+    monkeypatch.setattr("telex.archive.schema.sqlite3.connect", traced_connect)
     conn = store.connect(tmp_path / "archive.db")
     conn.close()
 
@@ -269,7 +269,7 @@ def test_archive_connect_issues_busy_timeout_pragma(tmp_path, monkeypatch):
 
 
 def test_peers_resolve_prefers_explicit_scope_over_sync_state(tmp_path):
-    from tgcli.archive import peers as peers_mod, search as search_mod
+    from telex.archive import peers as peers_mod, search as search_mod
 
     conn = store.connect(tmp_path / "archive.db")
     try:
@@ -328,7 +328,7 @@ def test_peers_resolve_prefers_explicit_scope_over_sync_state(tmp_path):
 
 
 def test_explore_search_rowid_join_date_rank_and_drifted_fts_fallback(tmp_path):
-    from tgcli.archive import explore
+    from telex.archive import explore
 
     conn = _connection(tmp_path)
     try:
@@ -416,7 +416,7 @@ def test_explore_search_rowid_join_date_rank_and_drifted_fts_fallback(tmp_path):
     finally:
         conn.close()
 
-    from tgcli.archive import schema as schema_mod
+    from telex.archive import schema as schema_mod
 
     reopened = store.connect(tmp_path / "archive.db", verify=True)
     try:

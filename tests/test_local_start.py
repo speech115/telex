@@ -40,12 +40,12 @@ WITHOUT_TELETHON = textwrap.dedent(
                 chain = [
                     f"{frame.filename.rsplit('/src/', 1)[-1]}:{frame.lineno}"
                     for frame in traceback.extract_stack()
-                    if "/tgcli/" in frame.filename
+                    if "/telex/" in frame.filename
                 ]
                 raise ImportError(f"{name} imported via {' <- '.join(chain[::-1])}")
 
     sys.meta_path.insert(0, Refuse())
-    from tgcli.keep import entrypoint
+    from telex.keep import entrypoint
 
     sys.argv = ["tg", *sys.argv[1:]]
     entrypoint()
@@ -69,13 +69,13 @@ LOCAL = [
 def archive(tmp_path, monkeypatch):
     path = tmp_path / "config.toml"
     path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
+    monkeypatch.setenv("TELEX_CONFIG", str(path))
     state = tmp_path / "state"
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(state))
     (state / "sessions").mkdir(parents=True, exist_ok=True)
     (state / "sessions" / "main.session").write_bytes(b"x")
     seed_search_corpus(monkeypatch)
-    return {**os.environ, "TGCLI_READONLY": "1", "TGCLI_KEEP": "0"}
+    return {**os.environ, "TELEX_READONLY": "1", "TELEX_KEEP": "0"}
 
 
 @pytest.mark.parametrize("argv", LOCAL, ids=" ".join)

@@ -1,8 +1,8 @@
 import pytest
 from telethon.tl import types
 
-from tgcli.confirm import confirmed_ids
-from tgcli.errors import PolicyError
+from telex.confirm import confirmed_ids
+from telex.errors import PolicyError
 
 
 def test_confirmed_ids_accepts_short_sent_message():

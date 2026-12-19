@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from telex.archive import store as store_mod
+from telex.cli import main
 from tests.conftest import make_session_fake
 from tests.fakes.archive import (
     archive_client,
@@ -15,8 +17,6 @@ from tests.fakes.archive import (
     open_archive,
     seed_search_corpus,
 )
-from tgcli.archive import store as store_mod
-from tgcli.cli import main
 
 pytestmark = pytest.mark.real_sqlite
 
@@ -36,8 +36,8 @@ def _seed_fresh_archive(tmp_path, monkeypatch, *, age_seconds: int = 5):
     state = tmp_path / "state"
     (state / "sessions").mkdir(parents=True)
     (state / "sessions" / "main.session").write_bytes(b"x")
-    monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    monkeypatch.setenv("TELEX_CONFIG", str(cfg))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(state))
     seed_search_corpus(monkeypatch)
     with open_archive() as conn:
         synced_at = (datetime.now(UTC) - timedelta(seconds=age_seconds)).isoformat()
@@ -157,9 +157,9 @@ def test_live_push_updates_cached_dialog_timestamp_and_unread(
 ):
     from telethon.tl import types
 
+    from telex.archive import changes_cursor, live_push
+    from telex.archive.changes_cursor import ChangesCursor
     from tests.fakes.archive import archive_dialog
-    from tgcli.archive import changes_cursor, live_push
-    from tgcli.archive.changes_cursor import ChangesCursor
 
     _seed_fresh_archive(tmp_path, monkeypatch, age_seconds=5)
     capsys.readouterr()
@@ -196,8 +196,8 @@ def test_live_push_updates_cached_dialog_timestamp_and_unread(
 def test_live_listener_keeps_archive_and_dialogs_fresh_beyond_120s(
     tmp_path, monkeypatch, capsys, run_json
 ):
+    from telex import keep
     from tests.fakes.archive import archive_dialog
-    from tgcli import keep
 
     _seed_fresh_archive(tmp_path, monkeypatch, age_seconds=5)
     capsys.readouterr()
@@ -234,9 +234,9 @@ def test_short_message_push_writes_archive_and_read_inbox_clears_unread(
 ):
     from telethon.tl import types
 
+    from telex.archive import changes_cursor, live_push
+    from telex.archive.changes_cursor import ChangesCursor
     from tests.fakes.archive import archive_dialog
-    from tgcli.archive import changes_cursor, live_push
-    from tgcli.archive.changes_cursor import ChangesCursor
 
     _seed_fresh_archive(tmp_path, monkeypatch, age_seconds=5)
     capsys.readouterr()
@@ -283,7 +283,7 @@ def test_short_message_push_writes_archive_and_read_inbox_clears_unread(
 
 
 def test_fast_read_miss_calls_try_command_once(tmp_path, monkeypatch, capsys):
-    from tgcli.archive import fast_read
+    from telex.archive import fast_read
 
     _seed_fresh_archive(tmp_path, monkeypatch, age_seconds=5)
     capsys.readouterr()

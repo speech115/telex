@@ -10,10 +10,10 @@ import json
 
 import pytest
 
+from telex.cli import main
 from tests.conftest import FakeClient, make_session_fake, ns
 from tests.fakes.archive import seed_search_corpus
 from tests.fakes.snapshot import assert_snapshot
-from tgcli.cli import main
 
 CONFIG = """
 default_account = "main"
@@ -34,7 +34,7 @@ WHEN = dt.datetime(2026, 7, 6, 10, 0, tzinfo=dt.UTC)
 def config_env(tmp_path, monkeypatch):
     path = tmp_path / "config.toml"
     path.write_text(CONFIG)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
+    monkeypatch.setenv("TELEX_CONFIG", str(path))
 
 
 def message(message_id, text, *, minutes=0):

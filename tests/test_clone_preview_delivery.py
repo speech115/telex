@@ -4,11 +4,11 @@ import pytest
 from telethon import errors
 from telethon.tl import functions as f, types as t
 
+from telex.clone import state
 from tests.conftest import make_session_fake
 from tests.fakes.clone import message, seed_clone
 from tests.test_cli_clone_verify import _real_doc, _real_photo, _verify
 from tests.test_clone_interactive_forward import InteractiveClient
-from tgcli.clone import state
 
 
 def preview():

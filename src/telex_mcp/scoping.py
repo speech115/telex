@@ -23,9 +23,9 @@ from mcp.types import ToolAnnotations
 from mcp_types import INVALID_PARAMS
 from pydantic import ConfigDict, create_model
 
-from tgcli import config as tg_config
-from tgcli.errors import ConfigError
-from tgcli.state_paths import state_dir
+from telex import config as tg_config
+from telex.errors import ConfigError
+from telex.state_paths import state_dir
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +118,7 @@ def _load_tg_config() -> tg_config.Config | None:
     try:
         return tg_config.load_config()
     except (ConfigError, OSError, ValueError) as exc:
-        logger.debug("tgcli config unavailable during feature detection: %s", exc)
+        logger.debug("telex config unavailable during feature detection: %s", exc)
         return None
 
 
@@ -162,8 +162,8 @@ def detect_features() -> ServerFeatures:
         os.environ.get("TG_MCP_ARCHIVE"),
         os.environ.get("TG_MCP_CLONE"),
         os.environ.get("TG_MCP_MULTI_ACCOUNT"),
-        os.environ.get("TGCLI_CONFIG"),
-        os.environ.get("TGCLI_STATE_DIR"),
+        str(tg_config.default_config_path()),
+        str(state_dir()),
     )
     now = time.monotonic()
     if (
@@ -430,7 +430,7 @@ def build_instructions(
 ) -> str:
     """Generate concise server instructions mentioning only enabled tools."""
     parts: list[str] = [
-        "Telex — personal Telegram connector (powered by tgcli).",
+        "Telex — personal Telegram connector.",
     ]
 
     chat_tools = [

@@ -11,11 +11,11 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex import safety
+from telex.cli import main
+from telex.clone import state
 from tests.conftest import SAMPLE_CONFIG as SAMPLE, make_session_fake
 from tests.fakes.clone_init import CloneInitClient, channel
-from tgcli import safety
-from tgcli.cli import main
-from tgcli.clone import state
 
 
 def user(user_id=123, *, first_name="Alex", last_name="Smith", bot=False):
@@ -44,11 +44,11 @@ def linked_group(group_id=777, title="Source chat"):
     return channel(group_id, title, broadcast=False, megagroup=True, forum=False)
 
 
-@pytest.mark.parametrize("flag", ["--readonly", "TGCLI_READONLY", "TGCLI_NO_SEND"])
+@pytest.mark.parametrize("flag", ["--readonly", "TELEX_READONLY", "TELEX_NO_SEND"])
 def test_clone_init_is_blocked_by_mutation_gates(config_env, monkeypatch, capsys, flag):
     client = CloneInitClient()
     make_session_fake(monkeypatch, client)
-    if flag.startswith("TGCLI_"):
+    if flag.startswith("TELEX_"):
         monkeypatch.setenv(flag, "1")
         argv = ["clone", "init", "@source", "--json"]
     else:
@@ -317,7 +317,7 @@ def test_clone_init_adopts_half_created_marker_channel(
     clone_state = state.CloneState.new(
         account_user_id=42, source_peer_id=123, source_title="Source channel"
     )
-    clone_state.creation_marker = f"tgcli-clone-{clone_state.clone_id[:12]}"
+    clone_state.creation_marker = f"telex-clone-{clone_state.clone_id[:12]}"
     state.save(clone_state)
     client = CloneInitClient()
     client.destination = channel(999, clone_state.creation_marker, creator=True)
@@ -342,7 +342,7 @@ def test_clone_init_blocks_multiple_marker_matches_without_mutation(
     clone_state = state.CloneState.new(
         account_user_id=42, source_peer_id=123, source_title="Source channel"
     )
-    clone_state.creation_marker = f"tgcli-clone-{clone_state.clone_id[:12]}"
+    clone_state.creation_marker = f"telex-clone-{clone_state.clone_id[:12]}"
     state.save(clone_state)
 
     class MultipleMarkersClient(CloneInitClient):
@@ -404,7 +404,7 @@ def test_plain_reinit_keeps_posts_only_clone_with_copied_posts(
     clone_state = state.CloneState.new(
         account_user_id=42, source_peer_id=123, source_title="Source channel"
     )
-    clone_state.creation_marker = f"tgcli-clone-{clone_state.clone_id[:12]}"
+    clone_state.creation_marker = f"telex-clone-{clone_state.clone_id[:12]}"
     clone_state.destination_peer_id = 999
     clone_state.comments = marker
     if marker == "unavailable":
@@ -445,7 +445,7 @@ def test_reinit_while_source_unlinked_keeps_copied_comments_loadable(
     clone_state = state.CloneState.new(
         account_user_id=42, source_peer_id=123, source_title="Source channel"
     )
-    clone_state.creation_marker = f"tgcli-clone-{clone_state.clone_id[:12]}"
+    clone_state.creation_marker = f"telex-clone-{clone_state.clone_id[:12]}"
     clone_state.destination_peer_id = 999
     clone_state.comments = "enabled"
     clone_state.discussion_source_peer_id = 777
@@ -486,7 +486,7 @@ def test_reinit_with_unreadable_group_after_copied_comments_stays_loadable(
     clone_state = state.CloneState.new(
         account_user_id=42, source_peer_id=123, source_title="Source channel"
     )
-    clone_state.creation_marker = f"tgcli-clone-{clone_state.clone_id[:12]}"
+    clone_state.creation_marker = f"telex-clone-{clone_state.clone_id[:12]}"
     clone_state.destination_peer_id = 999
     clone_state.comments = "enabled"
     clone_state.discussion_source_peer_id = 777
@@ -528,7 +528,7 @@ def test_plain_reinit_upgrades_unavailable_clone_with_no_copied_posts(
 
 
 def test_clone_init_mutes_created_peers_forever(config_env, monkeypatch, run_json):
-    from tgcli.clone.ergonomics import MUTE_FOREVER_UNTIL
+    from telex.clone.ergonomics import MUTE_FOREVER_UNTIL
 
     client = CloneInitClient()
     client.linked = linked_group()
@@ -555,7 +555,7 @@ def test_clone_init_mutes_created_peers_forever(config_env, monkeypatch, run_jso
 
 
 def test_clone_init_skips_mute_when_already_forever(config_env, monkeypatch, capsys):
-    from tgcli.clone.ergonomics import MUTE_FOREVER_UNTIL
+    from telex.clone.ergonomics import MUTE_FOREVER_UNTIL
 
     client = CloneInitClient()
     client.notify_mute_until = {999: MUTE_FOREVER_UNTIL}
@@ -709,7 +709,7 @@ def test_clone_init_no_comments_over_paused_comments_is_policy_error(
     clone_state = state.CloneState.new(
         account_user_id=42, source_peer_id=123, source_title="Source channel"
     )
-    clone_state.creation_marker = f"tgcli-clone-{clone_state.clone_id[:12]}"
+    clone_state.creation_marker = f"telex-clone-{clone_state.clone_id[:12]}"
     clone_state.destination_peer_id = 999
     clone_state.comments = "none"
     clone_state.discussion_source_peer_id = 777
@@ -737,7 +737,7 @@ def test_init_rejects_a_discussion_marker_matching_multiple_groups(
     clone_state = state.CloneState.new(
         account_user_id=42, source_peer_id=123, source_title="Source channel"
     )
-    clone_state.creation_marker = f"tgcli-clone-{clone_state.clone_id[:12]}"
+    clone_state.creation_marker = f"telex-clone-{clone_state.clone_id[:12]}"
     clone_state.destination_peer_id = 999
     state.save(clone_state)
     marker = f"{clone_state.creation_marker}-discussion"
@@ -836,7 +836,7 @@ def test_clone_init_replace_then_retry_resumes_its_own_destination(
         old = state.CloneState.new(
             account_user_id=42, source_peer_id=123, source_title="Source channel"
         )
-        old.creation_marker = f"tgcli-clone-{cid[:12]}-old"
+        old.creation_marker = f"telex-clone-{cid[:12]}-old"
         old.destination_peer_id = 555
         state.save(old)
     elif previous == "unreadable":
@@ -916,9 +916,9 @@ class CloneInitReplaceMachine(RuleBasedStateMachine):
         self.directory = tempfile.TemporaryDirectory()
         root = Path(self.directory.name)
         (root / "config.toml").write_text(SAMPLE)
-        self.patch.setenv("TGCLI_CONFIG", str(root / "config.toml"))
-        self.patch.setenv("TGCLI_STATE_DIR", str(root / "state"))
-        self.patch.delenv("TGCLI_READONLY", raising=False)
+        self.patch.setenv("TELEX_CONFIG", str(root / "config.toml"))
+        self.patch.setenv("TELEX_STATE_DIR", str(root / "state"))
+        self.patch.delenv("TELEX_READONLY", raising=False)
         self.client = _FlakyTitles()
         make_session_fake(self.patch, self.client)
 
@@ -978,11 +978,11 @@ def test_planted_peer_refusal_on_clone_init_and_resume(
         root = Path(d)
         (root / "config.toml").write_text(SAMPLE)
         patch = pytest.MonkeyPatch()
-        patch.setenv("TGCLI_CONFIG", str(root / "config.toml"))
-        patch.setenv("TGCLI_STATE_DIR", str(root / "state"))
-        patch.delenv("TGCLI_READONLY", raising=False)
+        patch.setenv("TELEX_CONFIG", str(root / "config.toml"))
+        patch.setenv("TELEX_STATE_DIR", str(root / "state"))
+        patch.delenv("TELEX_READONLY", raising=False)
         try:
-            marker = f"tgcli-clone-{state.clone_id(42, 123, 'broadcast')[:12]}-secret"
+            marker = f"telex-clone-{state.clone_id(42, 123, 'broadcast')[:12]}-secret"
             planted = [
                 SimpleNamespace(
                     entity=types.Channel(
@@ -1067,7 +1067,7 @@ def test_clone_init_ergonomics_does_not_swallow_flood_or_dead_session(
                 raise error
             return await super().__call__(request)
 
-    monkeypatch.delenv("TGCLI_READONLY", raising=False)
+    monkeypatch.delenv("TELEX_READONLY", raising=False)
     client = FailingErgonomics()
     make_session_fake(monkeypatch, client)
 

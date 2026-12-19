@@ -7,11 +7,11 @@ import time
 
 import pytest
 
+from telex import keep, serve, session
+from telex.config import Account
+from telex.errors import PolicyError
 from tests.conftest import ns, short_env
 from tests.fakes.connecting import ConnectingClient, install
-from tgcli import keep, serve, session
-from tgcli.config import Account
-from tgcli.errors import PolicyError
 
 pytestmark = pytest.mark.macos_os
 
@@ -98,7 +98,7 @@ def started(monkeypatch):
 def request(argv: list[str], **extra) -> dict:
     return {
         "argv": argv,
-        "env": keep.tgcli_env(),
+        "env": keep.telex_env(),
         "fingerprint": keep.fingerprint(),
         **extra,
     }
@@ -218,7 +218,7 @@ def test_a_keeper_refuses_what_is_not_a_kept_read_for_its_session(
         request(["--json", "run", "-"]),
         request(["--json", "--account", "other", "dialogs"]),
         request(["--json", "--session-role", "job", "dialogs"]),
-        request(["--json", "dialogs"], env={**keep.tgcli_env(), "TGCLI_CONFIG": "/x"}),
+        request(["--json", "dialogs"], env={**keep.telex_env(), "TELEX_CONFIG": "/x"}),
         request(["--json", "dialogs"], env={"PATH": "/bin"}),
         request(["--json", "no-such-command"]),
         {**request([]), "argv": "dialogs"},
@@ -235,12 +235,12 @@ def test_a_request_runs_under_its_callers_environment(env, monkeypatch, started)
     install(monkeypatch, ConnectingClient(dialogs=[dialog("Alice", 1)]))
     keeper = Keeper().start()
     started.append(keeper)
-    caller = {**keep.tgcli_env(), "TGCLI_ACCOUNT": "other"}
+    caller = {**keep.telex_env(), "TELEX_ACCOUNT": "other"}
 
     theirs = keep.ask("main", request(["--json", "dialogs"], env=caller))
     ours = keep.ask("main", request(["--json", "dialogs"]))
 
-    assert theirs == {"declined": True}, "TGCLI_ACCOUNT chose another session"
+    assert theirs == {"declined": True}, "TELEX_ACCOUNT chose another session"
     assert ours["exit_code"] == 0, "the caller's variables did not stay behind"
 
 
@@ -389,9 +389,9 @@ def test_only_one_keeper_holds_a_session(env, monkeypatch, started):
     assert serve.keep("main", None, 30.0) == serve.KEEP_BUSY
 
 
-def test_tgcli_keep_zero_turns_the_keeper_off(env, monkeypatch, started):
+def test_telex_keep_zero_turns_the_keeper_off(env, monkeypatch, started):
     install(monkeypatch, ConnectingClient())
-    monkeypatch.setenv("TGCLI_KEEP", "0")
+    monkeypatch.setenv("TELEX_KEEP", "0")
 
     assert keep.try_kept(["--json", "dialogs"]) is None
     assert started == []
@@ -495,11 +495,11 @@ def test_keep_lazy_auto_update_runs_once_and_throttles(env, monkeypatch):
     updater.write_text(f"#!/bin/sh\necho ran >> {marker}\n")
     updater.chmod(0o755)
 
-    monkeypatch.setenv("TGCLI_AUTO_UPDATE", "0")
+    monkeypatch.setenv("TELEX_AUTO_UPDATE", "0")
     keep._maybe_auto_update()
     assert not (state / "auto-update.stamp").exists()
 
-    monkeypatch.delenv("TGCLI_AUTO_UPDATE")
+    monkeypatch.delenv("TELEX_AUTO_UPDATE")
     keep._maybe_auto_update()
     assert (state / "auto-update.stamp").exists()
     keep._maybe_auto_update()

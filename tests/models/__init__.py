@@ -1,1 +1,1 @@
-"""Formal explicit-state models for tgcli's concurrent state machines."""
+"""Formal explicit-state models for telex's concurrent state machines."""

@@ -5,9 +5,9 @@ from __future__ import annotations
 import datetime as dt
 import json
 
+from telex import cli
+from telex.archive import dialogs_cache, fast_read, store as store_mod
 from tests.fakes.archive import open_archive, seed_search_corpus
-from tgcli import cli
-from tgcli.archive import dialogs_cache, fast_read, store as store_mod
 
 
 def _fresh_sync(conn, *, pending_catchups: list[int] | None = None) -> None:
@@ -150,7 +150,7 @@ def test_fast_read_falls_back_when_after_id_predates_oldest_with_more(
 def test_fast_read_try_dialogs_does_not_short_page_when_denied_peer_in_top(
     config_env, monkeypatch
 ):
-    monkeypatch.delenv("TGCLI_READONLY", raising=False)
+    monkeypatch.delenv("TELEX_READONLY", raising=False)
     seed_search_corpus(monkeypatch)
     with open_archive() as conn:
         _fresh_sync(conn)

@@ -20,8 +20,8 @@ from hypothesis import given, settings, strategies as st
 from telethon import utils as telethon_utils
 from telethon.tl import types
 
-from tgcli.clone import attribution, batching, legs, lookup, reforward, state, transport
-from tgcli.errors import PolicyError
+from telex.clone import attribution, batching, legs, lookup, reforward, state, transport
+from telex.errors import PolicyError
 
 DATE = datetime(2026, 7, 25, 13, 55, tzinfo=UTC)
 TEXTS = st.sampled_from(["body", "body ", "Body", "", "тело 😀"])
@@ -439,7 +439,7 @@ def test_clone_status_survives_arbitrary_corrupt_slot_files(garbage):
     import tempfile
     from pathlib import Path
 
-    from tgcli.clone import statedb
+    from telex.clone import statedb
 
     with tempfile.TemporaryDirectory() as d:
         root = Path(d)

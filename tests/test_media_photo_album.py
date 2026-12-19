@@ -8,16 +8,16 @@ from types import SimpleNamespace
 from telethon import utils as telethon_utils
 from telethon.tl import types
 
+from telex.cli import main
+from telex.state_paths import state_dir
 from tests.conftest import SAMPLE_CONFIG as SAMPLE, FakeClient, make_session_fake, ns
-from tgcli.cli import main
-from tgcli.state_paths import state_dir
 
 
 def _config_env(tmp_path, monkeypatch):
     cfg = tmp_path / "config.toml"
     cfg.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("TELEX_CONFIG", str(cfg))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path / "state"))
 
 
 def _progressive_photo_message(
@@ -185,7 +185,7 @@ def test_checkpoint_lock_verifies_inode_after_flock(tmp_path, monkeypatch):
 
     import pytest
 
-    from tgcli.transfer import DownloadBusyError, checkpoint_lock
+    from telex.transfer import DownloadBusyError, checkpoint_lock
 
     state_path = tmp_path / "dl" / "item.json"
     lock_path = state_path.with_suffix(".lock")
@@ -214,7 +214,7 @@ def test_checkpoint_lock_verifies_inode_after_flock(tmp_path, monkeypatch):
 async def test_private_channel_album_downloads_by_channel_id_not_chat(
     tmp_path, monkeypatch
 ):
-    from tgcli.commands import media as media_cmd, media_bulk
+    from telex.commands import media as media_cmd, media_bulk
 
     msgs = [
         _progressive_photo_message(7, grouped_id=5),

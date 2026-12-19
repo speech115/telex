@@ -2,8 +2,8 @@ import json
 
 from telethon.tl import functions
 
+from telex.cli import main
 from tests.conftest import FakeClient, make_session_fake, ns
-from tgcli.cli import main
 
 
 def test_resolve_bot_reports_bot_type(config_env, monkeypatch, run_json):

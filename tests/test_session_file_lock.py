@@ -5,9 +5,9 @@ import time
 
 import pytest
 
-from tgcli import pace, session, state_paths
-from tgcli.config import Account
-from tgcli.errors import ConfigError
+from telex import pace, session, state_paths
+from telex.config import Account
+from telex.errors import ConfigError
 
 pytestmark = pytest.mark.macos_os
 
@@ -16,7 +16,7 @@ ACCOUNT = Account(alias="t", api_id=1, api_hash="h", session="t")
 
 @pytest.fixture
 def state(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     state_paths.ensure_state_dir("sessions")
     return tmp_path
 

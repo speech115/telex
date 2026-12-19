@@ -11,6 +11,9 @@ import pytest
 from telethon.tl import functions, types
 from telethon.tl.types.updates import ChannelDifference
 
+from telex import serve
+from telex.cli import main
+from telex.clone import state
 from tests.conftest import make_session_fake
 from tests.fakes.clone import (
     CloneReuploadClient,
@@ -19,9 +22,6 @@ from tests.fakes.clone import (
     poll_media,
     seed_clone,
 )
-from tgcli import serve
-from tgcli.cli import main
-from tgcli.clone import state
 
 
 class CdcClient(CloneReuploadClient):
@@ -351,7 +351,7 @@ def test_listener_watches_discussion_peer_and_syncs_only_dirty_source(
 def test_mirror_deletes_removes_tail_mapping_so_next_sync_does_not_brick(
     config_env, monkeypatch, capsys
 ):
-    from tgcli.clone import cdc, legs
+    from telex.clone import cdc, legs
 
     clone_state = seed_clone()
     leg = legs.posts(clone_state)
@@ -391,7 +391,7 @@ def test_mirror_deletes_removes_tail_mapping_so_next_sync_does_not_brick(
 def test_edit_intent_adoption_preserves_edit_ts_and_prevents_duplicate_reply(
     config_env,
 ):
-    from tgcli.clone import journal, legs
+    from telex.clone import journal, legs
 
     clone_state = seed_clone()
     leg = legs.posts(clone_state)
@@ -415,7 +415,7 @@ def test_edit_intent_adoption_preserves_edit_ts_and_prevents_duplicate_reply(
 
 
 def test_idle_up_to_date_is_false_when_send_intents_remain(config_env):
-    from tgcli.clone import idle, journal, legs
+    from telex.clone import idle, journal, legs
 
     clone_state = seed_clone()
     clone_state.cursor = 5
@@ -432,7 +432,7 @@ def test_idle_up_to_date_is_false_when_send_intents_remain(config_env):
 def test_forum_caption_rest_sets_top_msg_id(config_env):
     from types import SimpleNamespace
 
-    from tgcli.clone import legs, send as clone_send
+    from telex.clone import legs, send as clone_send
 
     clone_state = seed_clone(kind="forum")
     leg = legs.posts(clone_state)
@@ -478,8 +478,8 @@ def test_forum_caption_rest_sets_top_msg_id(config_env):
 def test_cdc_source_pts_not_advanced_when_edit_fails_mid_delta(config_env, monkeypatch):
     from types import SimpleNamespace
 
-    from tgcli import pace as tg_pace
-    from tgcli.clone import cdc, legs, sync as clone_sync
+    from telex import pace as tg_pace
+    from telex.clone import cdc, legs, sync as clone_sync
 
     clone_state = seed_clone()
     clone_state.source_pts = 10
@@ -528,8 +528,8 @@ def test_cdc_source_pts_not_advanced_when_edit_fails_mid_delta(config_env, monke
 
 def test_topic_intent_rejects_unrelated_message_in_destination_tail(config_env):
     """Covers review #4: topic adoption verifies MessageActionTopicCreate + title."""
-    from tgcli.clone import journal, legs
-    from tgcli.errors import PolicyError
+    from telex.clone import journal, legs
+    from telex.errors import PolicyError
 
     clone_state = seed_clone(kind="forum")
     leg = legs.posts(clone_state)

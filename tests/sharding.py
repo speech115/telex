@@ -1,6 +1,6 @@
 """Split the collected tests into CI shards of about equal run time.
 
-`TGCLI_TEST_SHARD=K/N` keeps shard K of N (1-based). Every shard collects the
+`TELEX_TEST_SHARD=K/N` keeps shard K of N (1-based). Every shard collects the
 same tests, and the split depends only on their ids and `durations.json`, so
 the N shards together run each test exactly once. A test missing from
 `durations.json` counts as short; a stale file only unbalances the shards.
@@ -23,7 +23,7 @@ SPEC = re.compile(r"^([1-9][0-9]*)/([1-9][0-9]*)$")
 def parse(spec: str) -> tuple[int, int]:
     match = SPEC.match(spec)
     if not match or int(match[1]) > int(match[2]):
-        raise ValueError(f"TGCLI_TEST_SHARD must be K/N with 1 <= K <= N: {spec!r}")
+        raise ValueError(f"TELEX_TEST_SHARD must be K/N with 1 <= K <= N: {spec!r}")
     return int(match[1]), int(match[2])
 
 

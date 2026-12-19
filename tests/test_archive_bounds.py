@@ -11,13 +11,13 @@ import json
 
 import pytest
 
+from telex.cli import main
 from tests.conftest import make_session_fake
 from tests.fakes.archive import (
     archive_client,
     archive_user,
     seed_search_corpus,
 )
-from tgcli.cli import main
 
 _TWENTY_ONE_CHATS = [f"@c{i}" for i in range(21)]
 

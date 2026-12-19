@@ -13,18 +13,18 @@ from pathlib import Path
 
 import pytest
 
-from tgcli import __version__
-from tgcli.cli import main
-from tgcli.errors import (
+from telex import __version__
+from telex.cli import main
+from telex.errors import (
     ConfigError,
     NotFoundError,
     PolicyError,
     RateLimitError,
-    TgcliError,
+    TelexError,
 )
 
 CONTRACT_TABLE = [
-    (TgcliError, 1, "RUNTIME"),
+    (TelexError, 1, "RUNTIME"),
     (PolicyError, 2, "BLOCKED"),
     (ConfigError, 3, "CONFIG"),
     (NotFoundError, 4, "NOT_FOUND"),
@@ -60,8 +60,8 @@ def env(tmp_path, monkeypatch):
     config_path.write_text(SAMPLE)
     state = tmp_path / "state"
     (state / "sessions").mkdir(parents=True)
-    monkeypatch.setenv("TGCLI_CONFIG", str(config_path))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    monkeypatch.setenv("TELEX_CONFIG", str(config_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(state))
     return {"config": config_path, "state": state}
 
 

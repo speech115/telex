@@ -6,6 +6,8 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex.cli import main
+from telex.clone import state
 from tests.conftest import (
     make_session_fake,
 )
@@ -17,8 +19,6 @@ from tests.fakes.clone import (
     message,
     seed_comments_clone,
 )
-from tgcli.cli import main
-from tgcli.clone import state
 
 
 class GroupInputClient(CloneCommentsClient):
@@ -72,7 +72,7 @@ def test_sync_defers_cross_leg_comment_beyond_posts_cursor(
     """Comment quoting a channel post newer than the posts cursor must leave
     discussion_cursor unmoved past that comment and send nothing; once the
     post is mapped, the next run copies it."""
-    from tgcli.clone import legs
+    from telex.clone import legs
 
     monkeypatch.setattr(legs, "WINDOW", 2)
     clone_state = seed_comments_clone(cursor=1, discussion_cursor=1)
@@ -239,7 +239,7 @@ def test_sync_limit_smaller_than_window_saves_both_cursors(
 ):
     """--limit smaller than one window still terminates and saves both
     cursors after a posts+comments window that fits under the budget."""
-    from tgcli.clone import legs
+    from telex.clone import legs
 
     monkeypatch.setattr(legs, "WINDOW", 50)
     clone_state = seed_comments_clone()
@@ -343,7 +343,7 @@ def test_sync_copies_remaining_posts_alone_after_comments_degrade_mid_run(
     The interleave loop used to call the comments leg again in window 2: it
     re-read the group from cursor 0 into a clone marked "unavailable", and
     that state no longer loaded."""
-    from tgcli.clone import legs
+    from telex.clone import legs
 
     monkeypatch.setattr(legs, "WINDOW", 1)
     clone_state = seed_comments_clone()
@@ -469,7 +469,7 @@ def test_clone_trace_separates_nested_work_from_wall_time(
     client.anchor_ids = {2: 500}
     make_session_fake(monkeypatch, client)
     path = tmp_path / "clone.jsonl"
-    monkeypatch.setenv("TGCLI_TRACE_FILE", str(path))
+    monkeypatch.setenv("TELEX_TRACE_FILE", str(path))
     run_json(["clone", "sync", "@source", "--json"])
     record = json.loads(path.read_text())
     assert {"posts", "comments", "persist", "plan", "history"} <= record[
@@ -523,7 +523,7 @@ def test_posts_first_pins_before_comment_backlog(config_env, monkeypatch, run_js
 
 
 def test_posts_first_paces_long_discussion_tail(config_env, monkeypatch, run_json):
-    from tgcli import pace
+    from telex import pace
 
     class Client(CloneCommentsClient):
         pauses = []

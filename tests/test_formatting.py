@@ -1,4 +1,4 @@
-"""Tests for optional rich-text formatting (tgcli.markup)."""
+"""Tests for optional rich-text formatting (telex.markup)."""
 
 import pytest
 from telethon.tl.types import (
@@ -6,8 +6,8 @@ from telethon.tl.types import (
     MessageEntitySpoiler,
 )
 
-from tgcli import markup
-from tgcli.errors import PolicyError
+from telex import markup
+from telex.errors import PolicyError
 
 
 def _types(entities):

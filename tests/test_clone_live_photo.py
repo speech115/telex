@@ -7,6 +7,9 @@ from telethon import errors as telethon_errors
 from telethon.extensions import BinaryReader
 from telethon.tl import functions, types
 
+from telex.cli import main
+from telex.clone import reupload, state
+from telex.transfer import CHUNK_SIZE
 from tests.conftest import (
     TRANSIENT_ERRORS,
     make_session_fake,
@@ -19,9 +22,6 @@ from tests.fakes.clone import (
     refuse_unnamed_photo,
     seed_clone,
 )
-from tgcli.cli import main
-from tgcli.clone import reupload, state
-from tgcli.transfer import CHUNK_SIZE
 
 
 def _photo(

@@ -9,6 +9,9 @@ import pytest
 from telethon import errors as telethon_errors, utils as telethon_utils
 from telethon.tl import functions, types
 
+from telex import pace, safety
+from telex.clone import pin, state
+from telex.errors import PolicyError
 from tests.conftest import make_session_fake
 from tests.fakes.clone import (
     CloneCommentsClient,
@@ -20,9 +23,6 @@ from tests.fakes.clone import (
     seed_clone,
     seed_comments_clone,
 )
-from tgcli import pace, safety
-from tgcli.clone import pin, state
-from tgcli.errors import PolicyError
 
 
 def _pin_state(**overrides) -> pin.PinState:
@@ -749,7 +749,7 @@ async def test_all_pins_tolerates_message_not_modified_race():
 
 
 def test_cli_multi_pin_warns_for_unmapped_source_pin(config_env, monkeypatch, capsys):
-    from tgcli.cli import main
+    from telex.cli import main
 
     clone_state = seed_clone()
     clone_state.record_mapping(2, 20)

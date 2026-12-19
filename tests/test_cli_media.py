@@ -3,10 +3,10 @@ from pathlib import Path
 
 import pytest
 
+from telex.cli import main
+from telex.commands import media as media_cmd
 from tests.conftest import FakeClient, make_session_fake, ns
 from tests.fakes.media import StreamingClient, media_message, photo_media, real_message
-from tgcli.cli import main
-from tgcli.commands import media as media_cmd
 
 RESULT = {
     "source": "@channel:42",

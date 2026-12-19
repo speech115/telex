@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from telethon.tl import functions, types
 
+from telex.clone import state
 from tests.conftest import make_session_fake
 from tests.fakes.clone import (
     CloneCommentsClient,
@@ -15,7 +16,6 @@ from tests.fakes.clone import (
     message,
     seed_comments_clone,
 )
-from tgcli.clone import state
 
 
 class _OracleClient(CloneCommentsClient):

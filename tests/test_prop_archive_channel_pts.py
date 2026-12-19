@@ -13,7 +13,7 @@ from hypothesis import example, given, settings, strategies as st
 from telethon import errors as telethon_errors
 from telethon.tl import types
 
-from tgcli.archive import (
+from telex.archive import (
     dialogs_cache,
     explore as archive_explore,
     fast_read,
@@ -23,9 +23,9 @@ from tgcli.archive import (
     sync as archive_sync,
     sync_state as archive_sync_state,
 )
-from tgcli.archive.changes_cursor import ChangesCursor, encode as encode_cursor
-from tgcli.config import Config
-from tgcli.errors import PolicyError, RateLimitError
+from telex.archive.changes_cursor import ChangesCursor, encode as encode_cursor
+from telex.config import Config
+from telex.errors import PolicyError, RateLimitError
 
 
 def _make_archive(tmp: Path) -> sqlite3.Connection:

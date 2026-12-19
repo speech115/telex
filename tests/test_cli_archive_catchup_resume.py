@@ -22,11 +22,11 @@ from telethon.tl.types import (
 )
 from telethon.tl.types.updates import Difference, DifferenceEmpty, State
 
+from telex.archive import changes_cursor, store as store_mod
+from telex.archive.changes_cursor import ChangesCursor
+from telex.cli import main
 from tests.conftest import FakeClient, make_session_fake
 from tests.fakes.archive import open_archive
-from tgcli.archive import changes_cursor, store as store_mod
-from tgcli.archive.changes_cursor import ChangesCursor
-from tgcli.cli import main
 
 SAMPLE = """
 default_account = "main"
@@ -41,9 +41,9 @@ session = "main"
 def _setup_config(tmp_path, monkeypatch):
     path = tmp_path / "config.toml"
     path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
+    monkeypatch.setenv("TELEX_CONFIG", str(path))
     state = tmp_path / "state"
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(state))
     (state / "sessions").mkdir(parents=True, exist_ok=True)
     (state / "sessions" / "main.session").write_bytes(b"x")
 

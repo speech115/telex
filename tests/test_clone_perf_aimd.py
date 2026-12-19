@@ -7,6 +7,9 @@ import asyncio
 import pytest
 from telethon.tl import functions, types
 
+from telex import pace
+from telex.cli import main
+from telex.clone import journal, legs, reupload, state
 from tests.conftest import make_session_fake
 from tests.fakes.clone import (
     SAMPLE,
@@ -16,9 +19,6 @@ from tests.fakes.clone import (
     message,
     seed_clone,
 )
-from tgcli import pace
-from tgcli.cli import main
-from tgcli.clone import journal, legs, reupload, state
 
 
 class FakeClock:
@@ -111,7 +111,7 @@ async def test_pace_cost_weighted_and_hourly_budget_throttles_heavy_batches():
 
 
 def test_pace_interval_persists_across_runs(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     first = pace.Pace(
         0.5,
         min_interval=0.3,
@@ -133,7 +133,7 @@ def test_pace_interval_persists_across_runs(tmp_path, monkeypatch):
 
 
 def test_send_intents_persist_random_ids_and_validate_on_load(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     clone_state = seed_clone()
     leg = legs.posts(clone_state)
     journal.begin(clone_state, leg, "batch", [2, 3], random_ids=[111, 222])
@@ -150,8 +150,8 @@ def test_send_intents_persist_random_ids_and_validate_on_load(tmp_path, monkeypa
 def test_forwards_coalesce_across_service_messages(tmp_path, monkeypatch):
     cfg = tmp_path / "config.toml"
     cfg.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("TELEX_CONFIG", str(cfg))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path / "state"))
     clone_state = seed_clone()
     client = CloneSyncClient(
         [
@@ -180,8 +180,8 @@ def test_forwards_coalesce_across_service_messages(tmp_path, monkeypatch):
 def test_batch_anchor_indexing_skips_get_discussion_message(tmp_path, monkeypatch):
     cfg = tmp_path / "config.toml"
     cfg.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("TELEX_CONFIG", str(cfg))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path / "state"))
     clone_state = seed_clone()
     clone_state.comments = state.Comments.ENABLED
     clone_state.discussion_source_peer_id = 55
@@ -224,7 +224,7 @@ def test_batch_anchor_indexing_skips_get_discussion_message(tmp_path, monkeypatc
 
 
 def test_clear_batch_cache_preserves_other_prefetched_files(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     clone_state = seed_clone()
     cache = reupload.ensure_cache_dir(clone_state)
     (cache / "src-2").write_bytes(b"a")

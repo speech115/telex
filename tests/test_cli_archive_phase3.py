@@ -31,6 +31,16 @@ from telethon.tl.types.updates import (
     State,
 )
 
+from telex import pace
+from telex.archive import (
+    changes_cursor,
+    limits,
+    store as store_mod,
+    sync as sync_mod,
+)
+from telex.archive.changes_cursor import ChangesCursor
+from telex.cli import main
+from telex.commands import archive as archive_cmd, media as media_cmd
 from tests.conftest import FakeClient, make_session_fake
 from tests.fakes.archive import (
     archive_client,
@@ -40,16 +50,6 @@ from tests.fakes.archive import (
     archive_user,
     open_archive,
 )
-from tgcli import pace
-from tgcli.archive import (
-    changes_cursor,
-    limits,
-    store as store_mod,
-    sync as sync_mod,
-)
-from tgcli.archive.changes_cursor import ChangesCursor
-from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd, media as media_cmd
 
 
 def _state(pts=10, qts=1, seq=2, date=None):
@@ -854,7 +854,7 @@ def _flood_wait_error():
 
 
 def _rate_limit_error():
-    from tgcli.errors import RateLimitError
+    from telex.errors import RateLimitError
 
     return RateLimitError("rate limited for 600s", retry_after=600)
 

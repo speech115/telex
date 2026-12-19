@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from tgcli import output
+from telex import output
 
 
 def test_emit_json_escapes_del_and_c1_but_keeps_the_data(capsys):

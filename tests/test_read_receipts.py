@@ -10,6 +10,19 @@ from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 from telethon.tl.types.updates import Difference, DifferenceTooLong, State
 
+from telex import events as events_mod, serve
+from telex.archive import (
+    changes as changes_mod,
+    changes_cursor,
+    dialogs_cache,
+    fast_read,
+    live_push,
+    store as store_mod,
+    sync as sync_mod,
+)
+from telex.archive.changes_cursor import ChangesCursor
+from telex.cli import main
+from telex.commands import archive as archive_cmd
 from tests.conftest import FakeClient, make_session_fake, ns
 from tests.fakes.archive import (
     archive_client,
@@ -19,19 +32,6 @@ from tests.fakes.archive import (
     open_archive,
     seed_search_corpus,
 )
-from tgcli import events as events_mod, serve
-from tgcli.archive import (
-    changes as changes_mod,
-    changes_cursor,
-    dialogs_cache,
-    fast_read,
-    live_push,
-    store as store_mod,
-    sync as sync_mod,
-)
-from tgcli.archive.changes_cursor import ChangesCursor
-from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd
 
 WHEN = dt.datetime(2026, 7, 6, 10, 0, tzinfo=dt.UTC)
 READ_AT = dt.datetime(2026, 7, 6, 10, 5, 30, tzinfo=dt.UTC)
@@ -66,8 +66,8 @@ def _seed_archive_env(tmp_path, monkeypatch, *, age_seconds: int = 5):
     state = tmp_path / "state"
     (state / "sessions").mkdir(parents=True)
     (state / "sessions" / "main.session").write_bytes(b"x")
-    monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    monkeypatch.setenv("TELEX_CONFIG", str(cfg))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(state))
     seed_search_corpus(monkeypatch)
     with open_archive() as conn:
         synced_at = (datetime.now(UTC) - timedelta(seconds=age_seconds)).isoformat()

@@ -6,6 +6,10 @@ from types import SimpleNamespace
 import pytest
 from telethon.tl import functions, types
 
+from telex import safety
+from telex.cli import main
+from telex.clone import state, topics
+from telex.errors import PolicyError
 from tests.conftest import make_session_fake
 from tests.fakes.clone import (
     CloneForumClient,
@@ -17,10 +21,6 @@ from tests.fakes.clone import (
     seed_clone,
     topic_create,
 )
-from tgcli import safety
-from tgcli.cli import main
-from tgcli.clone import state, topics
-from tgcli.errors import PolicyError
 
 
 @pytest.mark.asyncio

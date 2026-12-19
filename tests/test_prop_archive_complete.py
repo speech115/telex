@@ -40,12 +40,12 @@ from telethon.tl.types.updates import (
     State,
 )
 
+from telex import pace
+from telex.archive import store as store_mod, sync as sync_mod
+from telex.cli import main
+from telex.commands import archive as archive_cmd
 from tests.conftest import FakeClient, make_session_fake, ns
 from tests.fakes.archive import archive_me, archive_user
-from tgcli import pace
-from tgcli.archive import store as store_mod, sync as sync_mod
-from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd
 
 SAMPLE = """
 default_account = "main"
@@ -278,9 +278,9 @@ class ArchiveCompletenessMachine(RuleBasedStateMachine):
         self.directory = tempfile.TemporaryDirectory()
         root = Path(self.directory.name)
         (root / "config.toml").write_text(SAMPLE)
-        self.patch.setenv("TGCLI_CONFIG", str(root / "config.toml"))
-        self.patch.setenv("TGCLI_STATE_DIR", str(root / "state"))
-        for name in ("TGCLI_READONLY", "TGCLI_NO_SEND", "TGCLI_ACCOUNT"):
+        self.patch.setenv("TELEX_CONFIG", str(root / "config.toml"))
+        self.patch.setenv("TELEX_STATE_DIR", str(root / "state"))
+        for name in ("TELEX_READONLY", "TELEX_NO_SEND", "TELEX_ACCOUNT"):
             self.patch.delenv(name, raising=False)
         (root / "state" / "sessions").mkdir(parents=True)
         (root / "state" / "sessions" / "main.session").write_bytes(b"x")

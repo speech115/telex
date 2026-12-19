@@ -16,7 +16,7 @@ from telethon import errors as telethon_errors
 from telethon.extensions import BinaryReader
 from telethon.tl import functions, types
 
-from tgcli.clone import (
+from telex.clone import (
     fidelity,
     ids,
     legs,
@@ -28,7 +28,7 @@ from tgcli.clone import (
     transport,
     verify,
 )
-from tgcli.errors import PolicyError
+from telex.errors import PolicyError
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = ROOT / "scripts" / "clone_fidelity.py"
@@ -260,7 +260,7 @@ def test_reply_to_ephemeral_wire_roundtrip_and_flatten_behavior():
     assert classified.kind == "flatten"
 
 
-def test_quote_rich_wire_roundtrip_and_tgcli_handling():
+def test_quote_rich_wire_roundtrip_and_telex_handling():
     rich: list[types.TypeRichText] = [types.TextBold(types.TextPlain("excerpt"))]
     header_with_offset = _wire_roundtrip(
         types.MessageReplyHeader(
@@ -309,7 +309,7 @@ def test_quote_rich_wire_roundtrip_and_tgcli_handling():
     assert stripped.reply_to.quote_offset is None
 
 
-def test_message_media_widget_wire_roundtrip_and_tgcli_policy():
+def test_message_media_widget_wire_roundtrip_and_telex_policy():
     html = b"<div>widget</div>"
     compressed = zlib.compress(html, 9)
     widget = _wire_roundtrip(
@@ -435,7 +435,7 @@ def test_ten_unknown_scopes_matrix_entries_and_doc_invariants(matrix_mod):
         matrix_mod._check_entry_invariants(section, key, entry, errors)
         for text in (
             entry.mtproto,
-            entry.tgcli_ref,
+            entry.telex_ref,
             entry.evidence_ref,
             entry.notes,
             entry.unknown_question,

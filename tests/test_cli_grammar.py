@@ -5,7 +5,7 @@ a `--params` typo is a purely local mistake that must never cost a session
 open. Both are decided before anything reaches the network.
 """
 
-from tgcli.cli import main
+from telex.cli import main
 
 
 def test_confirm_must_be_spelled_in_full(config_env, capsys):

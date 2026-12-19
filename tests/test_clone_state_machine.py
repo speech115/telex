@@ -21,7 +21,7 @@ import pytest
 from hypothesis import settings, strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
-from tgcli.clone import state
+from telex.clone import state
 
 SOURCES = st.integers(min_value=1, max_value=12)
 
@@ -35,7 +35,7 @@ class _Machine(RuleBasedStateMachine):
         super().__init__()
         self.patch = pytest.MonkeyPatch()
         self.directory = tempfile.TemporaryDirectory()
-        self.patch.setenv("TGCLI_STATE_DIR", self.directory.name)
+        self.patch.setenv("TELEX_STATE_DIR", self.directory.name)
         self.epoch = datetime(2026, 11, 14, tzinfo=UTC)
         self.clock = 0
         self.patch.setattr(

@@ -9,6 +9,9 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex import pace
+from telex.cli import main
+from telex.clone import progress as clone_progress, state
 from tests.conftest import make_session_fake
 from tests.fakes.clone import (
     CloneCommentsClient,
@@ -18,9 +21,6 @@ from tests.fakes.clone import (
     seed_clone,
     seed_comments_clone,
 )
-from tgcli import pace
-from tgcli.cli import main
-from tgcli.clone import progress as clone_progress, state
 
 
 def _sync_lines(stderr: str, stage: str | None = None) -> list[str]:

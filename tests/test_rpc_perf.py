@@ -9,13 +9,13 @@ from types import SimpleNamespace
 from telethon import utils as telethon_utils
 from telethon.tl import functions, types
 
+from telex import keep as keep_mod
+from telex.archive import dialogs_cache, fast_read, store as archive_store
+from telex.cli import main
+from telex.commands import archive as archive_cmd
+from telex.config import Account
 from tests.conftest import FakeClient, make_session_fake, ns
 from tests.fakes.archive import open_archive
-from tgcli import keep as keep_mod
-from tgcli.archive import dialogs_cache, fast_read, store as archive_store
-from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd
-from tgcli.config import Account
 
 
 def _channel(channel_id: int = 2000, username: str = "engteam") -> types.Channel:
@@ -102,7 +102,7 @@ def test_dialogs_passes_bounded_limit_and_uses_iterator_total(
 def test_fast_read_role_session_recognizes_primary_listener(
     config_env, tmp_path, monkeypatch
 ):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path / "state"))
     conn = archive_store.connect(archive_cmd.db_path("main"))
     stale_ts = (dt.datetime.now(dt.UTC) - dt.timedelta(minutes=5)).isoformat()
     try:
@@ -263,7 +263,7 @@ def test_send_skips_duplicate_get_input_entity_for_tl_entity(
 
     client = _SendTLClient(entities={"Alice": user})
     make_session_fake(monkeypatch, client)
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
 
     code = main(["--json", "send", "Alice", "hello"])
 

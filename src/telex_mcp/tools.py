@@ -1,4 +1,4 @@
-"""Telegram tools over tgcli on its own session role, via `tg-serve` when running."""
+"""Telegram tools over telex on its own session role, via `tg-serve` when running."""
 
 import asyncio
 import contextlib
@@ -451,7 +451,7 @@ def _dialogs_cache(account: str | None = None) -> tuple[float, list[dict]]:
 async def chat_ref(
     chat: str, strict: bool = False, *, account: str | None = None
 ) -> tuple[str, dict | None]:
-    """Turn a name into a dialog id via cached dialogs; pass tgcli refs through.
+    """Turn a name into a dialog id via cached dialogs; pass telex refs through.
 
     Returns the ref and, when the name matched several dialogs, a note. Reads take
     the most recent match; strict callers (sending) get an error listing candidates."""
@@ -583,7 +583,7 @@ async def describe_chat(
     account: str | None = None,
     resolve_remote: bool = True,
 ) -> tuple[str, str | None]:
-    """Resolve a chat reference to display name and tgcli ref for confirmation."""
+    """Resolve a chat reference to display name and telex ref for confirmation."""
     acct = _resolve_account(account)
     stripped = chat.strip()
     if not stripped or not stripped.lstrip("@"):

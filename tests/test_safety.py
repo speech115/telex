@@ -2,8 +2,8 @@ import os
 
 import pytest
 
-from tgcli import safety
-from tgcli.errors import PolicyError
+from telex import safety
+from telex.errors import PolicyError
 
 pytestmark = pytest.mark.macos_os
 
@@ -12,8 +12,8 @@ pytestmark = pytest.mark.macos_os
     ("readonly", "environment"),
     [
         (True, {}),
-        (False, {"TGCLI_READONLY": "1"}),
-        (False, {"TGCLI_NO_SEND": "1"}),
+        (False, {"TELEX_READONLY": "1"}),
+        (False, {"TELEX_NO_SEND": "1"}),
     ],
 )
 def test_mutation_kill_switches_raise_policy_error(monkeypatch, readonly, environment):
@@ -57,7 +57,7 @@ def test_append_audit_chmod_failure_is_fail_open(monkeypatch):
     def deny(path, mode, *args, **kwargs):
         raise PermissionError("chmod denied")
 
-    monkeypatch.setattr("tgcli.state_paths.os.chmod", deny)
+    monkeypatch.setattr("telex.state_paths.os.chmod", deny)
 
     safety.append_audit("send", "main", {"chat": "@alice"})
 

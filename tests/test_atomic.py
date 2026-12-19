@@ -1,4 +1,4 @@
-"""Durability of the sanctioned state writer (`tgcli.atomic`)."""
+"""Durability of the sanctioned state writer (`telex.atomic`)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import stat
 
 import pytest
 
-from tgcli import atomic
+from telex import atomic
 
 pytestmark = [pytest.mark.real_fsync, pytest.mark.macos_os]
 

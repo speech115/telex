@@ -2,9 +2,9 @@ import json
 
 import pytest
 
-from tgcli.cli import main
-from tgcli.config import load_config, validate_session_stem
-from tgcli.errors import ConfigError
+from telex.cli import main
+from telex.config import load_config, validate_session_stem
+from telex.errors import ConfigError
 
 SAMPLE = """
 default_account = "main"
@@ -18,6 +18,36 @@ api_id = 67890
 api_hash = "fedcba9876543210"
 session = "poland"
 """
+
+
+def test_upgrade_reuses_existing_installation(tmp_path, monkeypatch):
+    from telex.config import default_config_path
+    from telex.state_paths import state_dir
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("TELEX_CONFIG")
+    monkeypatch.delenv("TELEX_STATE_DIR")
+    assert default_config_path() == tmp_path / ".config/telex/config.toml"
+    assert state_dir() == tmp_path / ".local/state/telex"
+    config = tmp_path / ".config/tgcli/config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text(SAMPLE)
+    state = tmp_path / ".local/state/tgcli"
+    state.mkdir(parents=True)
+    assert default_config_path() == config
+    assert state_dir() == state
+    monkeypatch.setenv("TGCLI_STATE_DIR", "/custom")
+    assert str(state_dir()) == "/custom"
+    monkeypatch.setenv("TELEX_STATE_DIR", "/preferred")
+    assert str(state_dir()) == "/preferred"
+
+
+@pytest.mark.parametrize("flag", ["READONLY", "NO_SEND"])
+def test_upgrade_preserves_write_blocks(flag, monkeypatch, capsys):
+    monkeypatch.setenv(f"TGCLI_{flag}", "1")
+    monkeypatch.setenv(f"TELEX_{flag}", "0")
+    assert main(["--json", "send", "me", "test"]) == 2
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == "BLOCKED"
 
 
 def test_account_missing_api_id_raises(tmp_path):
@@ -124,7 +154,7 @@ def test_a_config_that_cannot_be_read_exits_as_a_config_error(
 ):
     path = tmp_path / "config.toml"
     path.write_bytes(body)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
+    monkeypatch.setenv("TELEX_CONFIG", str(path))
 
     code = main(["accounts", "list", "--json"])
 

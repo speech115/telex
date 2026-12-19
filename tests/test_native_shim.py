@@ -15,9 +15,9 @@ from pathlib import Path
 
 import pytest
 
+from telex import keep, serve
 from tests.conftest import ns, short_env
 from tests.fakes.connecting import ConnectingClient, install
-from tgcli import keep, serve
 
 pytestmark = pytest.mark.macos_os
 
@@ -131,12 +131,12 @@ def test_native_shim_answers_kept_dialogs_with_unicode_and_low_latency(
     try:
         proc_env = {
             **os.environ,
-            "TGCLI_CONFIG": str(env / "config.toml"),
-            "TGCLI_STATE_DIR": str(env / "state"),
-            "TGCLI_PY_BIN": str(stub),
+            "TELEX_CONFIG": str(env / "config.toml"),
+            "TELEX_STATE_DIR": str(env / "state"),
+            "TELEX_PY_BIN": str(stub),
         }
-        proc_env.pop("TGCLI_ACCOUNT", None)
-        proc_env.pop("TGCLI_KEEP", None)
+        proc_env.pop("TELEX_ACCOUNT", None)
+        proc_env.pop("TELEX_KEEP", None)
 
         warmup = subprocess.run(
             [str(shim_bin), "--json", "dialogs", "--limit", "5"],
@@ -184,12 +184,12 @@ def test_native_shim_routes_account_and_role_and_falls_back_cleanly(
     try:
         proc_env = {
             **os.environ,
-            "TGCLI_CONFIG": str(env / "config.toml"),
-            "TGCLI_STATE_DIR": str(env / "state"),
-            "TGCLI_PY_BIN": str(stub),
+            "TELEX_CONFIG": str(env / "config.toml"),
+            "TELEX_STATE_DIR": str(env / "state"),
+            "TELEX_PY_BIN": str(stub),
         }
-        proc_env.pop("TGCLI_ACCOUNT", None)
-        proc_env.pop("TGCLI_KEEP", None)
+        proc_env.pop("TELEX_ACCOUNT", None)
+        proc_env.pop("TELEX_KEEP", None)
 
         hit = subprocess.run(
             [
@@ -232,7 +232,7 @@ def test_native_shim_routes_account_and_role_and_falls_back_cleanly(
             [str(shim_bin), "--account", "other", "--session-role", "job", "dialogs"],
             capture_output=True,
             text=True,
-            env={**proc_env, "TGCLI_KEEP": "0"},
+            env={**proc_env, "TELEX_KEEP": "0"},
             check=False,
         )
         assert keep_off.returncode == 42
@@ -247,13 +247,13 @@ def test_native_shim_routes_account_and_role_and_falls_back_cleanly(
         assert missing_sock.returncode == 42
 
         env_stub = env / "env-stub.sh"
-        env_stub.write_text('#!/bin/sh\necho "FB=$TGCLI_SHIM_FALLBACK"\nexit 42\n')
+        env_stub.write_text('#!/bin/sh\necho "FB=$TELEX_SHIM_FALLBACK"\nexit 42\n')
         env_stub.chmod(0o755)
         fb = subprocess.run(
             [str(shim_bin), "--account", "main", "--json", "dialogs"],
             capture_output=True,
             text=True,
-            env={**proc_env, "TGCLI_PY_BIN": str(env_stub)},
+            env={**proc_env, "TELEX_PY_BIN": str(env_stub)},
             check=False,
         )
         assert fb.returncode == 42
@@ -302,9 +302,9 @@ def test_native_shim_returns_timeout_instead_of_double_exec_on_recv_timeout(shim
         try:
             env = {
                 **os.environ,
-                "TGCLI_STATE_DIR": str(state),
-                "TGCLI_PY_BIN": str(fallback),
-                "TGCLI_KEEP": " 300 ",
+                "TELEX_STATE_DIR": str(state),
+                "TELEX_PY_BIN": str(fallback),
+                "TELEX_KEEP": " 300 ",
             }
             proc = subprocess.run(
                 [
@@ -323,7 +323,7 @@ def test_native_shim_returns_timeout_instead_of_double_exec_on_recv_timeout(shim
                 timeout=10.0,
             )
             assert accepted.is_set(), (
-                "shim did not hit fast path (check TGCLI_KEEP trim)"
+                "shim did not hit fast path (check TELEX_KEEP trim)"
             )
             assert not fallback_ran.exists(), (
                 "shim fell back and double-executed after timeout"
@@ -348,13 +348,13 @@ def test_native_shim_lazy_auto_update_detaches_throttles_and_honors_disable(
     updater = state / "auto-update"
     updater.write_text(f"#!/bin/sh\nsleep 0.3\necho ran >> {marker}\n")
     updater.chmod(0o755)
-    base_env = {**os.environ, "TGCLI_STATE_DIR": str(state), "TGCLI_PY_BIN": str(stub)}
+    base_env = {**os.environ, "TELEX_STATE_DIR": str(state), "TELEX_PY_BIN": str(stub)}
 
     disabled = subprocess.run(
         [str(shim_bin), "--version"],
         capture_output=True,
         text=True,
-        env={**base_env, "TGCLI_AUTO_UPDATE": "0"},
+        env={**base_env, "TELEX_AUTO_UPDATE": "0"},
         timeout=5.0,
     )
     assert disabled.returncode == 42
@@ -396,13 +396,13 @@ def test_native_shim_serves_warm_offline_reads_without_spawning(
     stub = _make_fallback_stub(env)
     proc_env = {
         **os.environ,
-        "TGCLI_CONFIG": str(env / "config.toml"),
-        "TGCLI_STATE_DIR": str(env / "state"),
-        "TGCLI_PY_BIN": str(stub),
-        "TGCLI_AUTO_UPDATE": "0",
+        "TELEX_CONFIG": str(env / "config.toml"),
+        "TELEX_STATE_DIR": str(env / "state"),
+        "TELEX_PY_BIN": str(stub),
+        "TELEX_AUTO_UPDATE": "0",
     }
-    proc_env.pop("TGCLI_ACCOUNT", None)
-    proc_env.pop("TGCLI_KEEP", None)
+    proc_env.pop("TELEX_ACCOUNT", None)
+    proc_env.pop("TELEX_KEEP", None)
 
     cold = subprocess.run(
         [str(shim_bin), "--json", "accounts", "list"],
@@ -464,7 +464,7 @@ def test_native_shim_serves_warm_offline_reads_without_spawning(
 
 
 def test_warm_offline_registry_parity_and_immutability():
-    from tgcli import registry
+    from telex import registry
 
     assert keep.WARM_OFFLINE <= set(registry.COMMANDS)
     for cmd in keep.WARM_OFFLINE:
@@ -517,9 +517,9 @@ def test_native_shim_warm_offline_falls_back_on_stalled_keeper(shim_bin: Path):
                 text=True,
                 env={
                     **os.environ,
-                    "TGCLI_STATE_DIR": str(state),
-                    "TGCLI_PY_BIN": str(fallback),
-                    "TGCLI_AUTO_UPDATE": "0",
+                    "TELEX_STATE_DIR": str(state),
+                    "TELEX_PY_BIN": str(fallback),
+                    "TELEX_AUTO_UPDATE": "0",
                 },
                 timeout=5.0,
             )
@@ -536,7 +536,7 @@ def test_native_shim_warm_offline_falls_back_on_stalled_keeper(shim_bin: Path):
 def test_warm_offline_does_not_extend_keeper_idle_or_starve_slots(
     shim_bin: Path, env: Path, monkeypatch
 ):
-    from tgcli.parser import build_parser
+    from telex.parser import build_parser
 
     parser = build_parser()
     slots = threading.BoundedSemaphore(1)
@@ -547,8 +547,8 @@ def test_warm_offline_does_not_extend_keeper_idle_or_starve_slots(
                 {
                     "argv": ["--json", "status"],
                     "env": {
-                        "TGCLI_CONFIG": str(env / "config.toml"),
-                        "TGCLI_STATE_DIR": str(env / "state"),
+                        "TELEX_CONFIG": str(env / "config.toml"),
+                        "TELEX_STATE_DIR": str(env / "state"),
                     },
                     "fingerprint": "fp",
                 },
@@ -578,13 +578,13 @@ def test_warm_offline_does_not_extend_keeper_idle_or_starve_slots(
 
     proc_env = {
         **os.environ,
-        "TGCLI_CONFIG": str(env / "config.toml"),
-        "TGCLI_STATE_DIR": str(env / "state"),
-        "TGCLI_PY_BIN": str(stub),
-        "TGCLI_AUTO_UPDATE": "0",
+        "TELEX_CONFIG": str(env / "config.toml"),
+        "TELEX_STATE_DIR": str(env / "state"),
+        "TELEX_PY_BIN": str(stub),
+        "TELEX_AUTO_UPDATE": "0",
     }
-    proc_env.pop("TGCLI_ACCOUNT", None)
-    proc_env.pop("TGCLI_KEEP", None)
+    proc_env.pop("TELEX_ACCOUNT", None)
+    proc_env.pop("TELEX_KEEP", None)
     first = subprocess.run(
         [str(shim_bin), "--json", "status"],
         capture_output=True,

@@ -13,12 +13,12 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 from telethon.crypto import AuthKey
 
+from telex import keep, registry, transfer
 from telex_mcp import tools as mcp_tools, untrusted
-from tgcli import keep, registry, transfer
 
 
 def test_dc_auth_key_cache_roundtrip_permissions_and_eviction(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     tg_main = SimpleNamespace(
         session=SimpleNamespace(
             filename=str(tmp_path / "main.session"),
@@ -61,8 +61,8 @@ def test_dc_auth_key_cache_roundtrip_permissions_and_eviction(tmp_path, monkeypa
 def test_accounts_remove_clears_cached_dc_auth_keys(
     tmp_path, monkeypatch, capsys
 ) -> None:
+    from telex import cli
     from tests.conftest import write_config
-    from tgcli import cli
 
     cfg = (
         'default_account = "main"\n'
@@ -72,7 +72,7 @@ def test_accounts_remove_clears_cached_dc_auth_keys(
         'session = "work"\n'
     )
     write_config(tmp_path, monkeypatch, cfg, state_dir=True, session=True)
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     sessions_dir = tmp_path / "state" / "sessions"
     (sessions_dir / "work.session").write_bytes(b"s")
     (sessions_dir / "work@mcp.session").write_bytes(b"s")
@@ -111,7 +111,7 @@ def test_accounts_remove_clears_cached_dc_auth_keys(
 
 
 async def test_transfer_pool_acquire_propagates_cancellation(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     tg = SimpleNamespace(
         session=SimpleNamespace(
             filename=str(tmp_path / "main.session"),
@@ -135,7 +135,7 @@ async def test_sender_chunks_evicts_foreign_dc_key_on_auth_unregistered(
 ):
     from telethon import errors as telethon_errors
 
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     tg = SimpleNamespace(
         session=SimpleNamespace(
             filename=str(tmp_path / "main.session"),

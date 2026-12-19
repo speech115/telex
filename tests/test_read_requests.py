@@ -15,8 +15,8 @@ import pytest
 from telethon import utils
 from telethon.tl import functions, types
 
-from tgcli import session
-from tgcli.cli import main
+from telex import session
+from telex.cli import main
 
 NOW = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
 ME = types.User(id=42, access_hash=420, is_self=True, first_name="Me")
@@ -115,15 +115,15 @@ class Telegram:
 
 @pytest.fixture
 def account(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setenv("TGCLI_READONLY", "1")
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("TELEX_READONLY", "1")
     config = tmp_path / "config.toml"
     config.write_text(
         'default_account = "a"\n\n'
         '[accounts.a]\napi_id = 1\napi_hash = "h"\nsession = "s"\n',
         encoding="utf-8",
     )
-    monkeypatch.setenv("TGCLI_CONFIG", str(config))
+    monkeypatch.setenv("TELEX_CONFIG", str(config))
     session_file = tmp_path / "state" / "sessions" / "s.session"
     session_file.parent.mkdir(parents=True)
     session_file.touch()

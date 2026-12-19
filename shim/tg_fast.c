@@ -367,8 +367,16 @@ static Target parse_target(int argc, char **argv) {
     return t;
 }
 
+static const char *setting(const char *name) {
+    const char *value = getenv(name);
+    if (value) return value;
+    char legacy[64];
+    int n = snprintf(legacy, sizeof(legacy), "TGCLI_%s", name + strlen("TELEX_"));
+    return n > 0 && (size_t)n < sizeof(legacy) ? getenv(legacy) : NULL;
+}
+
 static bool resolve_state_dir(char *out, size_t cap) {
-    const char *env_dir = getenv("TGCLI_STATE_DIR");
+    const char *env_dir = setting("TELEX_STATE_DIR");
     const char *home = getenv("HOME");
     if (env_dir && env_dir[0] != '\0') {
         if (env_dir[0] == '~' && (env_dir[1] == '/' || env_dir[1] == '\0')) {
@@ -380,7 +388,13 @@ static bool resolve_state_dir(char *out, size_t cap) {
         return n > 0 && (size_t)n < cap;
     }
     if (!home || !home[0]) return false;
-    int n = snprintf(out, cap, "%s/.local/state/tgcli", home);
+    int n = snprintf(out, cap, "%s/.local/state/telex", home);
+    if (n > 0 && (size_t)n < cap && access(out, F_OK) != 0) {
+        char legacy[PATH_MAX];
+        int len = snprintf(legacy, sizeof(legacy), "%s/.local/state/tgcli", home);
+        if (len > 0 && (size_t)len < sizeof(legacy) && access(legacy, F_OK) == 0)
+            n = snprintf(out, cap, "%s", legacy);
+    }
     return n > 0 && (size_t)n < cap;
 }
 
@@ -470,7 +484,7 @@ static bool compute_fingerprint(const char *py_root, char *out, size_t cap) {
 static const char *lookup_session(const ShimMeta *meta, const char *alias_arg) {
     const char *alias = alias_arg;
     if (!alias || !alias[0]) {
-        const char *env_acc = getenv("TGCLI_ACCOUNT");
+        const char *env_acc = setting("TELEX_ACCOUNT");
         if (env_acc && env_acc[0]) alias = env_acc;
     }
     if (!alias || !alias[0]) {
@@ -735,7 +749,7 @@ static bool parse_reply_json(const char *json, Reply *r) {
 }
 
 static void exec_fallback(int argc, char **argv, const char *python_bin) {
-    const char *py_bin = getenv("TGCLI_PY_BIN");
+    const char *py_bin = setting("TELEX_PY_BIN");
     if (py_bin && py_bin[0] != '\0') {
         argv[0] = (char *)py_bin;
         execvp(py_bin, argv);
@@ -760,7 +774,7 @@ static void exec_fallback(int argc, char **argv, const char *python_bin) {
         if (py_argv) {
             py_argv[0] = (char *)python_bin;
             py_argv[1] = "-m";
-            py_argv[2] = "tgcli.keep";
+            py_argv[2] = "telex.keep";
             for (int i = 1; i < argc; i++) {
                 py_argv[i + 2] = argv[i];
             }
@@ -775,7 +789,7 @@ static void exec_fallback(int argc, char **argv, const char *python_bin) {
 }
 
 static bool keep_enabled(void) {
-    const char *raw = getenv("TGCLI_KEEP");
+    const char *raw = setting("TELEX_KEEP");
     if (!raw) return true;
     while (*raw && isspace((unsigned char)*raw)) raw++;
     if (*raw == '\0') return true;
@@ -868,8 +882,8 @@ static int try_fast_path(
     if (!buf_append_str(&req, "],\"env\":{")) goto fail_req;
     bool first_env = true;
     for (char **ep = environ; ep && *ep; ep++) {
-        if (strncmp(*ep, "TGCLI_", 6) != 0) continue;
-        if (strncmp(*ep, "TGCLI_SHIM_FALLBACK=", 20) == 0) continue;
+        if (strncmp(*ep, "TELEX_", 6) != 0 && strncmp(*ep, "TGCLI_", 6) != 0) continue;
+        if (strncmp(*ep, "TELEX_SHIM_FALLBACK=", 20) == 0) continue;
         const char *eq = strchr(*ep, '=');
         if (!eq) continue;
         if (!first_env && !buf_append_char(&req, ',')) goto fail_req;
@@ -1032,12 +1046,12 @@ fail_req:
 }
 
 static void maybe_auto_update(void) {
-    const char *enabled = getenv("TGCLI_AUTO_UPDATE");
+    const char *enabled = setting("TELEX_AUTO_UPDATE");
     if (enabled && strcmp(enabled, "0") == 0) {
         return;
     }
     long interval = 600;
-    const char *raw_iv = getenv("TGCLI_AUTO_UPDATE_INTERVAL");
+    const char *raw_iv = setting("TELEX_AUTO_UPDATE_INTERVAL");
     if (raw_iv && raw_iv[0] != '\0') {
         char *end = NULL;
         long parsed = strtol(raw_iv, &end, 10);
@@ -1117,9 +1131,9 @@ int main(int argc, char **argv) {
     }
     maybe_auto_update();
     if (fallback_reason) {
-        setenv("TGCLI_SHIM_FALLBACK", fallback_reason, 1);
+        setenv("TELEX_SHIM_FALLBACK", fallback_reason, 1);
     } else {
-        unsetenv("TGCLI_SHIM_FALLBACK");
+        unsetenv("TELEX_SHIM_FALLBACK");
     }
     if (meta.python[0] == '\0') {
         char state_dir[PATH_MAX];

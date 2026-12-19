@@ -7,6 +7,9 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex import safety
+from telex.cli import main
+from telex.clone import reupload, state
 from tests.conftest import (
     TRANSIENT_ERRORS,
     make_session_fake,
@@ -19,9 +22,6 @@ from tests.fakes.clone import (
     refuse_unnamed_photo,
     seed_clone,
 )
-from tgcli import safety
-from tgcli.cli import main
-from tgcli.clone import reupload, state
 
 
 def _photo(

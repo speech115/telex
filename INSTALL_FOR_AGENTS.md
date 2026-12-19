@@ -1,7 +1,6 @@
-# Install Telex (tgcli): a guide for AI agents
+# Install Telex: a guide for AI agents
 
-You are an AI agent. A person asked you to install Telex (`tgcli`, providing
-the `tg` and `telex` commands for Telegram) and connect their Telegram account. Follow the steps below in order
+You are an AI agent. A person asked you to install Telex (`tg` and `telex`) and connect their Telegram account. Follow the steps below in order
 and run every command yourself. Ask the person nothing. Their only task is the
 login page in step 5, plus approving your commands if the app asks. Every step is safe to run again, so after an error, fix
 the cause and repeat the step.
@@ -10,7 +9,7 @@ the cause and repeat the step.
 
 - Never tell the person to open a terminal or type a command.
 - Talk to the person in their language, in plain words, with no commands or
-  paths. Most tgcli users speak Russian.
+  paths. Most Telex users speak Russian.
 - Each shell call starts fresh. Keep the `export PATH` line at the top of every
   block.
 - Codex: these steps write outside the project folder and need the network.
@@ -18,7 +17,7 @@ the cause and repeat the step.
   person approve it.
 - Antigravity: its terminal sandbox has no network. Ask to run `uv`, `curl`
   and `tg` outside the sandbox.
-- tgcli runs on macOS and Linux. The commands assume a POSIX shell (zsh or
+- Telex runs on macOS and Linux. The commands assume a POSIX shell (zsh or
   bash).
 
 ## 1. Check the system
@@ -30,11 +29,11 @@ uname -sm
 - If it prints `Darwin arm64`, `Darwin x86_64`, `Linux x86_64` or
   `Linux aarch64`, go on.
 - If it prints anything else, Windows included, stop. Tell the person that
-  tgcli runs on macOS and Linux only.
+  Telex runs on macOS and Linux only.
 
 ## 2. Install uv
 
-[uv](https://docs.astral.sh/uv/) installs tgcli and the Python it needs. Its
+[uv](https://docs.astral.sh/uv/) installs Telex and the Python it needs. Its
 official installer puts `uv` in `~/.local/bin`.
 
 ```bash
@@ -47,7 +46,7 @@ uv --version
 
 The archived project [speech115/tg](https://github.com/speech115/tg) (Python
 package `tg-harness`) also installs a command named `tg`. Remove it before you
-install tgcli. In the other order, uninstalling it deletes the new `tg` link.
+install Telex. In the other order, uninstalling it deletes the new `tg` link.
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -56,9 +55,9 @@ if command -v pipx >/dev/null 2>&1 && pipx list --short 2>/dev/null | grep -q '^
 ```
 
 This removes the program only. Leave its login in `~/.config/tg/` and
-`~/.local/state/tg/` untouched. tgcli does not read those folders.
+`~/.local/state/tg/` untouched. Telex does not read those folders.
 
-## 4. Install tgcli
+## 4. Install Telex
 
 The block installs the current commit of `main` from a GitHub archive, so it
 needs no `git`. It fetches `SKILL.md`, the guide to using `tg`, from the same
@@ -72,10 +71,10 @@ case "$(uname -sm)" in
   "Darwin x86_64") extra="" ;;
   *) extra="[fast]" ;;
 esac
-uv tool install --force "tgcli$extra @ https://github.com/speech115/telex/archive/$sha.zip"
+uv tool install --force "telex$extra @ https://github.com/speech115/telex/archive/$sha.zip"
 uv tool update-shell
-mkdir -p "$HOME/.agents/skills/tgcli"
-curl -fsSL "https://raw.githubusercontent.com/speech115/telex/$sha/SKILL.md" -o "$HOME/.agents/skills/tgcli/SKILL.md"
+mkdir -p "$HOME/.agents/skills/telex"
+curl -fsSL "https://raw.githubusercontent.com/speech115/telex/$sha/SKILL.md" -o "$HOME/.agents/skills/telex/SKILL.md"
 tg --version
 command -v tg
 ```
@@ -133,9 +132,9 @@ tg setup
   Ask the person to finish or close it, then go back to the start of this
   step: `tg doctor --connect` shows whether that page already connected the
   account.
-- Exit 2 with any other `BLOCKED` message means `TGCLI_READONLY=1` is set in
-  your environment. Run that one command as `TGCLI_READONLY=0 tg setup`.
-- `invalid choice: 'setup'` means the installed tgcli is older than `tg setup`.
+- Exit 2 with any other `BLOCKED` message means `TELEX_READONLY=1` is set in
+  your environment. Run that one command as `TELEX_READONLY=0 tg setup`.
+- `invalid choice: 'setup'` means the installed Telex is older than `tg setup`.
   Run step 4 again, once. If the error stays, stop and tell the person.
 - On any other exit code, tell the person what the error message says in
   plain words, then run `tg setup` once more. If it fails again, stop and tell
@@ -146,7 +145,7 @@ tg setup
 The person may use more than one AI app. Set up `tg` for each one installed on
 this computer, so that a new chat in any of them knows about `tg`.
 
-Claude Code, Codex and Antigravity each get the tgcli plugin. It carries the
+Claude Code, Codex and Antigravity each get the Telex plugin. It carries the
 skill and a check at the start of each session that says when `tg` is missing
 or not logged in. An agent whose plugin cannot be installed gets a copy of the
 skill instead, in the next block.
@@ -156,28 +155,28 @@ export PATH="$HOME/.local/bin:$PATH"
 claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 if command -v claude >/dev/null 2>&1 \
   && claude plugin marketplace add speech115/telex \
-  && claude plugin marketplace update tgcli \
-  && claude plugin install tgcli@tgcli \
-  && claude plugin update tgcli@tgcli; then
-  echo "claude code: plugin tgcli@tgcli"
+  && claude plugin marketplace update telex \
+  && claude plugin install telex@telex \
+  && claude plugin update telex@telex; then
+  echo "claude code: plugin telex@telex"
 elif [ -d "$claude_dir" ]; then
-  mkdir -p "$claude_dir/skills/tgcli"
-  cp "$HOME/.agents/skills/tgcli/SKILL.md" "$claude_dir/skills/tgcli/SKILL.md"
-  echo "claude code: skill $claude_dir/skills/tgcli"
+  mkdir -p "$claude_dir/skills/telex"
+  cp "$HOME/.agents/skills/telex/SKILL.md" "$claude_dir/skills/telex/SKILL.md"
+  echo "claude code: skill $claude_dir/skills/telex"
 fi
 if command -v codex >/dev/null 2>&1; then
   (codex plugin marketplace add speech115/telex \
-    && codex plugin marketplace upgrade tgcli \
-    && codex plugin add tgcli@tgcli \
-    && echo "codex: plugin tgcli@tgcli") \
-    || echo "codex: using skill $HOME/.agents/skills/tgcli"
+    && codex plugin marketplace upgrade telex \
+    && codex plugin add telex@telex \
+    && echo "codex: plugin telex@telex") \
+    || echo "codex: using skill $HOME/.agents/skills/telex"
 fi
 if command -v agy >/dev/null 2>&1; then
   sha=$(curl -fsSL -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/speech115/telex/commits/main) || sha=main
   src=$(mktemp -d)
   (curl -fsSL "https://github.com/speech115/telex/archive/$sha.tar.gz" | tar -xz -C "$src" \
-    && agy plugin install "$src"/telex-*/plugins/tgcli \
-    && echo "antigravity: plugin tgcli") \
+    && agy plugin install "$src"/telex-*/plugins/telex \
+    && echo "antigravity: plugin telex") \
     || echo "antigravity: will use skill fallback"
   rm -rf "$src"
 fi
@@ -186,20 +185,20 @@ fi
 The next block sets up the other agents. It acts only on agents whose folders
 exist:
 
-- `~/.agents/skills/tgcli`, written in step 4, is the skill for Codex,
+- `~/.agents/skills/telex`, written in step 4, is the skill for Codex,
   Gemini CLI, Cursor, and other Agent Skills–compatible tools. Antigravity
-  without the plugin gets a copy in `~/.gemini/config/skills/tgcli`; with the
+  without the plugin gets a copy in `~/.gemini/config/skills/telex`; with the
   plugin, that copy is removed.
-- A short instructions block, between `tgcli:begin` and `tgcli:end` markers,
+- A short instructions block, between `telex:begin` and `telex:end` markers,
   goes into each global instructions file: `~/.claude/CLAUDE.md`, Codex's
   `~/.codex/AGENTS.md` (or a non-empty `AGENTS.override.md`), and
   `~/.gemini/GEMINI.md`, which Gemini CLI and Antigravity both read. A rerun
   replaces the block.
-- Codex gets `~/.codex/rules/tgcli.rules`, which lets `tg` and `telex` run
+- Codex gets `~/.codex/rules/telex.rules`, which lets `tg` and `telex` run
   outside the sandbox without a prompt, except `send`, `edit`, `delete` and
   `forward`: Codex asks the human before each of those. In `~/.codex/config.toml`
   it gets a `[sandbox_workspace_write]` table that allows the network and writes
-  to `~/.config/tgcli` and `~/.local/state/tgcli`. The block saves a backup of
+  to `~/.config/telex` and `~/.local/state/telex`. The block saves a backup of
   `config.toml` before it changes the file. It restores the backup if the
   result does not parse.
 
@@ -215,19 +214,19 @@ import tomllib
 from pathlib import Path
 
 home = Path.home()
-skill = (home / ".agents/skills/tgcli/SKILL.md").read_text()
+skill = (home / ".agents/skills/telex/SKILL.md").read_text()
 tg = os.environ["TG_BIN"]
 if not os.access(tg, os.X_OK):
     raise SystemExit(f"{tg} is missing: finish step 4 first")
 block = (
-    "<!-- tgcli:begin -->\n"
+    "<!-- telex:begin -->\n"
     "## Telegram\n\n"
-    "For Telegram tasks in a shell, prefer `tg` / `telex` (Telex, formerly tgcli). Read the skill first: "
-    "`~/.agents/skills/tgcli/SKILL.md`. If `tg` is missing or not logged in, follow "
+    "For Telegram tasks in a shell, prefer `tg` / `telex`. Read the skill first: "
+    "`~/.agents/skills/telex/SKILL.md`. If `tg` is missing or not logged in, follow "
     "https://github.com/speech115/telex/blob/main/INSTALL_FOR_AGENTS.md.\n"
-    "<!-- tgcli:end -->\n"
+    "<!-- telex:end -->\n"
 )
-marked_md = re.compile(r"<!-- tgcli:begin -->\n.*?<!-- tgcli:end -->\n?", re.S)
+marked_md = re.compile(r"<!-- telex:begin -->\n.*?<!-- telex:end -->\n?", re.S)
 
 
 def put_block(path):
@@ -255,8 +254,8 @@ if claude.is_dir():
 gemini = home / ".gemini"
 if gemini.is_dir():
     put_block(gemini / "GEMINI.md")
-    copy = gemini / "config/skills/tgcli"
-    if (gemini / "config/plugins/tgcli").is_dir():
+    copy = gemini / "config/skills/telex"
+    if (gemini / "config/plugins/telex").is_dir():
         shutil.rmtree(copy, ignore_errors=True)
     else:
         put_skill(copy / "SKILL.md")
@@ -266,7 +265,7 @@ if codex.is_dir():
     override = codex / "AGENTS.override.md"
     has_override = override.exists() and override.read_text().strip()
     put_block(override if has_override else codex / "AGENTS.md")
-    rules = codex / "rules/tgcli.rules"
+    rules = codex / "rules/telex.rules"
     rules.parent.mkdir(parents=True, exist_ok=True)
     telex = str(Path(tg).with_name("telex"))
     tgs = json.dumps(["tg", tg, "telex", telex])
@@ -274,16 +273,16 @@ if codex.is_dir():
     ask = 'decision="prompt", justification="sends, edits or deletes a Telegram message")\n'
     rules.write_text(
         f'prefix_rule(pattern=[{tgs}], decision="allow", '
-        'justification="tgcli needs the network and writes ~/.config/tgcli '
-        'and ~/.local/state/tgcli")\n'
+        'justification="Telex needs the network and writes ~/.config/telex '
+        'and ~/.local/state/telex")\n'
         f'prefix_rule(pattern=[{tgs}, "--json", {writes}], {ask}'
         f'prefix_rule(pattern=[{tgs}, {writes}], {ask}'
     )
     print("codex rule:", rules)
     config = codex / "config.toml"
     old = config.read_text() if config.exists() else ""
-    roots = [str(home / ".config/tgcli"), str(home / ".local/state/tgcli")]
-    marked_toml = re.compile(r"(?ms)^# tgcli:begin\n.*?^# tgcli:end\n?")
+    roots = [str(home / ".config/telex"), str(home / ".local/state/telex")]
+    marked_toml = re.compile(r"(?ms)^# telex:begin\n.*?^# telex:end\n?")
     rest = marked_toml.sub("", old)
     try:
         tomllib.loads(old)
@@ -291,9 +290,9 @@ if codex.is_dir():
     except tomllib.TOMLDecodeError as exc:
         raise SystemExit(f"codex: {config} does not parse ({exc}); fix it first")
     ours = (
-        "# tgcli:begin\n[sandbox_workspace_write]\n"
+        "# telex:begin\n[sandbox_workspace_write]\n"
         f"writable_roots = {json.dumps(roots)}\nnetwork_access = true\n"
-        "# tgcli:end\n"
+        "# telex:end\n"
     )
     if table is None:
         new = (rest.rstrip("\n") + "\n\n" if rest.strip() else "") + ours
@@ -309,7 +308,7 @@ if codex.is_dir():
             "network_access = true."
         )
     if new != old:
-        backup = config.with_name(f"config.toml.bak-tgcli-{time.strftime('%Y%m%d-%H%M%S')}")
+        backup = config.with_name(f"config.toml.bak-telex-{time.strftime('%Y%m%d-%H%M%S')}")
         if config.exists():
             shutil.copy2(config, backup)
         config.write_text(new)
@@ -364,25 +363,25 @@ refresh the skill and the instruction blocks, and keep the login.
 
 ## Uninstall
 
-Run this block only when the person asks to remove tgcli. It removes the
+Run this block only when the person asks to remove Telex. It removes the
 program, the plugin, the skills, the instruction blocks and the Codex settings.
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
-uv tool uninstall tgcli
+uv tool uninstall telex
 if command -v claude >/dev/null 2>&1; then
-  claude plugin uninstall tgcli@tgcli
-  claude plugin marketplace remove tgcli
+  claude plugin uninstall telex@telex
+  claude plugin marketplace remove telex
 fi
 if command -v codex >/dev/null 2>&1; then
-  codex plugin remove tgcli@tgcli
-  codex plugin marketplace remove tgcli
+  codex plugin remove telex@telex
+  codex plugin marketplace remove telex
 fi
 if command -v agy >/dev/null 2>&1; then
-  agy plugin uninstall tgcli
+  agy plugin uninstall telex
 fi
-rm -rf "$HOME/.agents/skills/tgcli" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/tgcli" \
-  "$HOME/.gemini/config/skills/tgcli" "${CODEX_HOME:-$HOME/.codex}/rules/tgcli.rules"
+rm -rf "$HOME/.agents/skills/telex" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/telex" \
+  "$HOME/.gemini/config/skills/telex" "${CODEX_HOME:-$HOME/.codex}/rules/telex.rules"
 uv run --no-project --python ">=3.11" python - <<'PY'
 import os
 import re
@@ -391,8 +390,8 @@ from pathlib import Path
 home = Path.home()
 claude = Path(os.environ.get("CLAUDE_CONFIG_DIR", home / ".claude"))
 codex = Path(os.environ.get("CODEX_HOME", home / ".codex"))
-markdown = re.compile(r"<!-- tgcli:begin -->\n.*?<!-- tgcli:end -->\n?", re.S)
-toml = re.compile(r"(?ms)^# tgcli:begin\n.*?^# tgcli:end\n?")
+markdown = re.compile(r"<!-- telex:begin -->\n.*?<!-- telex:end -->\n?", re.S)
+toml = re.compile(r"(?ms)^# telex:begin\n.*?^# telex:end\n?")
 targets = [
     (claude / "CLAUDE.md", markdown),
     (codex / "AGENTS.md", markdown),
@@ -411,14 +410,14 @@ for path, marked in targets:
         path.write_text(rest.rstrip("\n") + "\n")
     else:
         path.unlink()
-    print("removed the tgcli block:", path)
+    print("removed the Telex block:", path)
 PY
 ```
 
-The login stays in `~/.config/tgcli/` and `~/.local/state/tgcli/`. Delete those
+The login stays in `~/.config/telex/` and `~/.local/state/telex/`. Delete those
 two folders only if the person asks for that too. To end the session on
 Telegram's side, the person opens Telegram, **Settings**, **Devices**, and ends
-the session named **tgcli**.
+the session named **Telex**.
 
 ## Troubleshooting
 

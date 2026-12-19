@@ -1,6 +1,6 @@
 # Security Policy
 
-`tgcli` signs in as a real Telegram **user account**. A vulnerability here can
+`telex` signs in as a real Telegram **user account**. A vulnerability here can
 expose message history, contacts, or the session itself — please report
 privately first.
 
@@ -29,10 +29,10 @@ single-maintainer project, not a funded program.
 
 Redact before sending, and never paste into a public issue or pull request:
 
-- session files or their contents (`~/.local/state/tgcli/*.session`);
+- session files or their contents (`~/.local/state/telex/*.session`);
 - `api_id` / `api_hash`, login codes, 2FA passwords, QR login links;
 - phone numbers, and message content from real conversations;
-- raw audit logs (`~/.local/state/tgcli/audit.jsonl`) — they name real peers.
+- raw audit logs (`~/.local/state/telex/audit.jsonl`) — they name real peers.
 
 A synthetic reproduction on a test account is always preferred over a real one.
 
@@ -41,11 +41,11 @@ A synthetic reproduction on a test account is always preferred over a real one.
 In scope — anything that lets a local process or a crafted server response:
 
 - read or exfiltrate session material, config credentials, or the audit log;
-- bypass the safety gates: `--readonly` / `TGCLI_READONLY`, `TGCLI_NO_SEND`,
+- bypass the safety gates: `--readonly` / `TELEX_READONLY`, `TELEX_NO_SEND`,
   the hardcoded `777000` login-code block, `[safety].deny_chats` peer
   blacklisting, or webhook SSRF / redirect blocking;
 - send, edit, delete, or forward a message without recording it in `audit.jsonl`;
-- write outside `~/.config/tgcli/` and `~/.local/state/tgcli/`, or leave those
+- write outside `~/.config/telex/` and `~/.local/state/telex/`, or leave those
   paths more permissive than mode `0700`.
 
 Out of scope:
@@ -60,14 +60,14 @@ Out of scope:
 
 ## Operational note
 
-`tgcli` runs no standing daemon by default. Short reads share a keeper process
+`telex` runs no standing daemon by default. Short reads share a keeper process
 that exits after five idle minutes, and `tg-serve --listen` / `tg-serve --daemon`
 are optional background listeners; revoking a session in Telegram (Settings → Devices)
 immediately and completely cuts this tool off from the account.
 
 With `[clone] remote = "HOST"` in `config.toml`, `clone` commands run on HOST
 over ssh: HOST's `[safety].deny_chats` governs them, since peers resolve there.
-`--readonly`, `TGCLI_READONLY` and `TGCLI_NO_SEND` still refuse clone writes
+`--readonly`, `TELEX_READONLY` and `TELEX_NO_SEND` still refuse clone writes
 locally before ssh starts.
 
 Named session roles (ADR-0062) are additional authorized Telegram devices:

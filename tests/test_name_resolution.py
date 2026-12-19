@@ -11,10 +11,10 @@ from telethon import errors as telethon_errors, utils
 from telethon.sessions import SQLiteSession
 from telethon.tl import functions, types
 
+from telex.cli import main
+from telex.client import Client
 from tests.conftest import FakeClient, make_session_fake
 from tests.fakes.messages import DATE, message
-from tgcli.cli import main
-from tgcli.client import Client
 
 NAME = "Fixture Person"
 USER_ID = 4242
@@ -28,7 +28,7 @@ def _private_channel() -> types.Channel:
 
 
 class SessionFileClient(Client):
-    """A real tgcli Client on a real session file; Telegram RPCs are stubbed."""
+    """A real telex Client on a real session file; Telegram RPCs are stubbed."""
 
     def __init__(self, path, entities, *, accessible):
         super().__init__(SQLiteSession(str(path)), 1, "offline-placeholder")
@@ -108,8 +108,8 @@ def config_env(tmp_path, monkeypatch):
         'default_account = "main"\n[accounts.main]\n'
         'api_id = 12345\napi_hash = "offline-placeholder"\n'
     )
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    monkeypatch.setenv("TGCLI_READONLY", "1")
+    monkeypatch.setenv("TELEX_CONFIG", str(path))
+    monkeypatch.setenv("TELEX_READONLY", "1")
 
 
 COMMANDS = [

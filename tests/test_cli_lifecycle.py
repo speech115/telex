@@ -8,9 +8,9 @@ when the invocation never reached a command at all.
 import json
 import time
 
-from tgcli import __version__
-from tgcli.cli import main
-from tgcli.state_paths import state_dir
+from telex import __version__
+from telex.cli import main
+from telex.state_paths import state_dir
 
 
 def read_journal():
@@ -33,7 +33,7 @@ class NeverEofStdin:
 
 
 def test_blocking_sync_handler_hits_the_timeout(config_env, monkeypatch, capsys):
-    from tgcli import handlers
+    from telex import handlers
 
     def stall(args, config):
         deadline = time.monotonic() + NeverEofStdin.LIMIT
@@ -41,7 +41,7 @@ def test_blocking_sync_handler_hits_the_timeout(config_env, monkeypatch, capsys)
             time.sleep(0.02)
         return {"accounts": []}
 
-    from tgcli import deadline
+    from telex import deadline
 
     monkeypatch.setattr(deadline, "GRACE", 0.05)
     monkeypatch.setattr(handlers, "accounts_list", stall)

@@ -2,8 +2,8 @@ import os
 
 import pytest
 
-from tgcli import invocations
-from tgcli.state_paths import state_dir
+from telex import invocations
+from telex.state_paths import state_dir
 
 pytestmark = pytest.mark.macos_os
 
@@ -46,11 +46,11 @@ def test_stale_archive_journals_source_transport_and_fallback_reason(
     import json
     from datetime import UTC, datetime, timedelta
 
+    from telex.archive import store as store_mod
+    from telex.cli import main
+    from telex.commands import archive as archive_cmd
     from tests.conftest import FakeClient, make_session_fake, write_config
     from tests.fakes.archive import seed_search_corpus
-    from tgcli.archive import store as store_mod
-    from tgcli.cli import main
-    from tgcli.commands import archive as archive_cmd
 
     write_config(tmp_path, monkeypatch, state_dir=True, session=True)
     seed_search_corpus(monkeypatch)
@@ -65,7 +65,7 @@ def test_stale_archive_journals_source_transport_and_fallback_reason(
     conn.close()
 
     make_session_fake(monkeypatch, FakeClient(dialogs=[]))
-    monkeypatch.setenv("TGCLI_SHIM_FALLBACK", "connect_failed")
+    monkeypatch.setenv("TELEX_SHIM_FALLBACK", "connect_failed")
     assert main(["--json", "dialogs", "--limit", "5"]) == 0
 
     rows = [
@@ -77,7 +77,7 @@ def test_stale_archive_journals_source_transport_and_fallback_reason(
     assert last["transport"] == "cold"
     assert last["fallback_reason"] == "shim:connect_failed;fast_read:archive_stale"
 
-    monkeypatch.setenv("TGCLI_SHIM_FALLBACK", "bad;value\n")
+    monkeypatch.setenv("TELEX_SHIM_FALLBACK", "bad;value\n")
     assert main(["--json", "dialogs", "--limit", "5"]) == 0
     rows2 = [
         json.loads(line)
@@ -90,10 +90,10 @@ def test_fast_read_overflow_before_id_returns_typed_miss(tmp_path, monkeypatch):
     from datetime import UTC, datetime
     from types import SimpleNamespace
 
+    from telex.archive import fast_read, store as store_mod
+    from telex.config import load_config
     from tests.conftest import write_config
     from tests.fakes.archive import open_archive, seed_search_corpus
-    from tgcli.archive import fast_read, store as store_mod
-    from tgcli.config import load_config
 
     write_config(tmp_path, monkeypatch, state_dir=True, session=True)
     seed_search_corpus(monkeypatch)

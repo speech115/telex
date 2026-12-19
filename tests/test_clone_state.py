@@ -1,8 +1,8 @@
 import pytest
 
+from telex.clone import state
+from telex.errors import PolicyError
 from tests.fakes.clone import corrupt_slot, save_under
-from tgcli.clone import state
-from tgcli.errors import PolicyError
 
 
 def _fresh() -> state.CloneState:
@@ -16,7 +16,7 @@ def _fresh() -> state.CloneState:
 def test_resolve_slot_migrates_across_a_channel_kind_toggle(tmp_path, monkeypatch):
     """A legacy megagroup slot is still found when asked for as its forum
     toggle: same peer class, same channel_id, same slot."""
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     legacy_id = state._kind_blind_clone_id(1, 2)
     saved = state.CloneState.new(
         account_user_id=1,
@@ -36,7 +36,7 @@ def test_resolve_slot_migrates_across_a_channel_kind_toggle(tmp_path, monkeypatc
 def test_resolve_slot_ignores_a_legacy_slot_of_a_different_kind(tmp_path, monkeypatch):
     """A numeric-id collision across kinds (a bug kind-aware slots fix) must not
     make one kind's resolution silently adopt the other kind's slot."""
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     legacy_id = state._kind_blind_clone_id(1, 2)
     saved = state.CloneState.new(
         account_user_id=1,
@@ -56,7 +56,7 @@ def test_resolve_slot_ignores_a_legacy_slot_of_a_different_kind(tmp_path, monkey
 def test_resolve_slot_leaves_a_corrupt_legacy_slot_for_manual_repair(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     legacy_id = state._kind_blind_clone_id(1, 2)
     state.clones_dir().mkdir(parents=True)
     state.path_for(legacy_id).write_bytes(b"not a sqlite database")

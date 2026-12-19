@@ -9,8 +9,8 @@ from types import SimpleNamespace
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex.cli import main
 from tests.conftest import FakeClient, make_session_fake
-from tgcli.cli import main
 
 
 class _MembersFake(FakeClient):
@@ -91,7 +91,7 @@ def test_members_list_filters_denied_and_reports_roles(config_env, monkeypatch, 
 
 
 def test_members_admin_set_and_revoke(config_env, monkeypatch, capsys):
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     ch = _channel()
     grp = _group()
     bob = types.User(id=20, access_hash=9, first_name="Bob", username="bob")
@@ -171,7 +171,7 @@ def test_members_admin_set_and_revoke(config_env, monkeypatch, capsys):
 
 
 def test_members_ban_unban_and_requests(config_env, monkeypatch, capsys):
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     ch = _channel()
     bob = types.User(id=20, access_hash=9, first_name="Bob", username="bob")
     req_user = types.User(id=30, access_hash=5, first_name="Carl", username="carl")
@@ -239,7 +239,7 @@ def test_members_ban_unban_and_requests(config_env, monkeypatch, capsys):
 
 
 def test_members_add_channel_basic_group_and_guards(config_env, monkeypatch, capsys):
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     ch = _channel()
     grp = types.Chat(
         id=55,
@@ -336,7 +336,7 @@ def test_members_add_channel_basic_group_and_guards(config_env, monkeypatch, cap
     assert main(["--json", "members", "add", "@grp", "@bob"]) == 2
     capsys.readouterr()
 
-    monkeypatch.setenv("TGCLI_READONLY", "1")
+    monkeypatch.setenv("TELEX_READONLY", "1")
     assert main(["--json", "members", "add", "@chan", "@alice"]) == 2
     capsys.readouterr()
 
@@ -344,9 +344,9 @@ def test_members_add_channel_basic_group_and_guards(config_env, monkeypatch, cap
 def test_members_add_basic_group_mid_loop_hard_error_audits_and_exits_honestly(
     config_env, monkeypatch, capsys
 ):
-    from tgcli import safety
+    from telex import safety
 
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     grp = types.Chat(
         id=55,
         title="Basic Group",
@@ -410,9 +410,9 @@ def test_members_add_basic_group_mid_loop_timeout_audits_and_emits_partial(
 ):
     import asyncio
 
-    from tgcli import deadline, safety
+    from telex import deadline, safety
 
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     monkeypatch.setattr(deadline, "GRACE", 0.05)
     grp = types.Chat(
         id=55,
@@ -486,9 +486,9 @@ def test_members_add_basic_group_sigint_does_not_misreport_timeout(
 
     import pytest
 
-    from tgcli import safety
+    from telex import safety
 
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     grp = types.Chat(
         id=55,
         title="Basic Group",

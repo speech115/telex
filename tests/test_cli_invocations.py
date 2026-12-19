@@ -5,14 +5,14 @@ import sys
 
 import pytest
 
+from telex.cli import main
+from telex.state_paths import state_dir
 from tests.conftest import (
     SAMPLE_CONFIG as SAMPLE,
     FakeClient,
     make_session_fake,
     write_config,
 )
-from tgcli.cli import main
-from tgcli.state_paths import state_dir
 
 
 def read_journal():
@@ -27,8 +27,8 @@ def test_config_error_journals_where_it_was_raised(tmp_path, monkeypatch):
     journal names the raising function so the causes can be told apart."""
     path = tmp_path / "config.toml"
     path.write_text(SAMPLE.replace('default_account = "main"\n', ""))
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    monkeypatch.delenv("TGCLI_ACCOUNT", raising=False)
+    monkeypatch.setenv("TELEX_CONFIG", str(path))
+    monkeypatch.delenv("TELEX_ACCOUNT", raising=False)
 
     assert main(["dialogs"]) == 3
 
@@ -46,7 +46,7 @@ import select
 import signal
 import sys
 
-from tgcli import cli, handlers
+from telex import cli, handlers
 
 
 def blocking_list(args, config):

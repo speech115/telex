@@ -11,13 +11,13 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex.cli import main
+from telex.clone import cdc, state
 from tests.conftest import make_session_fake
 from tests.fakes.clone import message, seed_clone
 from tests.models.clone_sweep import Scenario, faulty, sweep
 from tests.test_cli_clone_caption import PHOTO, units
 from tests.test_clone_live_cdc import CdcClient
-from tgcli.cli import main
-from tgcli.clone import cdc, state
 
 EDIT_DATE = dt.datetime(2026, 12, 6, 12, 0, tzinfo=dt.UTC)
 
@@ -519,7 +519,7 @@ def test_exhaustive_fault_sweep_for_long_edit_never_loses_or_duplicates(
 def test_state_validates_edit_rest_intent_invariants(
     tmp_path, monkeypatch, intent, valid
 ):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     clone_state = state.CloneState.new(
         account_user_id=1, source_peer_id=2, source_title="Ch"
     )

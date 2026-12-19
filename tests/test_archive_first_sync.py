@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from telethon.tl import functions
 from telethon.tl.types.updates import DifferenceEmpty, State
 
+from telex.cli import main
 from tests.conftest import FakeClient, make_session_fake
 from tests.fakes.archive import (
     archive_dialog,
@@ -16,7 +17,6 @@ from tests.fakes.archive import (
     open_archive,
 )
 from tests.fakes.clone import SAMPLE
-from tgcli.cli import main
 
 
 def _stored_ids(peer_id: int) -> list[int]:
@@ -32,8 +32,8 @@ def test_a_message_between_backfill_and_the_first_sync_is_fetched(
     tmp_path, monkeypatch, capsys
 ):
     (tmp_path / "config.toml").write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(tmp_path / "config.toml"))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("TELEX_CONFIG", str(tmp_path / "config.toml"))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path / "state"))
     user = archive_user()
 
     class Client(FakeClient):

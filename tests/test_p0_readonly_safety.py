@@ -13,11 +13,11 @@ from pathlib import Path
 import pytest
 from telethon.tl import types
 
+from telex import cli, events as events_mod, serve
+from telex.commands import events as events_cmd
+from telex.errors import ConfigError, PolicyError
 from tests.conftest import make_session_fake, ns
 from tests.fakes.archive import archive_client, archive_user
-from tgcli import cli, events as events_mod, serve
-from tgcli.commands import events as events_cmd
-from tgcli.errors import ConfigError, PolicyError
 
 CONFIG = """
 default_account = "main"
@@ -39,10 +39,10 @@ def safety_env(tmp_path: Path, monkeypatch):
     state = tmp_path / "state"
     (state / "sessions").mkdir(parents=True)
     (state / "sessions" / "main.session").write_bytes(b"x")
-    monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
-    monkeypatch.delenv("TGCLI_READONLY", raising=False)
-    monkeypatch.delenv("TGCLI_NO_SEND", raising=False)
+    monkeypatch.setenv("TELEX_CONFIG", str(cfg))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(state))
+    monkeypatch.delenv("TELEX_READONLY", raising=False)
+    monkeypatch.delenv("TELEX_NO_SEND", raising=False)
     return tmp_path
 
 
@@ -55,11 +55,11 @@ def test_listener_tick_blocks_live_clone_edit_when_readonly_or_no_send(
         called.append(source_ref)
         return {"ok": True}
 
-    monkeypatch.setattr("tgcli.clone.sync.sync_text", fake_sync_text)
+    monkeypatch.setattr("telex.clone.sync.sync_text", fake_sync_text)
 
-    for env_var in ("TGCLI_READONLY", "TGCLI_NO_SEND"):
-        monkeypatch.delenv("TGCLI_READONLY", raising=False)
-        monkeypatch.delenv("TGCLI_NO_SEND", raising=False)
+    for env_var in ("TELEX_READONLY", "TELEX_NO_SEND"):
+        monkeypatch.delenv("TELEX_READONLY", raising=False)
+        monkeypatch.delenv("TELEX_NO_SEND", raising=False)
         monkeypatch.setenv(env_var, "1")
         listener = serve.Listener(
             "main",
@@ -85,7 +85,7 @@ def test_listener_tick_blocks_live_clone_edit_when_readonly_or_no_send(
 def test_listener_on_update_skips_event_store_append_when_readonly(
     safety_env, monkeypatch
 ):
-    monkeypatch.setenv("TGCLI_READONLY", "1")
+    monkeypatch.setenv("TELEX_READONLY", "1")
     store = events_mod.EventStore()
     bus = events_mod.EventBus(store)
     listener = serve.Listener("main", ["--account", "main"], event_bus=bus)
@@ -104,9 +104,9 @@ def test_listener_on_update_skips_event_store_append_when_readonly(
 def test_events_webhook_and_dlq_replay_blocked_under_readonly_and_no_send(
     safety_env, monkeypatch, capsys
 ):
-    for env_var in ("TGCLI_READONLY", "TGCLI_NO_SEND"):
-        monkeypatch.delenv("TGCLI_READONLY", raising=False)
-        monkeypatch.delenv("TGCLI_NO_SEND", raising=False)
+    for env_var in ("TELEX_READONLY", "TELEX_NO_SEND"):
+        monkeypatch.delenv("TELEX_READONLY", raising=False)
+        monkeypatch.delenv("TELEX_NO_SEND", raising=False)
         monkeypatch.setenv(env_var, "1")
 
         rc_wh = cli.main(

@@ -14,7 +14,7 @@ from telethon import errors as telethon_errors, utils
 from telethon.sessions import MemorySession
 from telethon.tl import functions, types
 
-from tgcli.client import Client
+from telex.client import Client
 
 
 def _user(user_id: int, username: str | None) -> types.User:
@@ -40,7 +40,7 @@ def _get_user(user_id: int):
 
 
 class RecordingClient(Client):
-    """A tgcli Client that never connects: it answers RPCs from tables."""
+    """A telex Client that never connects: it answers RPCs from tables."""
 
     def __init__(self, *, entities=(), resolved=None, fail=None):
         super().__init__(MemorySession(), 1, "hash")

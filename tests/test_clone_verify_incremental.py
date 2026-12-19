@@ -9,6 +9,7 @@ import stat
 import pytest
 from telethon.tl import functions, types
 
+from telex.clone import cdc, state, verify
 from tests.conftest import make_session_fake
 from tests.fakes import messages
 from tests.fakes.clone import (
@@ -22,7 +23,6 @@ from tests.test_cli_clone_verify import (
     VerifyClient,
     VerifyCommentsClient,
 )
-from tgcli.clone import cdc, state, verify
 
 
 def _run_incremental(run_json, extra_args=(), *, code=0):

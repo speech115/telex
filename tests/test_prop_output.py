@@ -13,11 +13,11 @@ import json
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 
+from telex import output
+from telex.cli import main
+from telex.clone.progress import MEGABYTE, PROGRESS_EVERY_BYTES, SyncProgress
+from telex.formatting import mask_phone, mask_phones_in_text
 from tests.conftest import FakeClient, make_session_fake, ns
-from tgcli import output
-from tgcli.cli import main
-from tgcli.clone.progress import MEGABYTE, PROGRESS_EVERY_BYTES, SyncProgress
-from tgcli.formatting import mask_phone, mask_phones_in_text
 
 FIXTURES_OK = [HealthCheck.function_scoped_fixture]
 CONTROLS = {*range(0x00, 0x20), 0x7F, *range(0x80, 0xA0)}

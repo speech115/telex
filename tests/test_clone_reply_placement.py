@@ -1,4 +1,4 @@
-"""Property: every clone reply lands where its parent lives (tgcli-improvements §3).
+"""Property: every clone reply lands where its parent lives (telex-improvements §3).
 
 Each reply bug clone has had (#313, #315, #321) sat in a combination no single
 scenario test enumerated: a post replying to a post while the comments leg's
@@ -24,11 +24,11 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from telethon.tl import types
 
+from telex.cli import main
+from telex.clone import legs, state
 from tests.conftest import make_session_fake
 from tests.fakes import clone_world
 from tests.fakes.clone_world import Comment, Post, Reply, World
-from tgcli.cli import main
-from tgcli.clone import legs, state
 
 _CHATS = {
     clone_world.DESTINATION_CHANNEL: "channel",
@@ -228,7 +228,7 @@ def test_every_clone_reply_lands_with_its_parent_or_is_counted_flat(
     world, config_env, tmp_path_factory, capsys, mode
 ):
     with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path_factory.mktemp("state")))
+        monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path_factory.mktemp("state")))
         monkeypatch.setattr(legs, "WINDOW", world.window)
         seeded, client = clone_world.build(world)
         make_session_fake(monkeypatch, client)
@@ -271,7 +271,7 @@ def test_a_resumed_sync_keeps_a_posts_reply_to_a_comment_not_copied_yet(
         discussion_cursor=0,
         window=1,
     )
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setattr(legs, "WINDOW", world.window)
     _, client = clone_world.build(world)
     make_session_fake(monkeypatch, client)
@@ -307,7 +307,7 @@ def test_a_stalled_comments_leg_releases_only_the_post_it_blocks(
         discussion_cursor=0,
         window=2,
     )
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setattr(legs, "WINDOW", world.window)
     _, client = clone_world.build(world)
     make_session_fake(monkeypatch, client)
