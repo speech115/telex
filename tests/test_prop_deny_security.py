@@ -11,10 +11,10 @@ from hypothesis import given, settings, strategies as st
 from telethon.tl import types
 
 from mcp import MCPError
+from telex import chatref, events as events_mod, safety
+from telex.commands import identity, search as search_cmd
+from telex.errors import ConfigError, PolicyError
 from telex_mcp import confirm as mcp_confirm, events_ext, outbox
-from tgcli import chatref, events as events_mod, safety
-from tgcli.commands import identity, search as search_cmd
-from tgcli.errors import ConfigError, PolicyError
 
 
 @given(raw=st.text(max_size=64))
@@ -188,7 +188,7 @@ def test_mcp_confirm_binds_previewed_peer_ref_for_commit():
 
 
 def test_client_chokepoint_blocks_denied_peer_bypass():
-    from tgcli.client import _enforce_entity_allowed
+    from telex.client import _enforce_entity_allowed
 
     prev = safety.denied_peers
     safety.denied_peers = lambda *_a, **_k: frozenset({777000, 424242})
@@ -290,10 +290,10 @@ _PEER_AGNOSTIC_COMMANDS = frozenset(
 def test_every_registry_command_is_classified_for_deny_policy_and_blocks_denied_reads(
     tmp_path, monkeypatch, capsys
 ):
+    from telex.cli import main
+    from telex.registry import COMMANDS
     from tests.conftest import FakeClient, make_session_fake, write_config
     from tests.fakes.archive import seed_search_corpus
-    from tgcli.cli import main
-    from tgcli.registry import COMMANDS
 
     covered = (
         set(_PEER_TARGETED_READS)
@@ -344,7 +344,7 @@ def test_real_client_chokepoint_pagination_and_channel_diff(monkeypatch):
     from telethon.sessions import MemorySession
     from telethon.tl import functions
 
-    from tgcli.client import Client
+    from telex.client import Client
 
     denied_channel_marked = utils.get_peer_id(types.PeerChannel(999888))
     monkeypatch.setattr(
@@ -519,8 +519,8 @@ def test_real_client_chokepoint_pagination_and_channel_diff(monkeypatch):
 def test_clone_metadata_degrades_on_denied_peer_policy_error(monkeypatch):
     from telethon.sessions import MemorySession
 
-    from tgcli.client import Client
-    from tgcli.clone import attribution, quotes, snapshot
+    from telex.client import Client
+    from telex.clone import attribution, quotes, snapshot
 
     monkeypatch.setattr(safety, "denied_peers", lambda *_a, **_k: frozenset({777000}))
 

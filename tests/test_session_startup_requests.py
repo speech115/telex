@@ -2,7 +2,7 @@
 
 Telethon's `connect()` on a session without saved update state logs in its
 updates machinery: users.GetUsers, then updates.GetState and
-updates.GetDifference. tgcli never handles live updates, so a command pays
+updates.GetDifference. telex never handles live updates, so a command pays
 only the layer init and one GetUsers that proves the session is authorized
 (and answers the command's own `get_me()`).
 """
@@ -16,16 +16,16 @@ import json
 import pytest
 from telethon.tl import functions, types
 
-from tgcli import session
-from tgcli.cli import main
-from tgcli.config import Account
+from telex import session
+from telex.cli import main
+from telex.config import Account
 
 ACCOUNT = Account(alias="a", api_id=1, api_hash="h", session="s")
 
 
 @pytest.fixture
 def state(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     return tmp_path
 
 
@@ -171,7 +171,7 @@ def test_cli_doctor_connect_sends_only_init_and_one_get_users(
         'default = "a"\n\n[accounts.a]\napi_id = 1\napi_hash = "h"\nsession = "s"\n',
         encoding="utf-8",
     )
-    monkeypatch.setenv("TGCLI_CONFIG", str(config_path))
+    monkeypatch.setenv("TELEX_CONFIG", str(config_path))
     session_file = state / "sessions" / "s.session"
     session_file.parent.mkdir(parents=True, exist_ok=True)
     session_file.touch()

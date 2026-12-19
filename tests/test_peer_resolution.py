@@ -7,9 +7,9 @@ from telethon import TelegramClient, utils
 from telethon.sessions import MemorySession
 from telethon.tl import functions, types
 
+from telex.cli import main
 from tests.conftest import FakeClient, make_session_fake, ns
 from tests.fakes.messages import DATE, message
-from tgcli.cli import main
 
 PEER_ID = 1234567890
 CHANNEL_ID = -1001234567890
@@ -78,8 +78,8 @@ def config_env(tmp_path, monkeypatch):
         'default_account = "main"\n[accounts.main]\n'
         'api_id = 12345\napi_hash = "offline-placeholder"\n'
     )
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    monkeypatch.setenv("TGCLI_READONLY", "1")
+    monkeypatch.setenv("TELEX_CONFIG", str(path))
+    monkeypatch.setenv("TELEX_READONLY", "1")
 
 
 def _argv(command, tail, peer):

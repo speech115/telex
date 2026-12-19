@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
-from tgcli.clone import discussion
+from telex.clone import discussion
 
 
 def test_is_discussion_destination_rejects_forum():
@@ -54,7 +54,7 @@ def test_adopt_maps_unreachable_recorded_group_to_policy_error():
     the same PolicyError as an unresolvable id, not a raw Telethon error."""
     import pytest
 
-    from tgcli.errors import PolicyError
+    from telex.errors import PolicyError
 
     for error in (
         telethon_errors.ChannelPrivateError(request=None),

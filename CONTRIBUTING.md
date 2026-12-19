@@ -1,6 +1,6 @@
-# Contributing to Telex (tgcli)
+# Contributing to Telex
 
-Thanks for helping. Telex (`tgcli`) signs in as a real Telegram account, so changes are
+Thanks for helping. Telex (`telex`) signs in as a real Telegram account, so changes are
 small, tested, and reviewed one at a time.
 
 ## Before you start
@@ -25,7 +25,7 @@ uv sync
 
 The rules every change follows are in [AGENTS.md](AGENTS.md). In short:
 
-- Keep `TGCLI_READONLY=1` while developing. Tests never touch a live account.
+- Keep `TELEX_READONLY=1` while developing. Tests never touch a live account.
 - Test at the CLI seam: `main(argv)` with `FakeClient`. A bug fix starts with a
   test that fails on `main`.
 - One change per pull request to `main`, from a branch. Prefix the title with

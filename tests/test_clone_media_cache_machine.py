@@ -23,9 +23,9 @@ from hypothesis import settings, strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 from telethon.tl import types
 
+from telex import transfer
+from telex.clone import reupload, state
 from tests.fakes.clone import message
-from tgcli import transfer
-from tgcli.clone import reupload, state
 
 CHUNK_SIZE = 64
 MESSAGES = (2, 3)
@@ -91,7 +91,7 @@ class CacheMachine(RuleBasedStateMachine):
         self._runner = asyncio.Runner()
         self._runner.__enter__()
         self.directory = tempfile.TemporaryDirectory()
-        self.patch.setenv("TGCLI_STATE_DIR", self.directory.name)
+        self.patch.setenv("TELEX_STATE_DIR", self.directory.name)
         self.clone_state = state.CloneState.new(
             account_user_id=1, source_peer_id=2, source_title="S"
         )

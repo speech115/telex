@@ -9,12 +9,12 @@ from types import SimpleNamespace
 import pytest
 from telethon import errors as telethon_errors
 
-from tgcli import desktop, login_state, session as session_mod
-from tgcli.cli import main
-from tgcli.commands import login as login_cmd
-from tgcli.config import load_config
-from tgcli.errors import ConfigError, PolicyError
-from tgcli.formatting import mask_phone
+from telex import desktop, login_state, session as session_mod
+from telex.cli import main
+from telex.commands import login as login_cmd
+from telex.config import load_config
+from telex.errors import ConfigError, PolicyError
+from telex.formatting import mask_phone
 
 SAMPLE = """
 default_account = "main"
@@ -35,8 +35,8 @@ def env(tmp_path, monkeypatch):
     state = tmp_path / "state"
     state.mkdir()
     (state / "sessions").mkdir()
-    monkeypatch.setenv("TGCLI_CONFIG", str(config_path))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    monkeypatch.setenv("TELEX_CONFIG", str(config_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(state))
     monkeypatch.setattr(desktop, "dialog_available", lambda: False)
     return {"config": config_path, "state": state}
 
@@ -438,7 +438,7 @@ def test_login_finishing_after_its_account_was_removed_leaves_no_session(
     """`accounts remove` can run while `--continue` waits on Telegram, after
     the continue already loaded config. The promoted session then outlived a
     remove that reported success: a live key for an account that is gone."""
-    from tgcli.commands import accounts as accounts_cmd
+    from telex.commands import accounts as accounts_cmd
 
     env["config"].write_text(
         SAMPLE + '\n[accounts.work]\napi_id = 5\napi_hash = "hw"\nsession = "work"\n'
@@ -476,7 +476,7 @@ def test_login_after_a_keep_session_remove_restores_the_kept_session(
     """`accounts remove --keep-session` racing `--continue`: promote moved the
     kept session to `.bak`, then the discard deleted both, so the session the
     remove reported as kept was gone."""
-    from tgcli.commands import accounts as accounts_cmd
+    from telex.commands import accounts as accounts_cmd
 
     env["config"].write_text(
         SAMPLE + '\n[accounts.work]\napi_id = 5\napi_hash = "hw"\nsession = "work"\n'

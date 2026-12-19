@@ -47,11 +47,11 @@ from hypothesis.stateful import (
 )
 from telethon.tl import types
 
+from telex.cli import main
+from telex.clone import legs, state
 from tests.conftest import make_session_fake
 from tests.fakes import clone_faults, clone_world
 from tests.fakes.clone import SAMPLE, message
-from tgcli.cli import main
-from tgcli.clone import legs, state
 
 plans = st.dictionaries(
     st.integers(0, 30), st.sampled_from(clone_faults.KINDS), max_size=2
@@ -86,9 +86,9 @@ class CloneSyncFaultMachine(RuleBasedStateMachine):
         self.directory = tempfile.TemporaryDirectory()
         root = Path(self.directory.name)
         (root / "config.toml").write_text(SAMPLE)
-        self.patch.setenv("TGCLI_CONFIG", str(root / "config.toml"))
-        self.patch.setenv("TGCLI_STATE_DIR", str(root / "state"))
-        self.patch.delenv("TGCLI_READONLY", raising=False)
+        self.patch.setenv("TELEX_CONFIG", str(root / "config.toml"))
+        self.patch.setenv("TELEX_STATE_DIR", str(root / "state"))
+        self.patch.delenv("TELEX_READONLY", raising=False)
         self.repaired: set[tuple[str, int]] = set()
         self.epoch = datetime.now(UTC)
         self.clock = 0
@@ -116,11 +116,11 @@ class CloneSyncFaultMachine(RuleBasedStateMachine):
         self.world = world
         self.patch.setattr(legs, "WINDOW", world.window)
         root = Path(self.directory.name)
-        self.patch.setenv("TGCLI_STATE_DIR", str(root / "oracle"))
+        self.patch.setenv("TELEX_STATE_DIR", str(root / "oracle"))
         self.client = self._client(world)
         assert self._run({}) == 0, self.err
         self.oracle = clone_faults.shape(self.client, self._recorded())
-        self.patch.setenv("TGCLI_STATE_DIR", str(root / "state"))
+        self.patch.setenv("TELEX_STATE_DIR", str(root / "state"))
         self.client = self._client(world)
 
     def _run(self, plan, sends=None) -> int | None:

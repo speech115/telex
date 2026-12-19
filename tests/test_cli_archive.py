@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 
 from telethon.tl.types import Channel, Message, PeerUser
 
+from telex.cli import main
+from telex.commands import archive as archive_cmd
 from tests.conftest import FakeClient, make_session_fake
 from tests.fakes.archive import (
     archive_client,
@@ -15,8 +17,6 @@ from tests.fakes.archive import (
     block_telegram_session,
     seed_search_corpus,
 )
-from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd
 
 SAMPLE = """
 default_account = "main"
@@ -266,11 +266,11 @@ def test_config_archive_root_override(tmp_path, monkeypatch, capsys):
     custom = tmp_path / "custom-archive"
     config = tmp_path / "config.toml"
     config.write_text(SAMPLE + "\n[archive]\n" + f'root = "{custom}"\n')
-    monkeypatch.setenv("TGCLI_CONFIG", str(config))
+    monkeypatch.setenv("TELEX_CONFIG", str(config))
     state = tmp_path / "state"
     (state / "sessions").mkdir(parents=True)
     (state / "sessions" / "main.session").write_bytes(b"x")
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(state))
     make_session_fake(monkeypatch, archive_client())
     assert main(["archive", "init", "--json"]) == 0
     assert (custom / "main" / "archive.db").is_file()
@@ -335,7 +335,7 @@ def test_backfill_takeout_uses_takeout_session_and_zero_wait_time(
 ):
     from types import SimpleNamespace
 
-    from tgcli.commands import archive as archive_mod
+    from telex.commands import archive as archive_mod
 
     user = archive_user()
     messages = [_msg(mid=2, text="two"), _msg(mid=1, text="one")]

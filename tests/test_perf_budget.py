@@ -1,4 +1,4 @@
-"""Deterministic CI performance budgets covering every registered tgcli command.
+"""Deterministic CI performance budgets covering every registered telex command.
 
 Enforces four structural roofline contracts in `./scripts/gate.sh`:
 1. Exhaustive budget table: every command in `registry.COMMANDS` has a declared
@@ -22,9 +22,9 @@ from types import SimpleNamespace
 
 from telethon.tl import functions, types
 
+from telex import cli, keep, peer_index, registry
+from telex.commands import doctor as doctor_cmd
 from tests.conftest import FakeClient, make_session_fake
-from tgcli import cli, keep, peer_index, registry
-from tgcli.commands import doctor as doctor_cmd
 
 
 @dataclass(frozen=True)
@@ -162,10 +162,10 @@ def test_offline_and_cached_commands_import_zero_telethon(
     import ast
     from pathlib import Path
 
-    from tgcli.archive import store as archive_store
+    from telex.archive import store as archive_store
 
-    monkeypatch.setenv("TGCLI_READONLY", "1")
-    monkeypatch.setenv("TGCLI_KEEP", "0")
+    monkeypatch.setenv("TELEX_READONLY", "1")
+    monkeypatch.setenv("TELEX_KEEP", "0")
     alice = types.User(
         id=101, access_hash=111, first_name="Alice", username="alice_u", contact=True
     )
@@ -221,7 +221,7 @@ def test_offline_and_cached_commands_import_zero_telethon(
     script = "\n".join(
         [
             "import json, sys",
-            "from tgcli import cli",
+            "from telex import cli",
             f"cases = {json.dumps(items)!r}",
             "for name, argv, allowed in json.loads(cases):",
             "    rc = cli.main(argv)",
@@ -247,7 +247,7 @@ def test_offline_and_cached_commands_import_zero_telethon(
 class _BudgetClient(FakeClient):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self._tgcli_session_name = "main"
+        self._telex_session_name = "main"
         me_obj = kwargs.get("me")
         self._mb_entity_cache = SimpleNamespace(
             self_id=me_obj.id if me_obj is not None else 777
@@ -345,8 +345,8 @@ def test_warm_rpc_ceilings_and_span_closure_across_command_classes(
     config_env, tmp_path, monkeypatch, capsys
 ) -> None:
     trace_file = tmp_path / "budget-trace.jsonl"
-    monkeypatch.setenv("TGCLI_TRACE_FILE", str(trace_file))
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_TRACE_FILE", str(trace_file))
+    monkeypatch.setenv("TELEX_READONLY", "0")
 
     alice = types.User(
         id=101, access_hash=111, first_name="Alice", username="alice_u", contact=True

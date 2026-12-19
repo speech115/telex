@@ -10,9 +10,9 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex.cli import main
+from telex.commands.chat import extract_invite_hash
 from tests.conftest import FakeClient, make_session_fake
-from tgcli.cli import main
-from tgcli.commands.chat import extract_invite_hash
 
 
 class _ChatFake(FakeClient):
@@ -72,7 +72,7 @@ def test_extract_invite_hash(raw, expected):
 
 
 def test_chat_join_invite_and_request_sent(config_env, monkeypatch, capsys):
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     ch = _channel(1001, "Block 2")
 
     def on_call(req):
@@ -111,7 +111,7 @@ def test_chat_join_invite_and_request_sent(config_env, monkeypatch, capsys):
 
 
 def test_chat_join_by_handle_and_leave(config_env, monkeypatch, capsys):
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     ch = _channel(1001, "Public")
     grp = _group(2002, "Basic")
 
@@ -138,7 +138,7 @@ def test_chat_join_by_handle_and_leave(config_env, monkeypatch, capsys):
 
 
 def test_chat_create_and_edit(config_env, monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     ch = _channel(1009, "NewChan")
     alice = types.User(id=42, access_hash=7, first_name="Alice")
 
@@ -196,7 +196,7 @@ def test_chat_create_and_edit(config_env, monkeypatch, capsys, tmp_path):
 
 
 def test_invite_list_create_revoke(config_env, monkeypatch, capsys):
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     ch = _channel(1001, "Club")
     inv = types.ChatInviteExported(
         link="https://t.me/+secret123",

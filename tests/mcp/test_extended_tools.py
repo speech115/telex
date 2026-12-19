@@ -10,9 +10,9 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ElicitResult
 
+from telex import cli, preflight, registry
+from telex.parser import build_parser
 from telex_mcp import confirm, tools, untrusted
-from tgcli import cli, preflight, registry
-from tgcli.parser import build_parser
 
 from .harness import live, reset_tg_calls, stop_live, tg_calls
 
@@ -61,7 +61,7 @@ def test_extended_mcp_tools_registered_and_hide_approval():
         assert "approval" not in props, f"{name} leaked approval into schema"
 
 
-def test_extended_mcp_tools_route_to_tg_cli_and_block_flag_injection(monkeypatch):
+def test_extended_mcp_tools_route_to_telex_and_block_flag_injection(monkeypatch):
     calls: list[tuple[tuple, str | None]] = []
 
     async def fake_tg(*args, account=None, **_kw):
@@ -204,8 +204,8 @@ def test_untrusted_fences_bot_and_member_fields():
 
 
 def _parse_and_preflight(argv: list[str], monkeypatch):
-    monkeypatch.delenv("TGCLI_READONLY", raising=False)
-    monkeypatch.delenv("TGCLI_NO_SEND", raising=False)
+    monkeypatch.delenv("TELEX_READONLY", raising=False)
+    monkeypatch.delenv("TELEX_NO_SEND", raising=False)
     parser = build_parser()
     parsed = parser.parse_args(argv)
     cli._apply_global_defaults(parsed)

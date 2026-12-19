@@ -1,8 +1,8 @@
 import datetime as dt
 import json
 
+from telex.cli import main
 from tests.conftest import FakeClient, make_session_fake, ns
-from tgcli.cli import main
 
 
 def make_fake(message_ids=(42,)):

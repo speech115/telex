@@ -8,10 +8,10 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
+from telex.cli import main
+from telex.clone import state, statedb
 from tests.conftest import make_session_fake
 from tests.fakes.clone import CloneSyncClient, message, seed_clone
-from tgcli.cli import main
-from tgcli.clone import state, statedb
 
 
 def _seed_unreachable_clone() -> state.CloneState:

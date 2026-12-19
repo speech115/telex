@@ -36,16 +36,16 @@ from telethon.tl.types.updates import (
     State,
 )
 
-from tgcli import pace
-from tgcli.archive import (
+from telex import pace
+from telex.archive import (
     backfill as backfill_mod,
     changes_cursor,
     schema,
     store as store_mod,
     sync as sync_mod,
 )
-from tgcli.errors import RateLimitError
-from tgcli.tg_errors import FLOOD_ERRORS
+from telex.errors import RateLimitError
+from telex.tg_errors import FLOOD_ERRORS
 
 PEER = 7
 ME = 42
@@ -181,7 +181,7 @@ class Server:
 def _open(db: bytes) -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:", cached_statements=0)
     conn.row_factory = sqlite3.Row
-    conn.create_function("tgcli_casefold", 1, schema._casefold)
+    conn.create_function("telex_casefold", 1, schema._casefold)
     if db:
         conn.deserialize(db)
     else:
@@ -452,7 +452,7 @@ class _fast_pacing:
         self.page = bounds.page
 
     def __enter__(self):
-        from tgcli import safety
+        from telex import safety
 
         self.saved = (pace.PAGE_WAIT_S, sync_mod.CATCHUP_LIMIT, safety.denied_peers)
         pace.PAGE_WAIT_S = 0.0
@@ -460,6 +460,6 @@ class _fast_pacing:
         safety.denied_peers = lambda *_args, **_kwargs: frozenset()
 
     def __exit__(self, *exc):
-        from tgcli import safety
+        from telex import safety
 
         pace.PAGE_WAIT_S, sync_mod.CATCHUP_LIMIT, safety.denied_peers = self.saved

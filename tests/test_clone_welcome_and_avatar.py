@@ -6,9 +6,9 @@ import pytest
 from telethon import errors
 from telethon.tl import functions as f, types as t
 
+from telex.cli import main
 from tests.conftest import make_session_fake
 from tests.fakes.clone_init import CloneInitClient, channel
-from tgcli.cli import main
 
 FORBIDDEN_WELCOME = (
     f.ephemeral.DeleteWelcomeMessageRequest,

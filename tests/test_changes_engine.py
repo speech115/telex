@@ -27,8 +27,8 @@ from telethon.tl.types.updates import (
     State,
 )
 
-from tgcli.archive import changes as changes_cmd
-from tgcli.archive.changes_cursor import ChangesCursor
+from telex.archive import changes as changes_cmd
+from telex.archive.changes_cursor import ChangesCursor
 
 
 def _state(pts=10, qts=1, seq=2, date=None):

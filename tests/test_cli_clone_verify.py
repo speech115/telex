@@ -7,6 +7,7 @@ import inspect
 import pytest
 from telethon.tl import types
 
+from telex.clone import state, verify
 from tests.conftest import make_session_fake
 from tests.fakes import messages as fake_messages
 from tests.fakes.clone import (
@@ -19,7 +20,6 @@ from tests.fakes.clone import (
     seed_clone,
     seed_comments_clone,
 )
-from tgcli.clone import state, verify
 
 PHOTO = types.MessageMediaPhoto(photo=types.PhotoEmpty(id=7))
 SPOILER_PHOTO = types.MessageMediaPhoto(photo=types.PhotoEmpty(id=7), spoiler=True)

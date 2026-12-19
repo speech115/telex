@@ -5,6 +5,10 @@ from datetime import UTC, datetime
 import pytest
 from telethon import errors as telethon_errors
 
+from telex import session
+from telex.cli import main
+from telex.commands import media as media_cmd
+from telex.errors import ConfigError
 from tests.conftest import FakeClient, make_session_fake, ns
 from tests.fakes.media import (
     StreamingClient,
@@ -12,10 +16,6 @@ from tests.fakes.media import (
     photo_media,
     real_message,
 )
-from tgcli import session
-from tgcli.cli import main
-from tgcli.commands import media as media_cmd
-from tgcli.errors import ConfigError
 
 
 def test_media_download_missing_explicit_id_continues_with_filters(

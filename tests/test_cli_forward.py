@@ -5,9 +5,9 @@ import pytest
 from telethon.errors import RandomIdDuplicateError
 from telethon.tl import functions, types
 
+from telex import safety
+from telex.cli import main
 from tests.conftest import FakeClient, make_session_fake, ns
-from tgcli import safety
-from tgcli.cli import main
 
 WHEN = dt.datetime(2026, 11, 18, 9, 0, tzinfo=dt.UTC)
 CHAN_PEER = types.InputPeerChannel(channel_id=5, access_hash=50)
@@ -132,11 +132,11 @@ def test_forward_reports_already_sent_on_duplicate_random_id(
     }
 
 
-@pytest.mark.parametrize("flag", ["--readonly", "TGCLI_READONLY", "TGCLI_NO_SEND"])
+@pytest.mark.parametrize("flag", ["--readonly", "TELEX_READONLY", "TELEX_NO_SEND"])
 def test_forward_is_blocked_by_mutation_gates(config_env, monkeypatch, capsys, flag):
     client = make_client()
     make_session_fake(monkeypatch, client)
-    if flag.startswith("TGCLI_"):
+    if flag.startswith("TELEX_"):
         monkeypatch.setenv(flag, "1")
         argv = ["forward", "@chan", "42", "@alice", "--json"]
     else:

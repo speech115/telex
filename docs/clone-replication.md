@@ -49,7 +49,7 @@ Run `tg clone verify SOURCE --json`. Inspect `metadata.pending_posts` and `metad
 - The forward quota is shared by account alias and bucket in one state directory. It counts messages in a rolling hour, including reserved attempts that fail. Existing older builds and other hosts do not participate. Respect Telegram's reported cooldown even when local quota remains.
 - Link edits use their own adaptive pacing with a four-second minimum between requests. A live run on 2026-12-17 hit a 113-second wait on edit attempt 45 after roughly 22 seconds. The interval includes headroom over the observed time per attempt across that run and its cooldown. Telegram can still impose a wait.
 - A long destination tail is read with page spacing. A stale file reference gets one refresh attempt after media identity checks. Re-upload remains available if reuse fails. Flood and authorization errors stop the fallback.
-- Set `TGCLI_TRACE_FILE` to a private path to inspect `clone_ms`. Stages include nested work and waiting. Adding them double counts time.
+- Set `TELEX_TRACE_FILE` to a private path to inspect `clone_ms`. Stages include nested work and waiting. Adding them double counts time.
 - Reproduce the scheduling experiment with `uv run --frozen python scripts/bench-clone.py --priority --repeat 6`. On 2026-12-17, six paired offline trials with 216 post messages and 96 comments reached the last post on send 97 with priority and 153 by default. Both completed in 193 sends. The fixture checks that every item was copied once. Network latency and Telegram limits are absent, so this measures scheduling only.
 - Run `uv run --frozen python scripts/bench-clone.py --repeat 5` to check the default scenarios against their committed request and persistence counts. Run `./scripts/gate.sh` for the project checks.
 
@@ -74,7 +74,7 @@ Use the same Telegram client build, OS, display scale, theme, font, chat width a
 Place lossless PNGs in private local directories outside the checkout, for example `source/case-01-slide-02.png` and `clone/case-01-slide-02.png` under a single root. The optional test needs ImageMagick 7. Put one expected PNG filename per line in `expected.txt` in the root before capture. The manifest catches slides missing from both sides. Without it the result covers only the files supplied.
 
 ```sh
-TGCLI_READONLY=1 TGCLI_NO_SEND=1 TGCLI_VISUAL_PAIRS=/private/path/to/pairs \
+TELEX_READONLY=1 TELEX_NO_SEND=1 TELEX_VISUAL_PAIRS=/private/path/to/pairs \
   uv run --frozen pytest -q tests/test_clone_screenshots.py
 ```
 

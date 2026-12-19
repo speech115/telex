@@ -19,15 +19,15 @@ TIME_SENSITIVE_TESTS = [
 
 
 def test_time_sensitive_suite_survives_one_year_clock_shift():
-    if os.environ.get("TGCLI_TEST_FUTURE_DAYS"):
+    if os.environ.get("TELEX_TEST_FUTURE_DAYS"):
         return
     env = {
         **os.environ,
-        "TGCLI_TEST_FUTURE_DAYS": "365",
-        "TGCLI_READONLY": "1",
-        "TGCLI_ACCOUNT": "gate-isolation",
+        "TELEX_TEST_FUTURE_DAYS": "365",
+        "TELEX_READONLY": "1",
+        "TELEX_ACCOUNT": "gate-isolation",
     }
-    env.pop("TGCLI_TEST_SHARD", None)
+    env.pop("TELEX_TEST_SHARD", None)
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-o", "addopts=", *TIME_SENSITIVE_TESTS],
         cwd=ROOT,
@@ -40,7 +40,7 @@ def test_time_sensitive_suite_survives_one_year_clock_shift():
 
 
 def test_clock_shift_catches_hardcoded_calendar_date_timebomb(tmp_path: Path):
-    if os.environ.get("TGCLI_TEST_FUTURE_DAYS"):
+    if os.environ.get("TELEX_TEST_FUTURE_DAYS"):
         return
     from datetime import UTC, datetime
 
@@ -49,15 +49,15 @@ def test_clock_shift_catches_hardcoded_calendar_date_timebomb(tmp_path: Path):
     bomb.write_text(
         "pytest_plugins = ['tests.conftest']\n"
         "from datetime import UTC, datetime\n"
-        "from tgcli.archive import fast_read\n"
+        "from telex.archive import fast_read\n"
         "def test_hardcoded_freshness_fails_in_future():\n"
         f"    fixed = datetime({now.year}, {now.month}, {now.day}, "
         f"{now.hour}, {now.minute}, {now.second}, tzinfo=UTC)\n"
         "    assert fast_read._fresh(fixed.isoformat(), 3600)\n"
     )
-    base_env = {**os.environ, "TGCLI_READONLY": "1", "PYTHONPATH": str(ROOT)}
-    base_env.pop("TGCLI_TEST_SHARD", None)
-    base_env.pop("TGCLI_TEST_FUTURE_DAYS", None)
+    base_env = {**os.environ, "TELEX_READONLY": "1", "PYTHONPATH": str(ROOT)}
+    base_env.pop("TELEX_TEST_SHARD", None)
+    base_env.pop("TELEX_TEST_FUTURE_DAYS", None)
     cmd = [
         sys.executable,
         "-m",
@@ -78,7 +78,7 @@ def test_clock_shift_catches_hardcoded_calendar_date_timebomb(tmp_path: Path):
     proc_future = subprocess.run(
         cmd,
         cwd=ROOT,
-        env={**base_env, "TGCLI_TEST_FUTURE_DAYS": "365"},
+        env={**base_env, "TELEX_TEST_FUTURE_DAYS": "365"},
         capture_output=True,
         text=True,
         check=False,

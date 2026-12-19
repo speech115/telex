@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import pytest
 
+from telex import login_state
+from telex.errors import ConfigError
 from tests.models.concurrency_models import (
     verify_daemon_worker_lifecycle,
     verify_login_promote,
     verify_socket_publish,
 )
-from tgcli import login_state
-from tgcli.errors import ConfigError
 
 pytestmark = pytest.mark.macos_os
 
@@ -47,7 +47,7 @@ def test_replay_pr516_promote_rollback_keeps_existing_session_on_disk(
     tmp_path, monkeypatch
 ):
     """Replay the PR #516 counterexample on real files and fcntl locks."""
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     attempt = login_state.create_attempt(
         "work", "phone", api_id=1, api_hash="h", is_new=True
     )

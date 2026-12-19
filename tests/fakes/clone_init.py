@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from telethon.tl import functions, types
 
-from tgcli.clone import attribution, state
+from telex.clone import attribution, state
 
 
 def channel(channel_id, title, **overrides):

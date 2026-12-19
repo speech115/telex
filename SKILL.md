@@ -1,5 +1,5 @@
 ---
-name: tgcli
+name: telex
 description: Telex (`tg` / `telex`) — fast Telegram CLI, daemon, archive, cloner, and real-time event bus for humans and AI agents. Use it for any live Telegram task.
 ---
 
@@ -38,12 +38,12 @@ pass `--live` to force Telegram. Every flag of a command is in
 - Exit 3 `needs reauthentication` means the session is dead: log it in again
   (`accounts login ALIAS --phone PHONE`, then `--continue LOGIN_ID --code …`).
 - Never open a `.session` file directly with `python3`; use `tg` / `telex`.
-- `--readonly`, `TGCLI_READONLY=1` and `TGCLI_NO_SEND=1` block every write
+- `--readonly`, `TELEX_READONLY=1` and `TELEX_NO_SEND=1` block every write
   with exit 2 before any request.
 - Telegram service notifications (`777000`, login codes) and any chat listed in
   `[safety].deny_chats` in `config.toml` are always blocked with exit 2 and
   redacted from `dialogs`, archive reads, and the event stream.
-- Account: `--account` > `TGCLI_ACCOUNT` > the config default.
+- Account: `--account` > `TELEX_ACCOUNT` > the config default.
 - Chats are `@username`, a `t.me/` link, or a numeric id.
 - For `read`, `search`, `message` and `info`, use the exact negative
   dialog id from `tg dialogs` for a group/channel. A different peer resolved

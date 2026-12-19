@@ -20,8 +20,8 @@ from telethon.tl.types.updates import (
     ChannelDifferenceTooLong,
 )
 
-from tgcli.archive import changes, explore, store as store_mod
-from tgcli.errors import PolicyError
+from telex.archive import changes, explore, store as store_mod
+from telex.errors import PolicyError
 
 
 @pytest.mark.parametrize(

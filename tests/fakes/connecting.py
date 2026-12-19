@@ -1,7 +1,7 @@
 """A FakeClient that `session.client` and `session.hold` can connect."""
 
+from telex import session
 from tests.conftest import FakeClient
-from tgcli import session
 
 
 class ConnectingClient(FakeClient):

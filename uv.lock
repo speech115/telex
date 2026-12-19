@@ -974,7 +974,7 @@ wheels = [
 ]
 
 [[package]]
-name = "tgcli"
+name = "telex"
 version = "7.2.1"
 source = { editable = "." }
 dependencies = [

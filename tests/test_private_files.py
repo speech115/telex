@@ -11,11 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from tgcli import authclient, invocations, safety, session, state_paths
-from tgcli.archive import schema
-from tgcli.clone import statedb
-from tgcli.commands import accounts as accounts_cmd
-from tgcli.config import Account
+from telex import authclient, invocations, safety, session, state_paths
+from telex.archive import schema
+from telex.clone import statedb
+from telex.commands import accounts as accounts_cmd
+from telex.config import Account
 
 pytestmark = pytest.mark.macos_os
 
@@ -26,7 +26,7 @@ def _mode(path: Path) -> int:
 
 @pytest.fixture
 def no_chmod(monkeypatch, wide_umask, tmp_path):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setattr(os, "chmod", lambda *args, **kwargs: None)
 
 

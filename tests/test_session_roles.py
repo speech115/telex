@@ -6,16 +6,16 @@ from pathlib import Path
 
 import pytest
 
-from tgcli import session
-from tgcli.config import Account, validate_role_name
-from tgcli.errors import ConfigError
+from telex import session
+from telex.config import Account, validate_role_name
+from telex.errors import ConfigError
 
 ACCOUNT = Account(alias="work", api_id=1, api_hash="h", session="Work")
 
 
 @pytest.fixture
 def state(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     return tmp_path
 
 
@@ -128,15 +128,15 @@ def config_env(tmp_path, monkeypatch):
     config_path.write_text(SAMPLE)
     state = tmp_path / "state"
     (state / "sessions").mkdir(parents=True)
-    monkeypatch.setenv("TGCLI_CONFIG", str(config_path))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    monkeypatch.setenv("TELEX_CONFIG", str(config_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(state))
     return {"config": config_path, "state": state}
 
 
 def test_show_lists_roles(config_env):
-    from tgcli.cli import main
-    from tgcli.commands import accounts as accounts_cmd
-    from tgcli.config import load_config
+    from telex.cli import main
+    from telex.commands import accounts as accounts_cmd
+    from telex.config import load_config
 
     sessions = config_env["state"] / "sessions"
     (sessions / "Work.session").write_bytes(b"p")
@@ -156,8 +156,8 @@ def test_show_lists_roles(config_env):
 
 def test_remove_role_deletes_only_role_files(config_env, capsys, run_json):
 
-    from tgcli.cli import main
-    from tgcli.config import load_config
+    from telex.cli import main
+    from telex.config import load_config
 
     sessions = config_env["state"] / "sessions"
     primary = sessions / "Work.session"
@@ -190,7 +190,7 @@ def test_remove_role_deletes_only_role_files(config_env, capsys, run_json):
 def test_remove_role_unknown_exits_4(config_env, capsys):
     import json
 
-    from tgcli.cli import main
+    from telex.cli import main
 
     (config_env["state"] / "sessions" / "Work.session").write_bytes(b"p")
     code = main(["accounts", "remove", "work", "--role", "job", "--confirm", "--json"])
@@ -203,7 +203,7 @@ def test_remove_role_deletes_a_role_left_with_only_its_backup(config_env, capsys
     live key; `--role` removal exited 4 and could not reach it."""
     import json
 
-    from tgcli.cli import main
+    from telex.cli import main
 
     bak = config_env["state"] / "sessions" / "Work@job.session.bak"
     bak.write_bytes(b"live-key")
@@ -229,7 +229,7 @@ def test_remove_role_takes_a_shared_lock_file_once(config_env, capsys):
     process reported the role busy and removed nothing."""
     import json
 
-    from tgcli.cli import main
+    from telex.cli import main
 
     sessions = config_env["state"] / "sessions"
     (sessions / "Work@job.session.bak").write_bytes(b"old-key")
@@ -251,7 +251,7 @@ def test_remove_role_takes_a_shared_lock_file_once(config_env, capsys):
 def test_remove_role_rejects_keep_session(config_env, capsys):
     import json
 
-    from tgcli.cli import main
+    from telex.cli import main
 
     (config_env["state"] / "sessions" / "Work@job.session").write_bytes(b"j")
     code = main(
@@ -284,7 +284,7 @@ def test_doctor_reports_roles_offline(config_env, run_json):
 def test_login_continue_rejects_role_flag(config_env, capsys):
     import json
 
-    from tgcli.cli import main
+    from telex.cli import main
 
     code = main(
         [

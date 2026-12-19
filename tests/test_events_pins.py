@@ -14,10 +14,10 @@ from types import SimpleNamespace
 import pytest
 from telethon.tl import types
 
+from telex import events as events_mod
+from telex.errors import ConfigError, PolicyError
+from telex.messages import message_to_dict
 from tests.conftest import short_env
-from tgcli import events as events_mod
-from tgcli.errors import ConfigError, PolicyError
-from tgcli.messages import message_to_dict
 
 CONFIG = """
 default_account = "main"
@@ -723,7 +723,7 @@ def test_deliver_webhook_statuses_and_headers(hook_server):
     event = {"event_id": "evt_main_1", "seq": 1}
     assert events_mod.deliver_webhook(url, event) == 204
     assert "authorization" not in seen[0] and "webhook-id" not in seen[0]
-    assert seen[0]["user-agent"] == "tgcli-events/1"
+    assert seen[0]["user-agent"] == "telex-events/1"
     assert seen[0]["content-type"] == "application/json"
     statuses.append(500)
     with pytest.raises(PolicyError, match=r"webhook returned HTTP 500"):

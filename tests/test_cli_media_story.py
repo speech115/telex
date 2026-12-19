@@ -3,11 +3,11 @@
 import pytest
 from telethon.tl import types
 
+from telex.cli import main
+from telex.commands import media as media_cmd
+from telex.commands.media import MediaSource, parse_source, resolve_message
+from telex.errors import NotFoundError, PolicyError
 from tests.conftest import FakeClient, make_session_fake, ns
-from tgcli.cli import main
-from tgcli.commands import media as media_cmd
-from tgcli.commands.media import MediaSource, parse_source, resolve_message
-from tgcli.errors import NotFoundError, PolicyError
 
 CHANNEL = types.Channel(
     id=3817664407,

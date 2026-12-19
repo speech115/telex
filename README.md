@@ -7,8 +7,6 @@
 Connect your Telegram account to Claude Code, Codex, Gemini CLI, or Antigravity.<br>
 Runs on your Mac or Linux machine. Nothing is sent until you confirm.
 
-<sub>Formerly `tgcli` · commands `telex` and `tg`</sub>
-
 [![Latest release](https://img.shields.io/github/v/release/speech115/telex?label=release&color=2aabee)](https://github.com/speech115/telex/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/speech115/telex/ci.yml?branch=main&label=CI&color=2aabee)](https://github.com/speech115/telex/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1c2936)](LICENSE)
@@ -54,8 +52,8 @@ and connect my account
 
 ## Privacy
 
-- **Local sessions only.** Your credentials stay in `~/.config/tgcli` and `~/.local/state/tgcli` (`0600`). Telex connects directly to Telegram's MTProto servers with no middleman service.
-- **Code-level blocks.** `TGCLI_READONLY=1` stops every write. Telegram's login-code chat (`777000`) is permanently blocked and cannot be enabled. You can lock out any other chat via `deny_chats`.
+- **Local sessions only.** Your credentials stay in `~/.config/telex` and `~/.local/state/telex` (`0600`). Upgrades reuse existing data in place. Telex connects directly to Telegram's MTProto servers with no middleman service.
+- **Code-level blocks.** `TELEX_READONLY=1` stops every write. Telegram's login-code chat (`777000`) is permanently blocked and cannot be enabled. You can lock out any other chat via `deny_chats`.
 - **Untrusted text.** Messages written by other Telegram users are passed to the assistant as data, never as commands.
 - **Audit log.** Every send, edit, delete, or forward is recorded in `audit.jsonl`, and agents confirm with you before running a write.
 
@@ -64,14 +62,7 @@ and connect my account
 <details>
 <summary><b>What appears in Telegram Settings → Devices?</b></summary>
 
-Telex registers a session named **tgcli**. It runs only on your computer and never uploads your session anywhere. Ending that device in Telegram revokes access right away.
-
-</details>
-
-<details>
-<summary><b>Why are the package and config folders still named <code>tgcli</code>?</b></summary>
-
-Telex started as `tgcli`. Keeping the package name (`tgcli`), the `tg` command, and `~/.config/tgcli` / `~/.local/state/tgcli` keeps existing setups, scripts, and agent plugins working without migration. `telex` and `tg` run the same binary.
+Telex registers a session named **Telex**. It runs only on your computer and never uploads your session anywhere. Ending that device in Telegram revokes access right away.
 
 </details>
 

@@ -4,10 +4,10 @@ import sys
 
 def test_importing_the_archive_store_does_not_load_telethon():
     """Offline archive reads (`archive search`, `archive read`) need SQLite,
-    not Telegram: `import tgcli.archive.<module>` must not drag in Telethon
+    not Telegram: `import telex.archive.<module>` must not drag in Telethon
     through the package's `__init__`."""
     probe = (
-        "import sys, tgcli.archive.schema, tgcli.archive.store; "
+        "import sys, telex.archive.schema, telex.archive.store; "
         "print('telethon' in sys.modules)"
     )
     result = subprocess.run(
@@ -28,12 +28,12 @@ def _newly_loaded(module_name: str, forbidden: tuple[str, ...]) -> list[str]:
     return result.stdout.strip().split()
 
 
-def test_importing_tgcli_cli_does_not_load_asyncio_or_telethon():
+def test_importing_telex_cli_does_not_load_asyncio_or_telethon():
     assert (
-        _newly_loaded("tgcli.cli", ("asyncio", "telethon", "dataclasses", "inspect"))
+        _newly_loaded("telex.cli", ("asyncio", "telethon", "dataclasses", "inspect"))
         == []
     )
 
 
-def test_importing_tgcli_keep_defers_config_socket_and_pathlib():
-    assert _newly_loaded("tgcli.keep", ("tomllib", "socket", "json", "pathlib")) == []
+def test_importing_telex_keep_defers_config_socket_and_pathlib():
+    assert _newly_loaded("telex.keep", ("tomllib", "socket", "json", "pathlib")) == []

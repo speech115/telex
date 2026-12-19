@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 from telethon import errors as telethon_errors, functions
 
-from tgcli import authclient, session
-from tgcli.config import Account
+from telex import authclient, session
+from telex.config import Account
 
 
 class _FakeTg:
@@ -47,7 +47,7 @@ async def test_probe_authorized_maps_revoked_to_false(tmp_path, monkeypatch):
     sessions = tmp_path / "sessions"
     sessions.mkdir()
     (sessions / "main.session").write_bytes(b"x")
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     fake = _FakeTg(revoke=True)
     monkeypatch.setattr(session, "Client", lambda *a, **k: fake)
 

@@ -9,10 +9,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from telex.archive import dialogs_cache, fast_read, store as store_mod
+from telex.cli import main
+from telex.commands import archive as archive_cmd
 from tests.fakes.archive import block_telegram_session, seed_search_corpus
-from tgcli.archive import dialogs_cache, fast_read, store as store_mod
-from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd
 
 pytestmark = pytest.mark.real_sqlite
 
@@ -33,8 +33,8 @@ def archive(tmp_path, monkeypatch):
     state = tmp_path / "state"
     (state / "sessions").mkdir(parents=True)
     (state / "sessions" / "main.session").write_bytes(b"x")
-    monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    monkeypatch.setenv("TELEX_CONFIG", str(cfg))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(state))
     seed_search_corpus(monkeypatch)
     conn = store_mod.connect(archive_cmd.db_path("main"))
     with conn:

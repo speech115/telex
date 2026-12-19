@@ -19,12 +19,12 @@ from types import SimpleNamespace
 import pytest
 from telethon import errors as telethon_errors, functions
 
+from telex import desktop, session as session_mod
+from telex.cli import main
+from telex.commands import setup as setup_cmd
+from telex.errors import PolicyError
+from telex.session import session_file_lock
 from tests.fakes.snapshot import assert_snapshot
-from tgcli import desktop, session as session_mod
-from tgcli.cli import main
-from tgcli.commands import setup as setup_cmd
-from tgcli.errors import PolicyError
-from tgcli.session import session_file_lock
 
 pytestmark = pytest.mark.macos_os
 
@@ -184,8 +184,8 @@ class Run:
 def env(tmp_path, monkeypatch):
     config = tmp_path / "config" / "config.toml"
     state = tmp_path / "state"
-    monkeypatch.setenv("TGCLI_CONFIG", str(config))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    monkeypatch.setenv("TELEX_CONFIG", str(config))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(state))
     monkeypatch.setattr(setup_cmd, "LINGER_S", 2.0)
     return SimpleNamespace(tmp=tmp_path, config=config, state=state)
 
@@ -522,7 +522,7 @@ def test_only_one_setup_runs_at_a_time(env, world, opened, capsys):
 
 
 def test_setup_ends_at_the_timeout(env, world, opened, capsys, monkeypatch):
-    from tgcli import deadline
+    from telex import deadline
 
     monkeypatch.setattr(deadline, "GRACE", 0.05)
     run = start(["setup", "--json", "--timeout", "0.1"], opened)
@@ -564,7 +564,7 @@ def test_a_local_failure_after_the_scan_ends_setup(
     monkeypatch.setattr(setup_cmd, "LINGER_S", 0.05)
     blocker = env.tmp / "not-a-directory"
     blocker.write_text("")
-    monkeypatch.setenv("TGCLI_CONFIG", str(blocker / "config.toml"))
+    monkeypatch.setenv("TELEX_CONFIG", str(blocker / "config.toml"))
     run = start(["setup", "--json", "--timeout", "10"], opened)
     enter_keys(run.browser)
 

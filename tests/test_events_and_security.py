@@ -15,6 +15,9 @@ from types import SimpleNamespace
 import pytest
 from telethon.tl import types
 
+from telex import cli, events as events_mod, keep, serve, session
+from telex.archive import store as store_mod
+from telex.commands import events as events_cmd
 from tests.conftest import make_session_fake, ns, short_env
 from tests.fakes.archive import (
     archive_client,
@@ -25,9 +28,6 @@ from tests.fakes.archive import (
     seed_search_corpus,
 )
 from tests.fakes.connecting import ConnectingClient
-from tgcli import cli, events as events_mod, keep, serve, session
-from tgcli.archive import store as store_mod
-from tgcli.commands import events as events_cmd
 
 CONFIG = """
 default_account = "main"
@@ -119,8 +119,8 @@ def test_archive_fast_read_blocks_777000_and_deny_chats(env, monkeypatch, capsys
 def test_resolve_with_skips_fetch_for_denied_cached_peer(env):
     import asyncio
 
-    from tgcli import chatref
-    from tgcli.errors import PolicyError
+    from telex import chatref
+    from telex.errors import PolicyError
 
     denied_entity = types.User(id=999111, first_name="Secret", username="secret")
 
@@ -438,8 +438,8 @@ def test_claude_channel_rpc_and_daemon_event_emission(env, monkeypatch, capsys):
 
 
 async def test_download_media_bulk_blocks_denied_resolved_entity(env):
-    from tgcli.commands import media_bulk
-    from tgcli.errors import PolicyError
+    from telex.commands import media_bulk
+    from telex.errors import PolicyError
 
     denied = types.User(id=999111, first_name="Secret", username="secret")
     with pytest.raises(PolicyError, match="999111"):

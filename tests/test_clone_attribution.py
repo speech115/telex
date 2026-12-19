@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from telethon import errors as telethon_errors
 from telethon.tl import types
 
-from tgcli.clone import attribution
+from telex.clone import attribution
 
 
 def test_prefixed_shifts_entity_offsets_by_utf16_prefix():

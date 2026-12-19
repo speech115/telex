@@ -7,8 +7,8 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import types
 
-from tgcli.commands import media
-from tgcli.commands.media import (
+from telex.commands import media
+from telex.commands.media import (
     MediaSource,
     _source_label,
     _state_paths,
@@ -16,7 +16,7 @@ from tgcli.commands.media import (
     parse_source,
     resolve_message,
 )
-from tgcli.errors import NotFoundError
+from telex.errors import NotFoundError
 
 
 def make_channel(channel_id: int) -> types.Channel:

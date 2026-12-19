@@ -8,9 +8,9 @@ from types import SimpleNamespace
 from telethon import errors as telethon_errors, utils as telethon_utils
 from telethon.tl import functions, types
 
+from telex.clone import legs, state, statedb
 from tests.conftest import SAMPLE_CONFIG
 from tests.fakes import messages
-from tgcli.clone import legs, state, statedb
 
 SAMPLE = SAMPLE_CONFIG
 

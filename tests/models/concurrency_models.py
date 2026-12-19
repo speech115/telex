@@ -1,4 +1,4 @@
-"""Exhaustive BFS explicit-state models for tgcli concurrency & retry machines.
+"""Exhaustive BFS explicit-state models for telex concurrency & retry machines.
 
 A finite-state model checks every reachable interleaving (not random samples)
 and returns shortest-path counterexamples in plain code terms when an invariant
@@ -6,8 +6,8 @@ breaks. Each model carries named past-bug toggles so tests prove the model
 reproduces and rejects every real historical bug before trusting a pass.
 
 Model 1 (login_promote):
-  Covers src/tgcli/login_state.py (promote), src/tgcli/commands/login.py
-  (continue_login), and src/tgcli/commands/setup.py (SetupFlow._finish_authorized,
+  Covers src/telex/login_state.py (promote), src/telex/commands/login.py
+  (continue_login), and src/telex/commands/setup.py (SetupFlow._finish_authorized,
   _cancel, _watch_qr).
 """
 

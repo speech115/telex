@@ -11,6 +11,8 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex.cli import main
+from telex.clone import state
 from tests.conftest import make_session_fake
 from tests.fakes.clone import (
     CloneForumClient,
@@ -19,8 +21,6 @@ from tests.fakes.clone import (
     poll_media,
     seed_clone,
 )
-from tgcli.cli import main
-from tgcli.clone import state
 
 
 def _photo(photo_id: int = 10) -> types.Photo:
@@ -752,7 +752,7 @@ def test_reposted_interactive_media_fallback_preserves_author_attribution(
     ],
 )
 def test_state_rejects_invalid_media_digest_intent(config_env, bad_intent):
-    from tgcli.errors import PolicyError
+    from telex.errors import PolicyError
 
     clone = seed_clone()
     clone.send_intents["posts"] = bad_intent
@@ -898,7 +898,7 @@ def test_story_readback_integrity(config_env, monkeypatch, run_json, case):
 def test_story_retry_budget_stop_has_no_pending_send(
     config_env, monkeypatch, run_json, pace_clock
 ):
-    from tgcli import pace
+    from telex import pace
 
     monkeypatch.setattr(pace, "FORWARD_HOURLY_BUDGET", 1)
     clone = seed_clone()

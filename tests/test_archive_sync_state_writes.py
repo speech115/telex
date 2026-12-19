@@ -13,12 +13,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from tgcli.archive import (
+from telex.archive import (
     changes_cursor as cursor_codec,
     store as store_mod,
     sync_state as sync_state_mod,
 )
-from tgcli.archive.changes_cursor import ChangesCursor
+from telex.archive.changes_cursor import ChangesCursor
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -122,9 +122,9 @@ async def test_a_catchup_flood_keeps_a_finished_backfill_finished(conn):
     from telethon import errors as telethon_errors
     from telethon.tl.types import Channel, PeerChannel
 
+    from telex.archive import sync as sync_mod
+    from telex.errors import RateLimitError
     from tests.fakes.archive import archive_msg
-    from tgcli.archive import sync as sync_mod
-    from tgcli.errors import RateLimitError
 
     channel = Channel(
         id=1001, title="News", photo=None, date=None, access_hash=1, broadcast=True

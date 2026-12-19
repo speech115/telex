@@ -8,10 +8,10 @@ from types import SimpleNamespace
 
 from telethon.tl import functions, types
 
+from telex.cli import main
+from telex.clone import fidelity
 from tests.conftest import make_session_fake
 from tests.fakes.clone import CloneReuploadClient, message, seed_clone
-from tgcli.cli import main
-from tgcli.clone import fidelity
 
 
 def _utf16_slices(request) -> list[tuple[type, str]]:

@@ -10,15 +10,8 @@ import pytest
 from telethon import utils as telethon_utils
 from telethon.tl import types
 
-from tests.conftest import make_session_fake, ns
-from tests.fakes.archive import (
-    archive_client,
-    archive_msg,
-    archive_user,
-    block_telegram_session,
-)
-from tgcli import serve
-from tgcli.archive import (
+from telex import serve
+from telex.archive import (
     backfill as backfill_mod,
     changes as changes_engine,
     changes_cursor,
@@ -29,11 +22,18 @@ from tgcli.archive import (
     store as store_mod,
     sync as sync_mod,
 )
-from tgcli.archive.changes_cursor import ChangesCursor
-from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd
-from tgcli.config import load_config
-from tgcli.errors import PolicyError
+from telex.archive.changes_cursor import ChangesCursor
+from telex.cli import main
+from telex.commands import archive as archive_cmd
+from telex.config import load_config
+from telex.errors import PolicyError
+from tests.conftest import make_session_fake, ns
+from tests.fakes.archive import (
+    archive_client,
+    archive_msg,
+    archive_user,
+    block_telegram_session,
+)
 
 pytestmark = pytest.mark.real_sqlite
 
@@ -348,5 +348,5 @@ def test_live_push_skips_denied_chats_and_still_advances_cursor(deny_db, monkeyp
     assert tuple(row) == (DATE, 0, None)
 
     stat_error = mock.Mock(side_effect=PermissionError("cannot stat config"))
-    monkeypatch.setattr("tgcli.config.load_config", stat_error)
+    monkeypatch.setattr("telex.config.load_config", stat_error)
     assert live_push.apply_push("main", _dm(14, 7), frozenset()) == "fallback"

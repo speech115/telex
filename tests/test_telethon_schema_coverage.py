@@ -6,7 +6,7 @@ import inspect
 
 from telethon.tl import types
 
-from tgcli import media_extract
+from telex import media_extract
 
 
 def _tl_classes(prefix: str) -> set[type]:

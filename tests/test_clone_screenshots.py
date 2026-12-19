@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 MAGICK = shutil.which("magick")
-PAIRS = os.getenv("TGCLI_VISUAL_PAIRS")
+PAIRS = os.getenv("TELEX_VISUAL_PAIRS")
 
 
 def _dimensions(path):
@@ -48,7 +48,7 @@ def _compare(source, clone, diff):
 
 
 @pytest.mark.skipif(
-    not PAIRS, reason="set TGCLI_VISUAL_PAIRS to a local capture directory"
+    not PAIRS, reason="set TELEX_VISUAL_PAIRS to a local capture directory"
 )
 def test_telegram_screenshot_pairs(tmp_path):
     assert MAGICK, "ImageMagick 7 is required for screenshot comparisons"

@@ -8,10 +8,10 @@ import json
 import pytest
 from telethon import errors as telethon_errors
 
+from telex import cli
+from telex.commands import login as login_cmd
+from telex.errors import ConfigError
 from tests.conftest import FakeClient, make_session_fake, ns
-from tgcli import cli
-from tgcli.commands import login as login_cmd
-from tgcli.errors import ConfigError
 
 
 def test_info_full_resolves_entity_only_once(config_env, monkeypatch, capsys):

@@ -1,30 +1,11 @@
 #!/bin/bash
 set -uo pipefail
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-export TGCLI_AUTO_UPDATE=0
+export TELEX_AUTO_UPDATE=0
 UV_BIN=$(command -v uv || printf '%s' "$HOME/.local/bin/uv")
 
-if [ -n "${TELEX_MAC_REPO:-}" ]; then
-  REPO="$TELEX_MAC_REPO"
-elif [ -d "$HOME/Projects/tools/telex/.git" ]; then
-  REPO="$HOME/Projects/tools/telex"
-else
-  REPO="$HOME/Projects/tools/tgcli"
-fi
-TG="$HOME/.local/bin/tg"
-SKILL="$HOME/.agents/skills/tgcli/SKILL.md"
-DEPLOYED="$HOME/.local/state/tgcli/mac-deployed-sha"
-LOG="${TGCLI_MAC_UPDATE_LOG:-$HOME/Library/Logs/tgcli-mac-update.log}"
-LOCK="$HOME/Library/Caches/tgcli-mac-update.lock"
-BAD="$HOME/Library/Caches/tgcli-mac-update.bad"
-SKIPS="$HOME/Library/Caches/tgcli-mac-update.skips"
-QUIET_WAIT="${TGCLI_MAC_UPDATE_QUIET_WAIT:-120}"
-MAX_SKIPS="${TGCLI_MAC_UPDATE_MAX_SKIPS:-4}"
-
-log() { echo "$(date '+%Y-%m-%dT%H:%M:%S%z') $*" >>"$LOG"; }
-short() { git -C "$REPO" rev-parse --short "$1"; }
-running_tg() { pgrep -f 'bin/tg( |$)'; }
-
+REPO="${TELEX_MAC_REPO:-$HOME/Projects/tools/telex}"
+EXTRAS=fast
 _self_path=$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")
 _self_dir=$(cd "$(dirname "$_self_path")" && pwd)
 if [ -f "$_self_dir/auto-update-common.sh" ]; then
@@ -33,28 +14,26 @@ else
   source "$REPO/scripts/auto-update-common.sh"
 fi
 
-ship() {
-  local sha="$1" prebuilt="${2:-}" tmp shim_bin rc
-  tmp=$(mktemp -d) || return 1
-  shim_bin="$prebuilt"
-  if [ -z "$shim_bin" ]; then
-    shim_bin="$tmp/tg-shim"
-    if ! build_native_shim "$sha" "$shim_bin"; then
-      rm -rf "$tmp"
-      return 1
-    fi
-  fi
-  git -C "$REPO" archive "$sha" pyproject.toml uv.lock .python-version | tar -x -C "$tmp" \
-    && (cd "$tmp" && "$UV_BIN" export -q --frozen --extra fast --no-hashes --no-emit-project --no-dev -o constraints.txt) \
-    && "$UV_BIN" tool install -q --no-config --force --compile-bytecode --python "$(cat "$tmp/.python-version")" \
-         --constraints "$tmp/constraints.txt" "tgcli[fast] @ git+file://$REPO@$sha" \
-    && publish_native_shim "$shim_bin" \
-    && git -C "$REPO" show "$sha:SKILL.md" >"$SKILL.tmp" && mv "$SKILL.tmp" "$SKILL" \
-    && ln -sfn "$REPO/scripts/auto-update-mac.sh" "$(dirname "$DEPLOYED")/auto-update" \
-    && echo "$sha" >"$DEPLOYED"
-  rc=$?
-  rm -rf "$tmp"
-  return $rc
+STATE=$(update_state)
+mkdir -p -m 700 "$STATE" || exit 1
+TG="$HOME/.local/bin/tg"
+SKILL="$HOME/.agents/skills/telex/SKILL.md"
+DEPLOYED="$STATE/mac-deployed-sha"
+LOG="${TELEX_MAC_UPDATE_LOG:-$HOME/Library/Logs/telex-mac-update.log}"
+LOCK="$HOME/Library/Caches/telex-mac-update.lock"
+BAD="$HOME/Library/Caches/telex-mac-update.bad"
+SKIPS="$HOME/Library/Caches/telex-mac-update.skips"
+QUIET_WAIT="${TELEX_MAC_UPDATE_QUIET_WAIT:-120}"
+MAX_SKIPS="${TELEX_MAC_UPDATE_MAX_SKIPS:-4}"
+
+log() { echo "$(date '+%Y-%m-%dT%H:%M:%S%z') $*" >>"$LOG"; }
+short() { git -C "$REPO" rev-parse --short "$1"; }
+running_tg() { pgrep -f 'bin/tg( |$)'; }
+
+finish_install() {
+  mkdir -p "$(dirname "$SKILL")" \
+    && git -C "$REPO" show "$1:SKILL.md" >"$SKILL.tmp" && mv "$SKILL.tmp" "$SKILL" \
+    && ln -sfn "$REPO/scripts/auto-update-mac.sh" "$STATE/auto-update"
 }
 
 smoke() {
@@ -115,29 +94,4 @@ if busy=$(running_tg | wc -l | tr -d ' ') && [ "$busy" -gt 0 ]; then
 fi
 rm -f "$SKIPS"
 
-from=${head:+$(short "$head")}
-prebuild_dir=$(mktemp -d)
-if ! build_native_shim "$target" "$prebuild_dir/tg-shim"; then
-  rm -rf "$prebuild_dir"
-  echo "$target" >"$BAD"
-  log "update ${from:-none} -> $(short "$target") failed native shim build; marked bad, tg stays on ${from:-unknown}"
-  exit 1
-fi
-if ! ship "$target" "$prebuild_dir/tg-shim"; then
-  rm -rf "$prebuild_dir"
-  [ -n "$head" ] && ship "$head"
-  log "update ${from:-none} -> $(short "$target") failed to install; tg stays on ${from:-unknown}"
-  exit 1
-fi
-rm -rf "$prebuild_dir"
-if why=$(smoke); then
-  log "updated ${from:-none} -> $(short "$target"), smoke ok"
-  exit 0
-fi
-echo "$target" >"$BAD"
-if [ -n "$head" ] && ship "$head" && smoke >/dev/null; then
-  log "updated $from -> $(short "$target"), smoke FAILED ($why); rolled back to $from, smoke ok"
-else
-  log "updated ${from:-none} -> $(short "$target"), smoke FAILED ($why); rollback to ${from:-none} FAILED too"
-fi
-exit 1
+install_target

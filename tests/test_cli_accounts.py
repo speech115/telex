@@ -10,10 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from tgcli.cli import main
-from tgcli.commands import accounts as accounts_cmd
-from tgcli.config import load_config
-from tgcli.errors import PolicyError
+from telex.cli import main
+from telex.commands import accounts as accounts_cmd
+from telex.config import load_config
+from telex.errors import PolicyError
 
 MULTI_SAMPLE = """
 default_account = "main"
@@ -39,8 +39,8 @@ def env(tmp_path, monkeypatch):
     config_path.write_text(MULTI_SAMPLE)
     state = tmp_path / "state"
     (state / "sessions").mkdir(parents=True)
-    monkeypatch.setenv("TGCLI_CONFIG", str(config_path))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+    monkeypatch.setenv("TELEX_CONFIG", str(config_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(state))
     return {"config": config_path, "state": state}
 
 
@@ -63,7 +63,7 @@ def test_accounts_list_verbose_keeps_data_on_stdout_and_writes_debug_to_stderr(
     assert code == 0
     captured = capsys.readouterr()
     assert (
-        "DEBUG tgcli.cli: completed command=accounts exit_code=0 duration_ms="
+        "DEBUG telex.cli: completed command=accounts exit_code=0 duration_ms="
         in captured.err
     )
     assert json.loads(captured.out)["accounts"][0]["alias"] == "main"
@@ -93,7 +93,7 @@ def test_show_cli_json(env, run_json):
 
 
 def test_show_imports_no_telethon(env):
-    import tgcli.commands.accounts as mod
+    import telex.commands.accounts as mod
 
     assert "telethon" not in dir(mod)
     source = Path(mod.__file__).read_text()
@@ -170,7 +170,7 @@ def test_remove_refuses_when_lock_held(env):
 
 def test_remove_readonly_blocks_confirm(env, monkeypatch, capsys):
     _session(env, "work")
-    monkeypatch.setenv("TGCLI_READONLY", "1")
+    monkeypatch.setenv("TELEX_READONLY", "1")
     code = main(["accounts", "remove", "work", "--confirm", "--json"])
     assert code == 2
     assert "work" in load_config().accounts
@@ -183,7 +183,7 @@ def test_remove_unknown_alias_exit_4(env, capsys):
 
 
 def test_a_new_config_directory_is_private(tmp_path):
-    fresh = tmp_path / "home" / ".config" / "tgcli" / "config.toml"
+    fresh = tmp_path / "home" / ".config" / "telex" / "config.toml"
     previous = os.umask(0o022)
     try:
         accounts_cmd._append_config_block(fresh, "fresh", 1, "h")

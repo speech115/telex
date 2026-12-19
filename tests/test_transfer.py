@@ -8,8 +8,8 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
-from tgcli import transfer
-from tgcli.commands import media
+from telex import transfer
+from telex.commands import media
 
 
 class FakeStrideTelegram:

@@ -9,7 +9,7 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import types
 
-from tgcli.clone import snapshot
+from telex.clone import snapshot
 
 
 def _poll_message(
@@ -189,7 +189,7 @@ async def test_render_skips_vote_for_public_quiz_and_closed_polls():
 
 @pytest.mark.asyncio
 async def test_render_skips_vote_when_sends_blocked(monkeypatch):
-    monkeypatch.setenv("TGCLI_NO_SEND", "1")
+    monkeypatch.setenv("TELEX_NO_SEND", "1")
     client = VoteClient()
     message = _anonymous_open_poll_message()
     text, _, marker = await snapshot.render(
@@ -203,7 +203,7 @@ async def test_render_skips_vote_when_sends_blocked(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_render_rich_message_snapshot_keeps_body_and_attachment_names():
-    from tgcli.clone import fidelity
+    from telex.clone import fidelity
 
     doc = types.Document(
         id=501,

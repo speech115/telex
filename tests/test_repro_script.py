@@ -15,7 +15,7 @@ SCRIPT = Path(__file__).parents[1] / "scripts" / "repro.py"
 
 @pytest.fixture
 def repro(monkeypatch) -> ModuleType:
-    name = "tgcli_repro_script"
+    name = "telex_repro_script"
     spec = importlib.util.spec_from_file_location(name, SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

@@ -10,19 +10,19 @@ import threading
 import pytest
 from telethon import errors as telethon_errors
 
+from telex import serve, session
+from telex.config import Account
 from tests.conftest import CLONE_REMOTE_CONFIG, SAMPLE_CONFIG as CONFIG, ns
 from tests.fakes.archive import open_archive
 from tests.fakes.connecting import ConnectingClient, install
-from tgcli import serve, session
-from tgcli.config import Account
 
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     path = tmp_path / "config.toml"
     path.write_text(CONFIG)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("TELEX_CONFIG", str(path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path / "state"))
     return tmp_path
 
 
@@ -175,8 +175,8 @@ def test_failed_start_answers_on_stdout_with_the_contract_error(
 
 
 def test_a_timed_out_step_finishes_its_cleanup_before_the_next_starts(monkeypatch):
-    from tgcli import deadline, loop
-    from tgcli.errors import CommandTimeoutError
+    from telex import deadline, loop
+    from telex.errors import CommandTimeoutError
 
     monkeypatch.setattr(deadline, "GRACE", 0.01)
     cleaned = []
@@ -216,7 +216,7 @@ def test_doctor_connect_checks_the_held_session_instead_of_its_own_lock(
 
 def test_tg_mcp_command_contract_surface():
     """External connector (tg-mcp) relies on these tg-serve commands."""
-    from tgcli.registry import COMMANDS
+    from telex.registry import COMMANDS
 
     required_commands = {
         "dialogs",
@@ -340,15 +340,15 @@ def test_keeper_declines_clone_status_when_the_clone_host_owns_it(
 ):
     """The shim waits 2 s for a warm read, then reruns it cold: the keeper
     hands a forwarded command straight back so it is sent to the host once."""
-    from tgcli import keep
-    from tgcli.parser import build_parser
+    from telex import keep
+    from telex.parser import build_parser
 
     (env / "config.toml").write_text(config)
     request = {
         "argv": ["--json", "clone", "status"],
         "env": {
-            "TGCLI_CONFIG": str(env / "config.toml"),
-            "TGCLI_STATE_DIR": str(env / "state"),
+            "TELEX_CONFIG": str(env / "config.toml"),
+            "TELEX_STATE_DIR": str(env / "state"),
         },
         "fingerprint": keep.fingerprint(),
     }
@@ -363,7 +363,7 @@ def test_keeper_declines_clone_status_when_the_clone_host_owns_it(
 def test_serve_reloads_deny_chats_between_mux_requests(env, monkeypatch):
     from datetime import UTC, datetime, timedelta
 
-    from tgcli.archive import dialogs_cache, store as store_mod
+    from telex.archive import dialogs_cache, store as store_mod
 
     with open_archive() as conn:
         synced_at = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()

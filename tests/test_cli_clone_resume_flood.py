@@ -10,6 +10,10 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex import cli, config, dispatch, preflight, registry, session
+from telex.cli import main
+from telex.clone import state
+from telex.errors import PolicyError
 from tests.fakes.clone import (
     CloneReuploadClient,
     CloneSyncClient,
@@ -17,10 +21,6 @@ from tests.fakes.clone import (
     message,
     seed_clone,
 )
-from tgcli import cli, config, dispatch, preflight, registry, session
-from tgcli.cli import main
-from tgcli.clone import state
-from tgcli.errors import PolicyError
 
 
 def _inline_url_keyboard() -> types.ReplyInlineMarkup:
@@ -361,8 +361,8 @@ def test_resume_on_flood_continues_across_multiple_floods_when_making_progress(
 
 
 def test_finish_cap_is_resumable(config_env, monkeypatch, run_json):
-    from tgcli import pace
-    from tgcli.clone import sync
+    from telex import pace
+    from telex.clone import sync
 
     seed_clone()
     _wire_resume(monkeypatch, CloneSyncClient([message(2)]))

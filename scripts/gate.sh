@@ -56,7 +56,7 @@ if $static_only; then
   echo "gate: static checks passed"
   exit 0
 fi
-run env TGCLI_READONLY=1 TGCLI_ACCOUNT=gate-isolation "$venv_bin/pytest" -q -n auto --dist worksteal --ignore=tests/live
+run env TELEX_READONLY=1 TELEX_ACCOUNT=gate-isolation "$venv_bin/pytest" -q -n auto --dist worksteal --ignore=tests/live
 run "$venv_bin/pytest" -q tests/live
 
 echo "gate: all checks passed"

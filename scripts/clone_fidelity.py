@@ -5,7 +5,7 @@ Introspects the installed Telethon TL layer offline for ``Channel``,
 ``MessageReplyHeader``, ``MessageReplyStoryHeader``, ``MessageMedia*``,
 ``DocumentAttribute*``, ``MessageEntity*``, ``ReplyMarkup*``,
 ``InlineButtonType*``, ``ButtonType*``, and ``MessageAction*`` constructors,
-cross-checks the classification tables against ``tgcli.clone.fidelity`` and
+cross-checks the classification tables against ``telex.clone.fidelity`` and
 installed Telethon RPC definitions, separates proven, inferred, and unknown
 claims with actionable evidence, and renders ``docs/clone-fidelity.md`` or JSON.
 """
@@ -27,7 +27,7 @@ from typing import Any
 import telethon
 from telethon.tl import alltlobjects, functions, types
 
-from tgcli.clone import fidelity as clone_fidelity
+from telex.clone import fidelity as clone_fidelity
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DOC = ROOT / "docs" / "clone-fidelity.md"
@@ -45,7 +45,7 @@ class Ceiling(StrEnum):
 
 
 class CurrentStatus(StrEnum):
-    """Observed disposition in local ``src/tgcli/clone`` code."""
+    """Observed disposition in local ``src/telex/clone`` code."""
 
     PRESERVED = "preserved"
     PARTIAL = "partial"
@@ -99,7 +99,7 @@ class FidelityEntry:
     evidence: EvidenceBasis
     priority: Priority
     mtproto: str
-    tgcli_ref: str
+    telex_ref: str
     evidence_ref: str
     notes: str
     unknown_question: str = ""
@@ -112,7 +112,7 @@ def _entry(
     evidence: EvidenceBasis,
     priority: Priority,
     mtproto: str,
-    tgcli_ref: str,
+    telex_ref: str,
     evidence_ref: str,
     notes: str,
     *,
@@ -125,7 +125,7 @@ def _entry(
         evidence=evidence,
         priority=priority,
         mtproto=mtproto,
-        tgcli_ref=tgcli_ref,
+        telex_ref=telex_ref,
         evidence_ref=evidence_ref,
         notes=notes,
         unknown_question=unknown_question,
@@ -138,7 +138,7 @@ def _proven(
     evidence: EvidenceBasis,
     priority: Priority,
     mtproto: str,
-    tgcli_ref: str,
+    telex_ref: str,
     evidence_ref: str,
     notes: str,
 ) -> FidelityEntry:
@@ -149,7 +149,7 @@ def _proven(
         evidence,
         priority,
         mtproto,
-        tgcli_ref,
+        telex_ref,
         evidence_ref,
         notes,
     )
@@ -161,7 +161,7 @@ def _inferred(
     evidence: EvidenceBasis,
     priority: Priority,
     mtproto: str,
-    tgcli_ref: str,
+    telex_ref: str,
     evidence_ref: str,
     notes: str,
 ) -> FidelityEntry:
@@ -172,7 +172,7 @@ def _inferred(
         evidence,
         priority,
         mtproto,
-        tgcli_ref,
+        telex_ref,
         evidence_ref,
         notes,
     )
@@ -182,7 +182,7 @@ def _unknown(
     current: CurrentStatus,
     evidence: EvidenceBasis,
     mtproto: str,
-    tgcli_ref: str,
+    telex_ref: str,
     evidence_ref: str,
     notes: str,
     question: str,
@@ -194,7 +194,7 @@ def _unknown(
         evidence,
         Priority.NONE,
         mtproto,
-        tgcli_ref,
+        telex_ref,
         evidence_ref,
         notes,
         unknown_question=question,
@@ -258,8 +258,8 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server-assigned peer id",
-        "src/tgcli/clone/state.py",
-        "core.telegram.org/constructor/channel, src/tgcli/clone/state.py",
+        "src/telex/clone/state.py",
+        "core.telegram.org/constructor/channel, src/telex/clone/state.py",
         "Destination channel gets a new server id mapped in CloneState.",
     ),
     "title": _proven(
@@ -268,10 +268,10 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.EditTitleRequest",
-        "src/tgcli/commands/clone.py, src/tgcli/clone/cdc.py",
+        "src/telex/commands/clone.py, src/telex/clone/cdc.py",
         (
-            "src/tgcli/commands/clone.py:_shape_destination, "
-            "src/tgcli/clone/cdc.py:sync_profile_drift"
+            "src/telex/commands/clone.py:_shape_destination, "
+            "src/telex/clone/cdc.py:sync_profile_drift"
         ),
         (
             "Copied with the intentional [Clone] safety prefix and synced on drift "
@@ -285,10 +285,10 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.EditPhotoRequest",
-        "src/tgcli/clone/init_peers.py, src/tgcli/clone/cdc.py",
+        "src/telex/clone/init_peers.py, src/telex/clone/cdc.py",
         (
-            "src/tgcli/clone/init_peers.py:copy_profile, "
-            "src/tgcli/clone/cdc.py:sync_profile_drift"
+            "src/telex/clone/init_peers.py:copy_profile, "
+            "src/telex/clone/cdc.py:sync_profile_drift"
         ),
         (
             "Static avatar copied on init and re-synced on photo_id drift. Animated "
@@ -302,7 +302,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-assigned creation timestamp",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/channels.createChannel",
         "Telegram sets channel creation date to the destination creation time.",
     ),
@@ -312,10 +312,10 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server-managed ownership flag",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         (
             "core.telegram.org/constructor/channel, "
-            "src/tgcli/clone/init_peers.py:is_private_owned_broadcast"
+            "src/telex/clone/init_peers.py:is_private_owned_broadcast"
         ),
         "Destination must always have creator=True for the cloning account.",
     ),
@@ -325,7 +325,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer membership flag",
-        "src/tgcli/clone/resolve.py",
+        "src/telex/clone/resolve.py",
         "core.telegram.org/constructor/channel",
         "Per-viewer membership state on the source peer.",
     ),
@@ -335,9 +335,9 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.CreateChannelRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         (
-            "src/tgcli/commands/clone.py:_destination, "
+            "src/telex/commands/clone.py:_destination, "
             "core.telegram.org/method/channels.createChannel"
         ),
         "Broadcast sources map to private broadcast destinations.",
@@ -348,7 +348,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "Telegram-assigned verification badge",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "core.telegram.org/constructor/channel",
         "Cannot be set by users.",
     ),
@@ -358,10 +358,10 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.CreateChannelRequest",
-        "src/tgcli/commands/clone.py, src/tgcli/clone/discussion.py",
+        "src/telex/commands/clone.py, src/telex/clone/discussion.py",
         (
-            "src/tgcli/commands/clone.py:_destination, "
-            "src/tgcli/clone/topics.py:create_request"
+            "src/telex/commands/clone.py:_destination, "
+            "src/telex/clone/topics.py:create_request"
         ),
         (
             "Forums and linked discussion groups are created as megagroups. Plain "
@@ -374,7 +374,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-enforced moderation flag",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "core.telegram.org/constructor/channel",
         "Set only by Telegram moderation.",
     ),
@@ -384,7 +384,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.ToggleSignaturesRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/channels.toggleSignatures",
         (
             "Intentionally not mirrored because enabling signatures stamps the "
@@ -398,7 +398,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "TL min-constructor transport flag",
-        "src/tgcli/clone/resolve.py",
+        "src/telex/clone/resolve.py",
         "core.telegram.org/constructor/channel",
         "Transport optimization flag with no channel semantics.",
     ),
@@ -408,7 +408,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "Telegram-assigned anti-fraud badge",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "core.telegram.org/constructor/channel",
         "Set only by Telegram moderation.",
     ),
@@ -418,8 +418,8 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.SetDiscussionGroupRequest",
-        "src/tgcli/clone/init_peers.py, src/tgcli/clone/discussion.py",
-        "src/tgcli/clone/discussion.py:ensure_linked",
+        "src/telex/clone/init_peers.py, src/telex/clone/discussion.py",
+        "src/telex/clone/discussion.py:ensure_linked",
         "Set automatically when init_discussion links a cloned discussion megagroup.",
     ),
     "has_geo": _proven(
@@ -428,7 +428,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.CreateChannelRequest, channels.EditLocationRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/api/nearby, core.telegram.org/method/channels.editLocation",
         (
             "Intentionally not mirrored. channels.EditLocationRequest fails with "
@@ -443,7 +443,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.ToggleSlowModeRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/channels.toggleSlowMode",
         (
             "Boolean mirror of ChannelFull.slowmode_seconds. Tracked canonically on "
@@ -456,7 +456,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "ephemeral live call state",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/channel",
         "Live group call presence is ephemeral and not archive state.",
     ),
@@ -466,7 +466,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "ephemeral live call state",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/channel",
         "Live group call participant presence is ephemeral.",
     ),
@@ -476,7 +476,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "Telegram-assigned impersonation badge",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "core.telegram.org/constructor/channel",
         "Set only by Telegram moderation.",
     ),
@@ -486,7 +486,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.ConvertToGigagroupRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/channels.convertToGigagroup",
         (
             "Requires a supergroup near the 200k member threshold, impossible on a "
@@ -499,7 +499,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.ToggleNoForwardsRequest",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         ("tests/test_clone_appearance.py"),
         (
             "Compare in verify only. No restrictions, purchases or paid features "
@@ -512,7 +512,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.ToggleJoinToSendRequest",
-        "src/tgcli/clone/discussion.py",
+        "src/telex/clone/discussion.py",
         "core.telegram.org/method/channels.toggleJoinToSend",
         "Discussion join policy is irrelevant on a private creator-only clone.",
     ),
@@ -522,7 +522,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.ToggleJoinRequestRequest",
-        "src/tgcli/clone/discussion.py",
+        "src/telex/clone/discussion.py",
         "core.telegram.org/method/channels.toggleJoinRequest",
         "Join-request gating is irrelevant on a private creator-only clone.",
     ),
@@ -532,10 +532,10 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.ToggleForumRequest",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         (
             "core.telegram.org/method/channels.toggleForum, "
-            "src/tgcli/clone/topics.py:ensure_forum"
+            "src/telex/clone/topics.py:ensure_forum"
         ),
         "Enabled on forum destinations via topics.ensure_forum.",
     ),
@@ -545,7 +545,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "stories.TogglePeerStoriesHiddenRequest",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "core.telegram.org/api/stories",
         "Per-viewer UI setting hiding a peer's stories.",
     ),
@@ -555,7 +555,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "TL min-constructor flag",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "telethon.tl.types.Channel.stories_hidden_min",
         "Min-constructor transport flag for stories_hidden.",
     ),
@@ -565,7 +565,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "server-computed story availability",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "telethon.tl.types.Channel.stories_unavailable",
         "Derived by Telegram from active channel stories and boosts.",
     ),
@@ -575,7 +575,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.ToggleSignaturesRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/channels.toggleSignatures",
         (
             "Intentionally not mirrored because profiles_enabled links the cloning "
@@ -588,7 +588,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.ToggleAutotranslationRequest",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         "tests/test_clone_appearance.py",
         (
             "Compare in verify only. No restrictions, purchases or paid features "
@@ -601,7 +601,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.UpdatePaidMessagesPriceRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/channels.updatePaidMessagesPrice",
         (
             "Enables a linked monoforum (channel direct messages). Intentionally "
@@ -614,10 +614,10 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "system-managed monoforum flag",
-        "src/tgcli/clone/discussion.py",
+        "src/telex/clone/discussion.py",
         (
             "core.telegram.org/method/channels.updatePaidMessagesPrice, "
-            "src/tgcli/clone/discussion.py:linked_chat_id"
+            "src/telex/clone/discussion.py:linked_chat_id"
         ),
         "Created automatically by Telegram when channel direct messages are enabled.",
     ),
@@ -627,10 +627,10 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.ToggleForumRequest",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         (
             "core.telegram.org/method/channels.toggleForum, "
-            "src/tgcli/clone/topics.py:ensure_forum"
+            "src/telex/clone/topics.py:ensure_forum"
         ),
         ("New forum destinations request source.forum_tabs."),
     ),
@@ -643,7 +643,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
             "per-viewer newsfeed subscription flag (TDLib channels.editChannelNews "
             "post-233)"
         ),
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         (
             "tdlib/td:td/generate/scheme/td_api.tl, "
             "tdlib/td:td/telegram/DialogParticipantManager.cpp, "
@@ -665,10 +665,10 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.ToggleForumRequest",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         (
             "telethon.tl.functions.channels.ToggleForumRequest, "
-            "src/tgcli/clone/topics.py:ensure_forum"
+            "src/telex/clone/topics.py:ensure_forum"
         ),
         (
             "New forum destinations request "
@@ -683,7 +683,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "session-scoped peer auth hash",
-        "src/tgcli/clone/resolve.py",
+        "src/telex/clone/resolve.py",
         "core.telegram.org/constructor/channel",
         "Unique per session and peer.",
     ),
@@ -693,8 +693,8 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.UpdateUsernameRequest",
-        "src/tgcli/clone/init_peers.py",
-        "src/tgcli/clone/init_peers.py:is_private_owned_broadcast",
+        "src/telex/clone/init_peers.py",
+        "src/telex/clone/init_peers.py:is_private_owned_broadcast",
         (
             "Globally unique handle cannot be duplicated. Private clone invariant "
             "requires username=None."
@@ -706,7 +706,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-enforced restriction metadata",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "core.telegram.org/constructor/channel",
         "Assigned only by Telegram compliance systems.",
     ),
@@ -716,7 +716,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer admin permissions on source",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "core.telegram.org/constructor/channel",
         "The cloning account is always full creator on the destination.",
     ),
@@ -726,7 +726,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer restrictions on source",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "core.telegram.org/constructor/channel",
         "Per-viewer restriction state.",
     ),
@@ -736,7 +736,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.EditChatDefaultBannedRightsRequest",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         "tests/test_clone_appearance.py",
         (
             "Compare in verify only. No restrictions, purchases or paid features are "
@@ -749,8 +749,8 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server-computed member count",
-        "src/tgcli/clone/roster.py",
-        "core.telegram.org/constructor/channel, src/tgcli/clone/roster.py:collect",
+        "src/telex/clone/roster.py",
+        "core.telegram.org/constructor/channel, src/telex/clone/roster.py:collect",
         (
             "Cannot be spoofed on Telegram. Accessible member lists are archived to "
             "the participants JSONL sidecar."
@@ -762,8 +762,8 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.ToggleUsernameRequest",
-        "src/tgcli/clone/init_peers.py",
-        "src/tgcli/clone/init_peers.py:is_private_owned_broadcast",
+        "src/telex/clone/init_peers.py",
+        "src/telex/clone/init_peers.py:is_private_owned_broadcast",
         (
             "Collectible handles are globally unique and forbidden on private clone "
             "destinations."
@@ -775,7 +775,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-computed active story id",
-        "src/tgcli/clone/snapshot.py",
+        "src/telex/clone/snapshot.py",
         "core.telegram.org/api/stories",
         (
             "Channel story posting requires boosts and expires. Message story links "
@@ -788,7 +788,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.UpdateColorRequest",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "tests/test_clone_appearance.py",
         (
             "Creation only. Copy supported values without payment. Refusals are "
@@ -801,7 +801,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.UpdateColorRequest",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "tests/test_clone_appearance.py",
         (
             "Creation only. Copy supported values without payment. Refusals are "
@@ -814,7 +814,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.UpdateEmojiStatusRequest",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "tests/test_clone_appearance.py",
         (
             "Creation only. Copy supported values without payment. Refusals are "
@@ -827,7 +827,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-computed boost level",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/api/boost",
         "Determined solely by active Premium boosts applied to the channel.",
     ),
@@ -837,7 +837,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "viewer paid subscription expiry",
-        "src/tgcli/clone/resolve.py",
+        "src/telex/clone/resolve.py",
         "telethon.tl.types.Channel.subscription_until_date",
         "Per-viewer Stars subscription expiry.",
     ),
@@ -847,7 +847,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "third-party bot verification icon",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "core.telegram.org/constructor/channelFull",
         "Assigned only by an authorized third-party verification bot.",
     ),
@@ -857,7 +857,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.UpdatePaidMessagesPriceRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/channels.updatePaidMessagesPrice",
         "Monetization setting intentionally left unset on a private archive clone.",
     ),
@@ -867,8 +867,8 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "system-assigned monoforum peer id",
-        "src/tgcli/clone/discussion.py",
-        "src/tgcli/clone/discussion.py:linked_chat_id",
+        "src/telex/clone/discussion.py",
+        "src/telex/clone/discussion.py:linked_chat_id",
         (
             "Explicitly ignored by discussion.linked_chat_id so monoforums are never "
             "confused with comment groups."
@@ -881,7 +881,7 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.UNVERIFIED_LIVE,
         Priority.NONE,
         "communities.TogglePeerLinkRequest, communities.CreateRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         (
             "tdlib/td:td/generate/scheme/td_api.tl, "
             "tdlib/td:td/telegram/CommunityManager.cpp, "
@@ -910,8 +910,8 @@ CHANNEL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.UpdatePinnedMessageRequest",
-        "src/tgcli/clone/pin.py, src/tgcli/clone/sync.py",
-        "src/tgcli/clone/pin.py:sync_phase, src/tgcli/clone/sync.py:_sync_presentation",
+        "src/telex/clone/pin.py, src/telex/clone/sync.py",
+        "src/telex/clone/pin.py:sync_phase, src/telex/clone/sync.py:_sync_presentation",
         (
             "Summary pointer for pinned messages. Canonical multi-pin, default-sync, "
             "unpin, forum, and discussion pin gaps are tracked on Message.pinned."
@@ -927,8 +927,8 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server-assigned peer id",
-        "src/tgcli/clone/state.py",
-        "core.telegram.org/constructor/channelFull, src/tgcli/clone/state.py",
+        "src/telex/clone/state.py",
+        "core.telegram.org/constructor/channelFull, src/telex/clone/state.py",
         "Destination channel gets a new server id mapped in CloneState.",
     ),
     "about": _proven(
@@ -937,7 +937,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.EditChatAboutRequest",
-        ("src/tgcli/clone/verify.py"),
+        ("src/telex/clone/verify.py"),
         ("tests/test_clone_appearance.py"),
         (
             "Verification reports drift and service events. No additional "
@@ -951,7 +951,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer read watermark",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/channelFull",
         "Per-viewer read state.",
     ),
@@ -961,7 +961,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer outbox read watermark",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/channelFull",
         "Per-viewer read state.",
     ),
@@ -971,7 +971,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer unread message count",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/channelFull",
         "Per-viewer unread counter.",
     ),
@@ -981,7 +981,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.EditPhotoRequest, InputChatUploadedPhoto, InputChatPhotoEmpty",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         ("tests/test_clone_appearance.py"),
         (
             "On creation use the current video variant and start timestamp when "
@@ -995,8 +995,8 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "account.UpdateNotifySettingsRequest",
-        "src/tgcli/clone/ergonomics.py",
-        "src/tgcli/clone/ergonomics.py:_mute_peer",
+        "src/telex/clone/ergonomics.py",
+        "src/telex/clone/ergonomics.py:_mute_peer",
         (
             "Viewer notification preference. Clones deliberately mute destinations in "
             "ergonomics.apply."
@@ -1008,7 +1008,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-derived bot member list",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "core.telegram.org/constructor/channelFull",
         "Populated only by bots actually present as members of the group.",
     ),
@@ -1018,8 +1018,8 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "updates.GetChannelDifferenceRequest",
-        "src/tgcli/clone/cdc.py",
-        "src/tgcli/clone/cdc.py:collect_channel_difference",
+        "src/telex/clone/cdc.py",
+        "src/telex/clone/cdc.py:collect_channel_difference",
         (
             "Source update sequence cursor tracked in CloneState.source_pts for CDC, "
             "never copied to destination."
@@ -1031,8 +1031,8 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "viewer capability flag",
-        "src/tgcli/clone/roster.py",
-        "core.telegram.org/constructor/channelFull, src/tgcli/clone/roster.py:collect",
+        "src/telex/clone/roster.py",
+        "core.telegram.org/constructor/channelFull, src/telex/clone/roster.py:collect",
         "Server capability bit indicating whether source roster can be read.",
     ),
     "can_set_username": _proven(
@@ -1041,7 +1041,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer admin capability flag",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "core.telegram.org/constructor/channelFull",
         "Viewer permission bit.",
     ),
@@ -1051,7 +1051,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server capability flag",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/channels.setStickers",
         "Requires supergroup member threshold (>= 100 members).",
     ),
@@ -1061,8 +1061,8 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.TogglePreHistoryHiddenRequest",
-        "src/tgcli/clone/discussion.py",
-        "src/tgcli/clone/discussion.py:ensure_linked",
+        "src/telex/clone/discussion.py",
+        "src/telex/clone/discussion.py:ensure_linked",
         (
             "Discussion destinations explicitly set hidden_prehistory=False so linked "
             "history is always readable."
@@ -1074,7 +1074,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer capability flag",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/constructor/channelFull",
         "Server permission bit.",
     ),
@@ -1084,7 +1084,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "admin-only scheduled queue flag",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/channelFull",
         (
             "Pending scheduled posts are visible only to source admins and are not "
@@ -1097,7 +1097,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer stats capability flag",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/constructor/channelFull",
         "Server permission bit.",
     ),
@@ -1107,7 +1107,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer block flag",
-        "src/tgcli/clone/resolve.py",
+        "src/telex/clone/resolve.py",
         "core.telegram.org/constructor/channelFull",
         "Viewer-specific state.",
     ),
@@ -1117,7 +1117,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer ownership capability flag",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "core.telegram.org/constructor/channelFull",
         "Server permission bit.",
     ),
@@ -1127,7 +1127,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.ToggleAntiSpamRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/channels.toggleAntiSpam",
         (
             "Requires a large supergroup member threshold and has no function on a "
@@ -1140,7 +1140,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.ToggleParticipantsHiddenRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/channels.toggleParticipantsHidden",
         (
             "Requires supergroup member threshold (>= 100 members) and is irrelevant "
@@ -1153,7 +1153,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.TogglePeerTranslationsRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         (
             "core.telegram.org/api/translation, "
             "core.telegram.org/method/messages.togglePeerTranslations"
@@ -1170,7 +1170,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-computed story capability",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/api/stories",
         "Derived from channel boost level and active pinned stories.",
     ),
@@ -1180,7 +1180,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.ToggleViewForumAsMessagesRequest",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         (
             "core.telegram.org/method/channels.toggleViewForumAsMessages, "
             "core.telegram.org/api/forum"
@@ -1197,7 +1197,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.RestrictSponsoredMessagesRequest",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         "tests/test_clone_appearance.py",
         (
             "Compare in verify only. No restrictions, purchases or paid features "
@@ -1210,7 +1210,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer monetization permission",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/constructor/channelFull",
         "Owner revenue capability bit.",
     ),
@@ -1220,7 +1220,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server eligibility flag",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/api/paid-media",
         "Server-determined channel paid-media eligibility.",
     ),
@@ -1230,7 +1230,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer monetization permission",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/constructor/channelFull",
         "Owner Stars revenue capability bit.",
     ),
@@ -1240,7 +1240,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.SetChatAvailableReactionsRequest",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         ("tests/test_clone_appearance.py"),
         (
             "Compare in verify only. No restrictions, purchases or paid features "
@@ -1253,7 +1253,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "server-computed channel gift availability",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "telethon.tl.types.ChannelFull.stargifts_available",
         "Server-managed Star Gifts availability flag.",
     ),
@@ -1263,7 +1263,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "server-computed paid messages availability",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "telethon.tl.types.ChannelFull.paid_messages_available",
         "Server eligibility flag.",
     ),
@@ -1276,7 +1276,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
             "ephemeral.GetWelcomeMessagesRequest, "
             "ephemeral.SendMessageRequest (welcome=True, receiver_id=InputUserEmpty)"
         ),
-        "src/tgcli/clone/init_peers.py, src/tgcli/clone/verify.py",
+        "src/telex/clone/init_peers.py, src/telex/clone/verify.py",
         "tests/test_clone_welcome_and_avatar.py, tests/test_cli_clone_verify.py",
         (
             "Copy supported templates at creation with management rights on both "
@@ -1290,8 +1290,8 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server-computed member count",
-        "src/tgcli/clone/roster.py",
-        "core.telegram.org/constructor/channelFull, src/tgcli/clone/roster.py:collect",
+        "src/telex/clone/roster.py",
+        "core.telegram.org/constructor/channelFull, src/telex/clone/roster.py:collect",
         (
             "Cannot be spoofed. Member roster is archived offline in "
             "participants.jsonl when permitted."
@@ -1303,7 +1303,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-computed admin count",
-        "src/tgcli/clone/roster.py",
+        "src/telex/clone/roster.py",
         "core.telegram.org/constructor/channelFull",
         "Server-derived member count.",
     ),
@@ -1313,7 +1313,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-computed restriction count",
-        "src/tgcli/clone/roster.py",
+        "src/telex/clone/roster.py",
         "core.telegram.org/constructor/channelFull",
         "Server-derived moderation count.",
     ),
@@ -1323,7 +1323,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-computed ban count",
-        "src/tgcli/clone/roster.py",
+        "src/telex/clone/roster.py",
         "core.telegram.org/constructor/channelFull",
         "Server-derived moderation count.",
     ),
@@ -1333,7 +1333,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "ephemeral live presence count",
-        "src/tgcli/clone/roster.py",
+        "src/telex/clone/roster.py",
         "core.telegram.org/constructor/channelFull",
         "Live online presence counter.",
     ),
@@ -1343,7 +1343,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.ExportChatInviteRequest",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "core.telegram.org/constructor/channelFull",
         "Source invite links are unique server tokens tied to the source chat.",
     ),
@@ -1353,7 +1353,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-recorded basic-group migration id",
-        "src/tgcli/clone/attribution.py",
+        "src/telex/clone/attribution.py",
         "core.telegram.org/constructor/channelFull",
         "Historical migration lineage cannot be forged on a new channel.",
     ),
@@ -1363,7 +1363,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-recorded basic-group migration boundary",
-        "src/tgcli/clone/attribution.py",
+        "src/telex/clone/attribution.py",
         "core.telegram.org/constructor/channelFull",
         "Historical migration boundary cannot be forged.",
     ),
@@ -1373,8 +1373,8 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.UpdatePinnedMessageRequest",
-        "src/tgcli/clone/pin.py, src/tgcli/clone/sync.py",
-        "src/tgcli/clone/pin.py:sync_phase, src/tgcli/clone/sync.py:_sync_presentation",
+        "src/telex/clone/pin.py, src/telex/clone/sync.py",
+        "src/telex/clone/pin.py:sync_phase, src/telex/clone/sync.py:_sync_presentation",
         (
             "Summary pointer for pinned messages. Canonical multi-pin, default-sync, "
             "unpin, forum, and discussion pin gaps are tracked on Message.pinned."
@@ -1386,7 +1386,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.SetStickersRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/channels.setStickers",
         (
             "Returns PARTICIPANTS_TOO_FEW below the supergroup member threshold (>= "
@@ -1399,7 +1399,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer history floor",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/channelFull",
         "Per-viewer visibility boundary.",
     ),
@@ -1409,8 +1409,8 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.UpdateDialogFilterRequest",
-        "src/tgcli/clone/ergonomics.py",
-        "src/tgcli/clone/ergonomics.py:_ensure_folder",
+        "src/telex/clone/ergonomics.py",
+        "src/telex/clone/ergonomics.py:_ensure_folder",
         (
             "Viewer archive folder. Destinations are deliberately filed in the Clone "
             "dialog folder by ergonomics.py."
@@ -1422,10 +1422,10 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.SetDiscussionGroupRequest",
-        "src/tgcli/clone/discussion.py, src/tgcli/clone/init_peers.py",
+        "src/telex/clone/discussion.py, src/telex/clone/init_peers.py",
         (
-            "src/tgcli/clone/discussion.py:linked_chat_id, "
-            "src/tgcli/clone/init_peers.py:init_discussion"
+            "src/telex/clone/discussion.py:linked_chat_id, "
+            "src/telex/clone/init_peers.py:init_discussion"
         ),
         (
             "Detected via linked_chat_id and replicated as a private owned discussion "
@@ -1438,7 +1438,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.CreateChannelRequest, channels.EditLocationRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/api/nearby, core.telegram.org/method/channels.editLocation",
         (
             "Intentionally not mirrored. Geogroups require geo_point at creation time "
@@ -1452,7 +1452,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.ToggleSlowModeRequest",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         "tests/test_clone_appearance.py",
         (
             "Compare in verify only. No restrictions, purchases or paid features "
@@ -1465,7 +1465,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer cooldown timestamp",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/channelFull",
         "Per-viewer slowmode cooldown.",
     ),
@@ -1475,7 +1475,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-assigned stats datacenter id",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/constructor/channelFull",
         "Internal Telegram routing hint.",
     ),
@@ -1485,7 +1485,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "ephemeral active group call handle",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/channelFull",
         "Live call reference cannot be archived natively.",
     ),
@@ -1495,7 +1495,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.SetHistoryTTLRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/messages.setHistoryTTL",
         (
             "Intentionally not mirrored because copying an auto-delete timer would "
@@ -1508,7 +1508,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "client UI hint list",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/constructor/channelFull",
         "Admin UI prompts with no archive value.",
     ),
@@ -1518,7 +1518,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer call join preference",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/constructor/channelFull",
         "Per-viewer preference.",
     ),
@@ -1528,7 +1528,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.SetChatThemeRequest",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "tests/test_clone_appearance.py",
         (
             "Creation only. Copy supported values without payment. Refusals are "
@@ -1541,7 +1541,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "pending user join requests count",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/constructor/channelFull",
         "Live moderation queue state.",
     ),
@@ -1551,7 +1551,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "pending user join requester ids",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/constructor/channelFull",
         "Live moderation queue state.",
     ),
@@ -1561,7 +1561,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.SaveDefaultSendAsRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/constructor/channelFull",
         "Per-viewer send-as preference.",
     ),
@@ -1571,7 +1571,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.SetChatAvailableReactionsRequest",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         (
             "core.telegram.org/method/messages.setChatAvailableReactions, "
             "core.telegram.org/api/reactions"
@@ -1588,7 +1588,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.SetChatAvailableReactionsRequest",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "core.telegram.org/method/messages.setChatAvailableReactions",
         (
             "New clones request the per-post reaction limit alongside "
@@ -1601,7 +1601,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "active peer stories container",
-        "src/tgcli/clone/snapshot.py",
+        "src/telex/clone/snapshot.py",
         "core.telegram.org/api/stories",
         (
             "Channel story posting requires boosts and expires. Message-linked "
@@ -1614,7 +1614,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.SetChatWallPaperRequest",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         ("tests/test_clone_appearance.py"),
         (
             "Creation only. Copy supported values without payment. Refusals are "
@@ -1627,7 +1627,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer boosts applied to source",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/constructor/channelFull",
         "Per-viewer boost counter.",
     ),
@@ -1637,7 +1637,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.SetBoostsToUnblockRestrictionsRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/constructor/channelFull",
         "Group boost-unblock threshold is irrelevant on a private creator-only clone.",
     ),
@@ -1647,7 +1647,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.SetEmojiStickersRequest",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "tests/test_clone_appearance.py",
         (
             "Creation only. Copy supported values without payment. Refusals are "
@@ -1660,7 +1660,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "third-party bot verification object",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "core.telegram.org/constructor/channelFull",
         "Assigned only by an authorized verification bot.",
     ),
@@ -1670,7 +1670,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-computed received Star Gifts count",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/constructor/channelFull",
         "Real Star Gifts cannot be duplicated.",
     ),
@@ -1680,7 +1680,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.UpdatePaidMessagesPriceRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/channels.updatePaidMessagesPrice",
         "Monetization setting intentionally left unset on a private archive clone.",
     ),
@@ -1690,7 +1690,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.SetMainProfileTabRequest",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         ("tests/test_clone_appearance.py"),
         (
             "Creation only. Copy supported values without payment. Refusals are "
@@ -1703,7 +1703,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "channels.ToggleJoinRequestRequest (guard_bot=InputUser)",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         (
             "tdlib/td:td/generate/scheme/td_api.tl, "
             "tdlib/td:td/telegram/ChatManager.cpp, "
@@ -1726,7 +1726,7 @@ CHANNEL_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.SetShareThemeRequest, messages.GetShareThemeBackdropsRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         (
             "tdlib/td:td/generate/scheme/td_api.tl, "
             "tdlib/td:td/telegram/ThemeManager.cpp, "
@@ -1753,8 +1753,8 @@ CHAT_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server-assigned basic-group id",
-        "src/tgcli/clone/attribution.py",
-        "src/tgcli/clone/attribution.py:source_kind",
+        "src/telex/clone/attribution.py",
+        "src/telex/clone/attribution.py:source_kind",
         (
             "Basic groups archive into private broadcast channels with a new "
             "destination peer id."
@@ -1766,8 +1766,8 @@ CHAT_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.EditTitleRequest",
-        "src/tgcli/commands/clone.py, src/tgcli/clone/cdc.py",
-        "src/tgcli/commands/clone.py:_shape_destination",
+        "src/telex/commands/clone.py, src/telex/clone/cdc.py",
+        "src/telex/commands/clone.py:_shape_destination",
         (
             "Copied with the [Clone] prefix onto the destination channel and synced "
             "on drift."
@@ -1779,8 +1779,8 @@ CHAT_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.EditPhotoRequest",
-        "src/tgcli/clone/init_peers.py",
-        "src/tgcli/clone/init_peers.py:copy_profile",
+        "src/telex/clone/init_peers.py",
+        "src/telex/clone/init_peers.py:copy_profile",
         "Static basic-group avatar copied onto the destination channel.",
     ),
     "participants_count": _proven(
@@ -1789,8 +1789,8 @@ CHAT_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server-computed member count",
-        "src/tgcli/clone/roster.py",
-        "src/tgcli/clone/roster.py:collect",
+        "src/telex/clone/roster.py",
+        "src/telex/clone/roster.py:collect",
         "Cannot be spoofed. Basic-group members are archived in participants.jsonl.",
     ),
     "date": _proven(
@@ -1799,7 +1799,7 @@ CHAT_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-assigned creation timestamp",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/channels.createChannel",
         "Destination gets its own creation timestamp.",
     ),
@@ -1809,7 +1809,7 @@ CHAT_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "server-incremented basic-group revision",
-        "src/tgcli/clone/resolve.py",
+        "src/telex/clone/resolve.py",
         "telethon.tl.types.Chat.version",
         "Internal Telegram version counter for legacy basic groups.",
     ),
@@ -1819,8 +1819,8 @@ CHAT_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server-managed ownership flag",
-        "src/tgcli/clone/init_peers.py",
-        "src/tgcli/clone/init_peers.py:is_private_owned_broadcast",
+        "src/telex/clone/init_peers.py",
+        "src/telex/clone/init_peers.py:is_private_owned_broadcast",
         "Cloning account always owns the destination channel.",
     ),
     "left": _inferred(
@@ -1829,7 +1829,7 @@ CHAT_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "viewer membership flag",
-        "src/tgcli/clone/resolve.py",
+        "src/telex/clone/resolve.py",
         "telethon.tl.types.Chat.left",
         "Per-viewer membership state on the source basic group.",
     ),
@@ -1839,8 +1839,8 @@ CHAT_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server basic-group deactivation flag",
-        "src/tgcli/clone/attribution.py",
-        "src/tgcli/clone/attribution.py:source_kind",
+        "src/telex/clone/attribution.py",
+        "src/telex/clone/attribution.py:source_kind",
         "Refused cleanly with PolicyError when the basic group is deactivated.",
     ),
     "call_active": _inferred(
@@ -1849,7 +1849,7 @@ CHAT_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "ephemeral live call state",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "telethon.tl.types.Chat.call_active",
         "Live call presence is ephemeral.",
     ),
@@ -1859,7 +1859,7 @@ CHAT_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "ephemeral live call state",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "telethon.tl.types.Chat.call_not_empty",
         "Live call presence is ephemeral.",
     ),
@@ -1869,10 +1869,10 @@ CHAT_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.ToggleNoForwardsRequest",
-        "src/tgcli/clone/transport.py",
+        "src/telex/clone/transport.py",
         (
             "core.telegram.org/method/messages.toggleNoForwards, "
-            "src/tgcli/clone/transport.py:decide"
+            "src/telex/clone/transport.py:decide"
         ),
         (
             "Read from basic-group source to trigger reupload. Opt-in mirroring gap "
@@ -1885,8 +1885,8 @@ CHAT_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server migration pointer",
-        "src/tgcli/clone/attribution.py",
-        "src/tgcli/clone/attribution.py:source_kind",
+        "src/telex/clone/attribution.py",
+        "src/telex/clone/attribution.py:source_kind",
         (
             "Refused with PolicyError directing the operator to clone the target "
             "supergroup instead."
@@ -1898,7 +1898,7 @@ CHAT_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "viewer admin permissions on source",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "telethon.tl.types.Chat.admin_rights",
         "Viewer permission bitmask on the source basic group.",
     ),
@@ -1908,7 +1908,7 @@ CHAT_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.EditChatDefaultBannedRightsRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/messages.editChatDefaultBannedRights",
         (
             "Basic groups archive into broadcast channels where member send "
@@ -1926,8 +1926,8 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server-assigned basic-group id",
-        "src/tgcli/clone/state.py",
-        "src/tgcli/clone/state.py",
+        "src/telex/clone/state.py",
+        "src/telex/clone/state.py",
         "Destination channel gets a new server peer id.",
     ),
     "about": _proven(
@@ -1936,8 +1936,8 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.EditChatAboutRequest",
-        "src/tgcli/clone/init_peers.py",
-        "src/tgcli/clone/init_peers.py:copy_profile",
+        "src/telex/clone/init_peers.py",
+        "src/telex/clone/init_peers.py:copy_profile",
         (
             "Copied via GetFullChatRequest on init. Drift and empty-clear gaps are "
             "tracked canonically on ChannelFull.about."
@@ -1949,8 +1949,8 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server-managed basic-group member list",
-        "src/tgcli/clone/roster.py",
-        "src/tgcli/clone/roster.py:collect",
+        "src/telex/clone/roster.py",
+        "src/telex/clone/roster.py:collect",
         "Cannot be replicated on a private clone. Archived in participants.jsonl.",
     ),
     "notify_settings": _proven(
@@ -1959,8 +1959,8 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "account.UpdateNotifySettingsRequest",
-        "src/tgcli/clone/ergonomics.py",
-        "src/tgcli/clone/ergonomics.py:_mute_peer",
+        "src/telex/clone/ergonomics.py",
+        "src/telex/clone/ergonomics.py:_mute_peer",
         "Per-viewer notification preference. Destination is muted by ergonomics.py.",
     ),
     "can_set_username": _inferred(
@@ -1969,7 +1969,7 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "viewer capability flag",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "telethon.tl.types.ChatFull.can_set_username",
         "Viewer permission bit.",
     ),
@@ -1979,7 +1979,7 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "admin-only scheduled queue flag",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "telethon.tl.types.ChatFull.has_scheduled",
         "Pending scheduled queue is not delivered history.",
     ),
@@ -1989,7 +1989,7 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.TogglePeerTranslationsRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/api/translation",
         "Per-viewer translation popup dismissal.",
     ),
@@ -1999,7 +1999,7 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "ephemeral.GetWelcomeMessagesRequest",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         "telethon.tl.types.ChatFull.has_welcome_messages",
         (
             "Basic group template support cannot be inferred from ChannelFull. "
@@ -2012,8 +2012,8 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.EditPhotoRequest",
-        "src/tgcli/clone/init_peers.py",
-        "src/tgcli/clone/init_peers.py:copy_profile",
+        "src/telex/clone/init_peers.py",
+        "src/telex/clone/init_peers.py:copy_profile",
         (
             "Static avatar copied on init. Animated and deletion gaps are tracked "
             "canonically on ChannelFull.chat_photo."
@@ -2025,7 +2025,7 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "messages.ExportChatInviteRequest",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "telethon.tl.types.ChatFull.exported_invite",
         "Invite link token bound to the source chat.",
     ),
@@ -2035,7 +2035,7 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "server-derived bot member list",
-        "src/tgcli/clone/init_peers.py",
+        "src/telex/clone/init_peers.py",
         "telethon.tl.types.ChatFull.bot_info",
         "Populated only by bots present in the group.",
     ),
@@ -2045,8 +2045,8 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.UpdatePinnedMessageRequest",
-        "src/tgcli/clone/pin.py",
-        "src/tgcli/clone/pin.py:_source_pinned_msg_id",
+        "src/telex/clone/pin.py",
+        "src/telex/clone/pin.py:_source_pinned_msg_id",
         (
             "Basic groups sync only the single latest pinned_msg_id. Multi-pin gap is "
             "tracked canonically on Message.pinned."
@@ -2058,8 +2058,8 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.UpdateDialogFilterRequest",
-        "src/tgcli/clone/ergonomics.py",
-        "src/tgcli/clone/ergonomics.py:_ensure_folder",
+        "src/telex/clone/ergonomics.py",
+        "src/telex/clone/ergonomics.py:_ensure_folder",
         "Per-viewer folder placement.",
     ),
     "call": _inferred(
@@ -2068,7 +2068,7 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "ephemeral active group call handle",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "telethon.tl.types.ChatFull.call",
         "Live call reference cannot be archived natively.",
     ),
@@ -2078,7 +2078,7 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.SetHistoryTTLRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/messages.setHistoryTTL",
         "Intentionally not mirrored because auto-delete would erase the archive.",
     ),
@@ -2088,7 +2088,7 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "viewer call join preference",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "telethon.tl.types.ChatFull.groupcall_default_join_as",
         "Per-viewer preference.",
     ),
@@ -2098,7 +2098,7 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.SetChatThemeRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/api/themes",
         (
             "Mirror of ChannelFull.theme_emoticon, tracked canonically on "
@@ -2111,7 +2111,7 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "pending user join requests count",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "telethon.tl.types.ChatFull.requests_pending",
         "Live moderation queue state.",
     ),
@@ -2121,7 +2121,7 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "pending user join requester ids",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "telethon.tl.types.ChatFull.recent_requesters",
         "Live moderation queue state.",
     ),
@@ -2131,7 +2131,7 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.SetChatAvailableReactionsRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/messages.setChatAvailableReactions",
         (
             "Mirror of ChannelFull.available_reactions, tracked canonically on "
@@ -2144,7 +2144,7 @@ CHAT_FULL_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.SetChatAvailableReactionsRequest",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/messages.setChatAvailableReactions",
         (
             "Mirror of ChannelFull.reactions_limit, tracked canonically on "
@@ -2161,8 +2161,8 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server-assigned topic root message id",
-        "src/tgcli/clone/topics.py, src/tgcli/clone/state.py",
-        "src/tgcli/clone/topics.py:create_topic",
+        "src/telex/clone/topics.py, src/telex/clone/state.py",
+        "src/telex/clone/topics.py:create_topic",
         (
             "Destination assigns a new topic id mapped in CloneState.topic_map "
             "(except General topic id 1)."
@@ -2174,7 +2174,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-assigned topic creation timestamp",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         "core.telegram.org/api/forum",
         "Topic creation timestamp cannot be backdated.",
     ),
@@ -2184,8 +2184,8 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "destination forum peer",
-        "src/tgcli/clone/topics.py",
-        "src/tgcli/clone/topics.py:create_topic",
+        "src/telex/clone/topics.py",
+        "src/telex/clone/topics.py:create_topic",
         "Always points to the cloned destination forum megagroup.",
     ),
     "title": _proven(
@@ -2194,8 +2194,8 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.CreateForumTopicRequest, messages.EditForumTopicRequest",
-        "src/tgcli/clone/topics.py, src/tgcli/clone/sync.py",
-        "src/tgcli/clone/topics.py:create_topic, src/tgcli/clone/topics.py:edit_topic",
+        "src/telex/clone/topics.py, src/telex/clone/sync.py",
+        "src/telex/clone/topics.py:create_topic, src/telex/clone/topics.py:edit_topic",
         (
             "Copied on topic creation, lazy ensure_topic discovery, and "
             "MessageActionTopicEdit."
@@ -2207,8 +2207,8 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.CreateForumTopicRequest",
-        "src/tgcli/clone/topics.py, src/tgcli/clone/sync.py",
-        "core.telegram.org/api/forum, src/tgcli/clone/topics.py:ensure_topic",
+        "src/telex/clone/topics.py, src/telex/clone/sync.py",
+        "core.telegram.org/api/forum, src/telex/clone/topics.py:ensure_topic",
         (
             "Copied from MessageActionTopicCreate and "
             "during lazy topic creation from "
@@ -2221,7 +2221,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-computed latest message id in topic",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         "core.telegram.org/api/forum",
         "Automatically updated by Telegram as messages arrive.",
     ),
@@ -2231,7 +2231,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer topic read watermark",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         "core.telegram.org/api/forum",
         "Per-viewer read state.",
     ),
@@ -2241,7 +2241,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer topic outbox read watermark",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         "core.telegram.org/api/forum",
         "Per-viewer read state.",
     ),
@@ -2251,7 +2251,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer unread counter",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         "core.telegram.org/api/forum",
         "Per-viewer unread counter.",
     ),
@@ -2261,7 +2261,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer unread mentions counter",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         "core.telegram.org/api/forum",
         "Per-viewer unread counter.",
     ),
@@ -2271,7 +2271,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer unread reactions counter",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         "core.telegram.org/api/forum",
         "Per-viewer unread counter.",
     ),
@@ -2281,7 +2281,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "viewer unread poll votes counter",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         "telethon.tl.types.ForumTopic.unread_poll_votes_count",
         "Per-viewer unread poll votes counter.",
     ),
@@ -2291,7 +2291,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-assigned topic creator peer",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         "core.telegram.org/api/forum",
         "Destination topics are always created by the cloning account.",
     ),
@@ -2301,7 +2301,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "account.UpdateNotifySettingsRequest",
-        "src/tgcli/clone/ergonomics.py",
+        "src/telex/clone/ergonomics.py",
         "core.telegram.org/api/forum",
         "Per-viewer topic notification setting.",
     ),
@@ -2311,7 +2311,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer topic ownership flag",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         "core.telegram.org/api/forum",
         "Always True for the cloning account on destination.",
     ),
@@ -2321,7 +2321,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.EditForumTopicRequest",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         "tests/test_clone_topics.py",
         (
             "With --posts-first reconcile mapped topics after backfill, "
@@ -2338,7 +2338,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
             "messages.UpdatePinnedForumTopicRequest, "
             "messages.ReorderPinnedForumTopicsRequest"
         ),
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         "tests/test_clone_topics.py",
         (
             "With --posts-first reconcile mapped topics after backfill, "
@@ -2352,7 +2352,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "TL short-constructor transport flag",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         "core.telegram.org/api/forum",
         "Transport hint indicating omitted topic metadata fields.",
     ),
@@ -2362,7 +2362,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.EditForumTopicRequest",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         "tests/test_clone_topics.py",
         (
             "With --posts-first reconcile mapped topics after backfill, "
@@ -2376,7 +2376,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.CreateForumTopicRequest",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         ("tests/test_clone_topics.py"),
         (
             "With --posts-first reconcile mapped topics after backfill, "
@@ -2390,8 +2390,8 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.CreateForumTopicRequest, messages.EditForumTopicRequest",
-        "src/tgcli/clone/topics.py, src/tgcli/clone/sync.py",
-        "core.telegram.org/api/forum, src/tgcli/clone/topics.py:ensure_topic",
+        "src/telex/clone/topics.py, src/telex/clone/sync.py",
+        "core.telegram.org/api/forum, src/telex/clone/topics.py:ensure_topic",
         (
             "Non-Premium accounts can use default topic icons and Premium accounts "
             "can use any custom emoji. Copied from MessageActionTopicCreate and "
@@ -2405,7 +2405,7 @@ FORUM_TOPIC_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer local draft state",
-        "src/tgcli/clone/topics.py",
+        "src/telex/clone/topics.py",
         "core.telegram.org/api/forum",
         "Per-viewer unsent draft message.",
     ),
@@ -2419,8 +2419,8 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server-assigned sequential message id",
-        "src/tgcli/clone/statedb.py",
-        "src/tgcli/clone/statedb.py",
+        "src/telex/clone/statedb.py",
+        "src/telex/clone/statedb.py",
         "Destination assigns sequential ids mapped in SQLite id_map.",
     ),
     "peer_id": _proven(
@@ -2429,8 +2429,8 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "destination peer replaces source peer",
-        "src/tgcli/clone/send.py",
-        "src/tgcli/clone/send.py",
+        "src/telex/clone/send.py",
+        "src/telex/clone/send.py",
         "Always the destination channel or discussion group.",
     ),
     "date": _proven(
@@ -2439,7 +2439,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-assigned send timestamp",
-        "src/tgcli/clone/send.py",
+        "src/telex/clone/send.py",
         (
             "core.telegram.org/method/messages.sendMessage, "
             "core.telegram.org/method/messages.initHistoryImport"
@@ -2456,8 +2456,8 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.SendMessageRequest, messages.SendMediaRequest",
-        "src/tgcli/clone/send.py",
-        "src/tgcli/clone/send.py:_send, src/tgcli/clone/send.py:split_caption",
+        "src/telex/clone/send.py",
+        "src/telex/clone/send.py:_send, src/telex/clone/send.py:split_caption",
         (
             "Preserved verbatim with UTF-16 boundary splitting into CaptionRest "
             "messages when text or caption exceeds account limits."
@@ -2469,8 +2469,8 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "viewer direction flag",
-        "src/tgcli/clone/attribution.py",
-        "src/tgcli/clone/attribution.py:author_of",
+        "src/telex/clone/attribution.py",
+        "src/telex/clone/attribution.py:author_of",
         (
             "Read from source for dialog author attribution, always outgoing in "
             "destination."
@@ -2482,7 +2482,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer mention badge flag",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/message",
         "Per-viewer notification state.",
     ),
@@ -2492,7 +2492,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "viewer played-media badge flag",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/message",
         "Per-viewer state.",
     ),
@@ -2505,7 +2505,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
             "messages.SendMessageRequest, messages.SendMediaRequest, "
             "messages.SendMultiMediaRequest, messages.ForwardMessagesRequest"
         ),
-        "src/tgcli/clone/send.py",
+        "src/telex/clone/send.py",
         ("tests/test_clone_send_fidelity.py"),
         (
             "Split forward batches by silent flag. Preserve silent on forwards, "
@@ -2519,8 +2519,8 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "broadcast channel post flag",
-        "src/tgcli/clone/send.py",
-        "src/tgcli/clone/send.py",
+        "src/telex/clone/send.py",
+        "src/telex/clone/send.py",
         (
             "Automatically True on broadcast destinations and False on forum and "
             "discussion megagroups."
@@ -2532,7 +2532,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server historical delivery flag",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/message",
         "Cannot be set retroactively on regular sends.",
     ),
@@ -2542,7 +2542,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "deprecated Telegram flag",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/message",
         "Legacy client compatibility flag.",
     ),
@@ -2552,7 +2552,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-controlled silent edit flag",
-        "src/tgcli/clone/cdc.py",
+        "src/telex/clone/cdc.py",
         "core.telegram.org/constructor/message",
         "Cannot be set by client sends.",
     ),
@@ -2562,7 +2562,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.UpdatePinnedMessageRequest",
-        "src/tgcli/clone/pin.py",
+        "src/telex/clone/pin.py",
         "tests/test_clone_pin.py",
         (
             "With --pins mirror mapped pins for posts and linked "
@@ -2575,10 +2575,10 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.SendMessageRequest (bot-only flag)",
-        "src/tgcli/clone/transport.py",
+        "src/telex/clone/transport.py",
         (
             "core.telegram.org/method/messages.sendMessage, "
-            "src/tgcli/clone/transport.py:decide"
+            "src/telex/clone/transport.py:decide"
         ),
         (
             "Per-message noforwards is documented as bot-only on Send* requests. Read "
@@ -2594,8 +2594,8 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
             "messages.SendMessageRequest, messages.SendMediaRequest, "
             "messages.SendMultiMediaRequest"
         ),
-        "src/tgcli/clone/send.py, src/tgcli/clone/verify.py",
-        "src/tgcli/clone/send.py:_send, src/tgcli/clone/verify.py",
+        "src/telex/clone/send.py, src/telex/clone/verify.py",
+        "src/telex/clone/send.py:_send, src/telex/clone/verify.py",
         (
             "Forwarded explicitly on text, media, and album sends and audited by "
             "clone verify."
@@ -2607,7 +2607,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "local client offline queue flag",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "telethon.tl.types.Message.offline",
         "Transient client-local state.",
     ),
@@ -2617,10 +2617,10 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "transient server transcoding flag",
-        "src/tgcli/clone/cdc.py, src/tgcli/clone/sync.py",
+        "src/telex/clone/cdc.py, src/telex/clone/sync.py",
         (
-            "src/tgcli/clone/cdc.py:is_video_processing, "
-            "src/tgcli/clone/sync.py:run_posts_window"
+            "src/telex/clone/cdc.py:is_video_processing, "
+            "src/telex/clone/sync.py:run_posts_window"
         ),
         (
             "sync.py defers cloning batches with video_processing_pending=True until "
@@ -2633,7 +2633,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "server-assigned Stars payment flag",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "telethon.tl.types.Message.paid_suggested_post_stars",
         "Escrow payment state cannot be forged.",
     ),
@@ -2643,7 +2643,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "server-assigned TON payment flag",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "telethon.tl.types.Message.paid_suggested_post_ton",
         "Escrow payment state cannot be forged.",
     ),
@@ -2653,10 +2653,10 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.ForwardMessagesRequest",
-        "src/tgcli/clone/attribution.py, src/tgcli/clone/send.py",
+        "src/telex/clone/attribution.py, src/telex/clone/send.py",
         (
-            "src/tgcli/clone/attribution.py:author_of, "
-            "src/tgcli/clone/send.py:drops_author"
+            "src/telex/clone/attribution.py:author_of, "
+            "src/telex/clone/send.py:drops_author"
         ),
         (
             "Preserved as fwd_from on unprotected forwards with drop_author=False. "
@@ -2670,7 +2670,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-computed sender boost badge",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/api/boost",
         "Cannot be set by sender.",
     ),
@@ -2680,7 +2680,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "server-computed sender admin rank badge",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "telethon.tl.types.Message.from_rank",
         "Tied to source group admin titles and cannot be set per message.",
     ),
@@ -2690,7 +2690,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "Saved Messages sub-dialog peer",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/message",
         "Only used inside Saved Messages.",
     ),
@@ -2701,12 +2701,12 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         Priority.NONE,
         "messages.ForwardMessagesRequest",
         (
-            "src/tgcli/clone/send.py, src/tgcli/clone/reforward.py, "
-            "src/tgcli/clone/attribution.py"
+            "src/telex/clone/send.py, src/telex/clone/reforward.py, "
+            "src/telex/clone/attribution.py"
         ),
         (
-            "src/tgcli/clone/reforward.py:locate, "
-            "src/tgcli/clone/attribution.py:forwarded_author_of"
+            "src/telex/clone/reforward.py:locate, "
+            "src/telex/clone/attribution.py:forwarded_author_of"
         ),
         (
             "Native on unprotected forwards and proven discussion re-forwards. "
@@ -2720,7 +2720,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.SendInlineBotResultRequest",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/method/messages.sendInlineBotResult",
         (
             "Preserved only on unprotected forwards. Inline bot query_id is ephemeral "
@@ -2733,7 +2733,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-assigned Telegram Business bot id",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/api/business",
         "Set only by connected Business bots.",
     ),
@@ -2743,7 +2743,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "server-assigned guest chat relay metadata",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "telethon.tl.types.Message.guestchat_via_from",
         "Cannot be set on user sends.",
     ),
@@ -2754,12 +2754,12 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         Priority.NONE,
         "InputReplyToMessage, InputReplyToStory, messages.ForwardMessagesRequest",
         (
-            "src/tgcli/clone/replies.py, src/tgcli/clone/quotes.py, "
-            "src/tgcli/clone/quote_fallback.py"
+            "src/telex/clone/replies.py, src/telex/clone/quotes.py, "
+            "src/telex/clone/quote_fallback.py"
         ),
         (
-            "src/tgcli/clone/replies.py:_classify_header, "
-            "src/tgcli/clone/quotes.py:resolve"
+            "src/telex/clone/replies.py:_classify_header, "
+            "src/telex/clone/quotes.py:resolve"
         ),
         (
             "Classified exhaustively per field in the MessageReplyHeader and "
@@ -2773,10 +2773,10 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         Priority.NONE,
         "InputMedia*",
         (
-            "src/tgcli/clone/fidelity.py, src/tgcli/clone/reupload.py, "
-            "src/tgcli/clone/snapshot.py"
+            "src/telex/clone/fidelity.py, src/telex/clone/reupload.py, "
+            "src/telex/clone/snapshot.py"
         ),
-        "src/tgcli/clone/fidelity.py:MEDIA_POLICY",
+        "src/telex/clone/fidelity.py:MEDIA_POLICY",
         (
             "Classified exhaustively per constructor and field in the MessageMedia "
             "tables below."
@@ -2789,12 +2789,12 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         Priority.NONE,
         "messages.SendMessageRequest (bot-only), messages.ForwardMessagesRequest",
         (
-            "src/tgcli/clone/fidelity.py, src/tgcli/clone/sync.py, "
-            "src/tgcli/clone/verify.py"
+            "src/telex/clone/fidelity.py, src/telex/clone/sync.py, "
+            "src/telex/clone/verify.py"
         ),
         (
             "core.telegram.org/method/messages.sendMessage, "
-            "src/tgcli/clone/fidelity.py:dropped_buttons"
+            "src/telex/clone/fidelity.py:dropped_buttons"
         ),
         (
             "Bot-only on SendMessage and SendMedia, absent on InputSingleMedia, "
@@ -2808,10 +2808,10 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "MessageEntity*, InputMessageEntityMentionName",
-        "src/tgcli/clone/fidelity.py, src/tgcli/clone/send.py",
+        "src/telex/clone/fidelity.py, src/telex/clone/send.py",
         (
-            "src/tgcli/clone/fidelity.py:ENTITY_POLICY, "
-            "src/tgcli/clone/send.py:_prepare_entities"
+            "src/telex/clone/fidelity.py:ENTITY_POLICY, "
+            "src/telex/clone/send.py:_prepare_entities"
         ),
         "Classified exhaustively per constructor in the MessageEntity table below.",
     ),
@@ -2821,7 +2821,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-computed view counter",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/message",
         "Cannot be set by users.",
     ),
@@ -2831,7 +2831,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-computed forward counter",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/message",
         "Cannot be set by users.",
     ),
@@ -2841,8 +2841,8 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.SetDiscussionGroupRequest",
-        "src/tgcli/clone/comments.py, src/tgcli/clone/discussion.py",
-        "src/tgcli/clone/comments.py:sync_phase",
+        "src/telex/clone/comments.py, src/telex/clone/discussion.py",
+        "src/telex/clone/comments.py:sync_phase",
         (
             "Counter and recent_repliers cannot be spoofed, while actual comment "
             "threads are replicated when the linked discussion group is readable."
@@ -2854,8 +2854,8 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.EditMessageRequest",
-        "src/tgcli/clone/cdc.py",
-        "src/tgcli/clone/cdc.py:apply_edit",
+        "src/telex/clone/cdc.py",
+        "src/telex/clone/cdc.py:apply_edit",
         (
             "Original edit timestamp cannot be backdated. Live and PTS edits are "
             "preserved as edit-reply history, and poll edits refresh in place."
@@ -2867,8 +2867,8 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.ToggleSignaturesRequest",
-        "src/tgcli/clone/attribution.py",
-        "src/tgcli/clone/attribution.py:author_of",
+        "src/telex/clone/attribution.py",
+        "src/telex/clone/attribution.py:author_of",
         (
             "Arbitrary post_author strings cannot be spoofed on send. "
             "attribution.author_of renders post_author in the prefix when from_id is "
@@ -2881,8 +2881,8 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.SendMultiMediaRequest, messages.ForwardMessagesRequest",
-        "src/tgcli/clone/batching.py, src/tgcli/clone/send.py",
-        "src/tgcli/clone/batching.py, src/tgcli/clone/send.py:_send",
+        "src/telex/clone/batching.py, src/telex/clone/send.py",
+        "src/telex/clone/batching.py, src/telex/clone/send.py:_send",
         "Album grouping is preserved on both forward and reupload paths.",
     ),
     "reactions": _proven(
@@ -2891,7 +2891,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.SendReactionRequest",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/api/reactions",
         (
             "A single user account cannot reproduce other users' reaction counts or "
@@ -2904,7 +2904,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-enforced restriction metadata",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/message",
         "Assigned only by Telegram compliance systems.",
     ),
@@ -2914,7 +2914,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "inherited from chat history TTL",
-        "src/tgcli/commands/clone.py",
+        "src/telex/commands/clone.py",
         "core.telegram.org/method/messages.setHistoryTTL",
         (
             "Intentionally not mirrored because auto-deletion would destroy archived "
@@ -2927,7 +2927,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "Telegram Business quick-reply slot",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/api/business",
         "Account-private Business template reference.",
     ),
@@ -2940,11 +2940,11 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
             "messages.SendMessageRequest, messages.SendMediaRequest, "
             "messages.SendMultiMediaRequest"
         ),
-        "src/tgcli/clone/send.py",
+        "src/telex/clone/send.py",
         (
             "core.telegram.org/api/effects, "
             "core.telegram.org/method/messages.sendMessage, "
-            "src/tgcli/clone/send.py:_send_request"
+            "src/telex/clone/send.py:_send_request"
         ),
         (
             "Telegram restricts effects to 1-on-1 private chats (EFFECT_CHAT_INVALID "
@@ -2958,7 +2958,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "restricted independent fact-checker annotation",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "core.telegram.org/constructor/message",
         "Cannot be set by regular user accounts.",
     ),
@@ -2968,7 +2968,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "server delivery-receipt tracking window",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "telethon.tl.types.Message.report_delivery_until_date",
         "Transient delivery-report metadata.",
     ),
@@ -2978,7 +2978,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "server-recorded Stars fee paid by sender",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "telethon.tl.types.Message.paid_message_stars",
         "Real payment receipt metadata cannot be forged.",
     ),
@@ -2988,7 +2988,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "monoforum suggested-post workflow state",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "telethon.tl.types.Message.suggested_post",
         "Approval and escrow workflow metadata cannot be duplicated.",
     ),
@@ -2998,7 +2998,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "scheduled-message recurrence interval",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "telethon.tl.types.Message.schedule_repeat_period",
         "Only applies to pending scheduled messages, not delivered history.",
     ),
@@ -3008,7 +3008,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "server-generated AI summary language hint",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         "telethon.tl.types.Message.summary_from_language",
         "Computed by Telegram servers.",
     ),
@@ -3021,7 +3021,7 @@ MESSAGE_FIELDS: dict[str, FidelityEntry] = {
             "messages.ForwardMessagesRequest, messages.SendMessageRequest, "
             "messages.EditMessageRequest"
         ),
-        ("src/tgcli/clone/send.py"),
+        ("src/telex/clone/send.py"),
         "tests/test_clone_rich_layout.py, tests/test_clone_rich_album.py",
         (
             "Forward eligible posts and albums. Verify the group, item order and "
@@ -3041,10 +3041,10 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "scheduled-queue reply flag",
-        "src/tgcli/clone/replies.py",
+        "src/telex/clone/replies.py",
         (
             "core.telegram.org/constructor/messageReplyHeader, "
-            "src/tgcli/clone/replies.py:_classify_header"
+            "src/telex/clone/replies.py:_classify_header"
         ),
         "Scheduled replies cannot reference delivered history and are flattened.",
     ),
@@ -3054,8 +3054,8 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputReplyToMessage.top_msg_id",
-        "src/tgcli/clone/topics.py, src/tgcli/clone/replies.py",
-        "core.telegram.org/api/forum, src/tgcli/clone/topics.py:place",
+        "src/telex/clone/topics.py, src/telex/clone/replies.py",
+        "core.telegram.org/api/forum, src/telex/clone/topics.py:place",
         "Preserved on forum destinations via topic_id_of and topics.place.",
     ),
     "quote": _proven(
@@ -3064,10 +3064,10 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputReplyToMessage.quote_text",
-        "src/tgcli/clone/quotes.py, src/tgcli/clone/quote_fallback.py",
+        "src/telex/clone/quotes.py, src/telex/clone/quote_fallback.py",
         (
             "core.telegram.org/constructor/inputReplyToMessage, "
-            "src/tgcli/clone/quotes.py:resolve"
+            "src/telex/clone/quotes.py:resolve"
         ),
         (
             "Derived automatically by Telegram when quote_text is sent. Quote "
@@ -3081,14 +3081,14 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "InputReplyToEphemeralMessage (ephemeral.SendMessageRequest only)",
-        "src/tgcli/clone/replies.py, src/tgcli/clone/verify.py",
+        "src/telex/clone/replies.py, src/telex/clone/verify.py",
         (
             "tdlib/td:td/generate/scheme/td_api.tl, "
             "tdlib/td:td/telegram/MessagesManager.cpp, "
             "tdlib/td:td/telegram/RepliedMessageInfo.cpp, "
             "telegramdesktop/tdesktop:Telegram/SourceFiles/data/components/"
             "ephemeral_messages.cpp, "
-            "src/tgcli/clone/replies.py:_classify_header"
+            "src/telex/clone/replies.py:_classify_header"
         ),
         (
             "TDLib and TDesktop prove ephemeral messages (EphemeralMessage) are "
@@ -3106,8 +3106,8 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputReplyToMessage.reply_to_msg_id",
-        "src/tgcli/clone/replies.py, src/tgcli/clone/quotes.py",
-        "src/tgcli/clone/replies.py:input_reply, src/tgcli/clone/quotes.py:resolve",
+        "src/telex/clone/replies.py, src/telex/clone/quotes.py",
+        "src/telex/clone/replies.py:input_reply, src/telex/clone/quotes.py:resolve",
         (
             "Remapped for in-leg, cross-leg, and reachable foreign-peer replies, with "
             "fallback when parent is deleted or unreachable."
@@ -3119,10 +3119,10 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputReplyToMessage.reply_to_peer_id",
-        "src/tgcli/clone/quotes.py, src/tgcli/clone/quote_fallback.py",
+        "src/telex/clone/quotes.py, src/telex/clone/quote_fallback.py",
         (
             "core.telegram.org/constructor/inputReplyToMessage, "
-            "src/tgcli/clone/quotes.py:_foreign_native"
+            "src/telex/clone/quotes.py:_foreign_native"
         ),
         (
             "Remapped for cross-leg replies and preserved natively for reachable "
@@ -3135,7 +3135,7 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server-populated foreign reply attribution",
-        "src/tgcli/clone/quote_fallback.py",
+        "src/telex/clone/quote_fallback.py",
         ("tests/test_cli_clone_sync_copy.py"),
         (
             "Use embedded author names when the quoted peer is unavailable. A "
@@ -3148,7 +3148,7 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.P2,
         "server-populated foreign reply media preview",
-        "src/tgcli/clone/quotes.py",
+        "src/telex/clone/quotes.py",
         "tests/test_clone_preview_delivery.py",
         (
             "Forward eligible detached photo and document previews with readback. "
@@ -3163,8 +3163,8 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputReplyToMessage.top_msg_id",
-        "src/tgcli/clone/quotes.py, src/tgcli/clone/topics.py",
-        "src/tgcli/clone/quotes.py:_place_thread, src/tgcli/clone/topics.py:place",
+        "src/telex/clone/quotes.py, src/telex/clone/topics.py",
+        "src/telex/clone/quotes.py:_place_thread, src/telex/clone/topics.py:place",
         "Remapped to destination discussion anchor or forum topic id.",
     ),
     "quote_text": _proven(
@@ -3174,12 +3174,12 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         Priority.NONE,
         "InputReplyToMessage.quote_text",
         (
-            "src/tgcli/clone/replies.py, src/tgcli/clone/quotes.py, "
-            "src/tgcli/clone/quote_fallback.py"
+            "src/telex/clone/replies.py, src/telex/clone/quotes.py, "
+            "src/telex/clone/quote_fallback.py"
         ),
         (
-            "src/tgcli/clone/replies.py:input_reply, "
-            "src/tgcli/clone/quote_fallback.py:drop_stale_quote"
+            "src/telex/clone/replies.py:input_reply, "
+            "src/telex/clone/quote_fallback.py:drop_stale_quote"
         ),
         (
             "Preserved natively on in-leg, cross-leg, and reachable foreign quotes, "
@@ -3193,7 +3193,7 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputReplyToMessage.quote_entities",
-        ("src/tgcli/clone/send.py"),
+        ("src/telex/clone/send.py"),
         ("tests/test_cli_clone_sync_comments.py"),
         (
             "Normalize native quote entities and rebase fallback spans using "
@@ -3206,8 +3206,8 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputReplyToMessage.quote_offset",
-        "src/tgcli/clone/replies.py, src/tgcli/clone/quotes.py",
-        "src/tgcli/clone/replies.py:input_reply",
+        "src/telex/clone/replies.py, src/telex/clone/quotes.py",
+        "src/telex/clone/replies.py:input_reply",
         "Preserved on native quote replies.",
     ),
     "todo_item_id": _proven(
@@ -3216,8 +3216,8 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputReplyToMessage.todo_item_id",
-        "src/tgcli/clone/replies.py",
-        "core.telegram.org/api/todo, src/tgcli/clone/replies.py:_classify_header",
+        "src/telex/clone/replies.py",
+        "core.telegram.org/api/todo, src/telex/clone/replies.py:_classify_header",
         (
             "Mapped snapshots retain the parent reply. The selector is reported "
             "as a degradation. Native external targets retain the selector."
@@ -3229,10 +3229,10 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputReplyToMessage.poll_option",
-        "src/tgcli/clone/replies.py",
+        "src/telex/clone/replies.py",
         (
             "core.telegram.org/constructor/inputReplyToMessage, "
-            "src/tgcli/clone/replies.py:_classify_header"
+            "src/telex/clone/replies.py:_classify_header"
         ),
         (
             "Mapped snapshots retain the parent reply. The selector is reported "
@@ -3246,8 +3246,8 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         Priority.NONE,
         "InputReplyToMessage.quote_rich",
         (
-            "src/tgcli/clone/replies.py, src/tgcli/clone/quotes.py, "
-            "src/tgcli/clone/quote_fallback.py, src/tgcli/clone/verify.py"
+            "src/telex/clone/replies.py, src/telex/clone/quotes.py, "
+            "src/telex/clone/quote_fallback.py, src/telex/clone/verify.py"
         ),
         (
             "tdlib/td:td/generate/scheme/td_api.tl, "
@@ -3256,7 +3256,7 @@ MESSAGE_REPLY_HEADER_FIELDS: dict[str, FidelityEntry] = {
             "data_histories.cpp, "
             "telegramdesktop/tdesktop:Telegram/SourceFiles/history/"
             "history_item_components.cpp, "
-            "src/tgcli/clone/replies.py:_validate_parent_and_quote"
+            "src/telex/clone/replies.py:_validate_parent_and_quote"
         ),
         (
             "TDLib and TDesktop prove regular user clients send "
@@ -3280,7 +3280,7 @@ MESSAGE_REPLY_STORY_HEADER_FIELDS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "InputReplyToStory",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         "core.telegram.org/api/stories#replying-to-stories",
         (
             "Telegram requires the destination to be the story author. A "
@@ -3299,8 +3299,8 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.SendMessageRequest",
-        "src/tgcli/clone/fidelity.py, src/tgcli/clone/send.py",
-        "src/tgcli/clone/fidelity.py:MEDIA_POLICY",
+        "src/telex/clone/fidelity.py, src/telex/clone/send.py",
+        "src/telex/clone/fidelity.py:MEDIA_POLICY",
         "Treated as plain text message and never skipped.",
     ),
     "MessageMediaPhoto": _proven(
@@ -3310,12 +3310,12 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         Priority.NONE,
         "InputMediaUploadedPhoto, InputMediaPhoto",
         (
-            "src/tgcli/clone/reupload.py, src/tgcli/clone/fidelity.py, "
-            "src/tgcli/clone/send.py"
+            "src/telex/clone/reupload.py, src/telex/clone/fidelity.py, "
+            "src/telex/clone/send.py"
         ),
         (
             "core.telegram.org/constructor/inputMediaPhoto, "
-            "src/tgcli/clone/reupload.py:uploaded_media"
+            "src/telex/clone/reupload.py:uploaded_media"
         ),
         (
             "Preserves largest photo size and spoiler. TTL photos are skipped as "
@@ -3329,8 +3329,8 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMediaGeoPoint",
-        "src/tgcli/clone/fidelity.py",
-        "src/tgcli/clone/fidelity.py:inline_input_media",
+        "src/telex/clone/fidelity.py",
+        "src/telex/clone/fidelity.py:inline_input_media",
         (
             "Copies lat, long, and accuracy_radius without file transfer. "
             "GeoPointEmpty is skipped and reported."
@@ -3342,8 +3342,8 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMediaContact",
-        "src/tgcli/clone/fidelity.py",
-        "src/tgcli/clone/fidelity.py:inline_input_media",
+        "src/telex/clone/fidelity.py",
+        "src/telex/clone/fidelity.py:inline_input_media",
         (
             "Copies phone_number, first_name, last_name, and vcard. Telegram resolves "
             "user_id from phone_number."
@@ -3355,8 +3355,8 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "opaque future-layer placeholder",
-        "src/tgcli/clone/fidelity.py, src/tgcli/clone/sync.py",
-        "src/tgcli/clone/fidelity.py:MEDIA_POLICY",
+        "src/telex/clone/fidelity.py, src/telex/clone/sync.py",
+        "src/telex/clone/fidelity.py:MEDIA_POLICY",
         "Skipped and reported in skipped_unsupported.",
     ),
     "MessageMediaDocument": _proven(
@@ -3365,10 +3365,10 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMediaUploadedDocument, InputMediaDocument",
-        "src/tgcli/clone/reupload.py, src/tgcli/clone/send.py",
+        "src/telex/clone/reupload.py, src/telex/clone/send.py",
         (
-            "src/tgcli/clone/reupload.py:uploaded_media, "
-            "src/tgcli/clone/send.py:_input_media_from"
+            "src/telex/clone/reupload.py:uploaded_media, "
+            "src/telex/clone/send.py:_input_media_from"
         ),
         (
             "Preserves bytes, mime_type, attributes, still thumb, spoiler, "
@@ -3383,8 +3383,8 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMediaWebPage, messages.SendMessageRequest",
-        "src/tgcli/clone/fidelity.py, src/tgcli/clone/send.py",
-        "src/tgcli/clone/fidelity.py:inline_input_media",
+        "src/telex/clone/fidelity.py, src/telex/clone/send.py",
+        "src/telex/clone/fidelity.py:inline_input_media",
         (
             "Uses InputMediaWebPage for manual previews and explicit sizes. Preview "
             "content is re-fetched live by Telegram."
@@ -3396,8 +3396,8 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMediaVenue",
-        "src/tgcli/clone/fidelity.py",
-        "src/tgcli/clone/fidelity.py:inline_input_media",
+        "src/telex/clone/fidelity.py",
+        "src/telex/clone/fidelity.py:inline_input_media",
         (
             "Copies geo, accuracy_radius, title, address, provider, venue_id, and "
             "venue_type."
@@ -3409,7 +3409,7 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.ForwardMessagesRequest or labeled snapshot",
-        "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+        "src/telex/clone/send.py, src/telex/clone/snapshot.py",
         ("tests/test_clone_interactive_forward.py"),
         (
             "Eligible broadcasts retry once with attribution on explicit "
@@ -3424,7 +3424,7 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.ForwardMessagesRequest or labeled snapshot",
-        "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+        "src/telex/clone/send.py, src/telex/clone/snapshot.py",
         ("tests/test_clone_interactive_forward.py"),
         (
             "Attempt native forward with readback when permitted. A labeled "
@@ -3438,7 +3438,7 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMediaGeoLive, InputMediaGeoPoint",
-        "src/tgcli/clone/fidelity.py",
+        "src/telex/clone/fidelity.py",
         ("tests/test_clone_special_media_fidelity.py"),
         (
             "Preserve the static map location on reconstruction. Report lost "
@@ -3451,7 +3451,7 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.ForwardMessagesRequest or labeled snapshot",
-        "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+        "src/telex/clone/send.py, src/telex/clone/snapshot.py",
         ("tests/test_clone_interactive_forward.py"),
         (
             "Attempt native forward with readback when permitted. A labeled "
@@ -3465,8 +3465,8 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMediaDice, messages.ForwardMessagesRequest",
-        "src/tgcli/clone/fidelity.py",
-        "src/tgcli/clone/fidelity.py:inline_input_media",
+        "src/telex/clone/fidelity.py",
+        "src/telex/clone/fidelity.py:inline_input_media",
         (
             "Unprotected forwards keep rolled value. Reuploads send "
             "InputMediaDice(emoticon), which rolls a new server-generated value "
@@ -3479,7 +3479,7 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.ForwardMessagesRequest or labeled snapshot",
-        "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+        "src/telex/clone/send.py, src/telex/clone/snapshot.py",
         "tests/test_clone_interactive_forward.py",
         (
             "Attempt native forward with readback when permitted. A labeled "
@@ -3493,7 +3493,7 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.ForwardMessagesRequest or labeled snapshot",
-        "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+        "src/telex/clone/send.py, src/telex/clone/snapshot.py",
         "tests/test_clone_interactive_forward.py",
         (
             "Attempt native forward with readback when permitted. A labeled "
@@ -3507,7 +3507,7 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.ForwardMessagesRequest or labeled snapshot",
-        "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+        "src/telex/clone/send.py, src/telex/clone/snapshot.py",
         "tests/test_clone_interactive_forward.py",
         (
             "Attempt native forward with readback when permitted. A labeled "
@@ -3521,7 +3521,7 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.ForwardMessagesRequest or labeled snapshot",
-        "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+        "src/telex/clone/send.py, src/telex/clone/snapshot.py",
         ("tests/test_clone_interactive_forward.py"),
         (
             "Attempt native forward with readback when permitted. A labeled "
@@ -3535,7 +3535,7 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.ForwardMessagesRequest or labeled snapshot",
-        "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+        "src/telex/clone/send.py, src/telex/clone/snapshot.py",
         "tests/test_clone_interactive_forward.py",
         (
             "Attempt native forward with readback when permitted. A labeled "
@@ -3549,7 +3549,7 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.TL_SCHEMA_ONLY,
         Priority.NONE,
         "messages.ForwardMessagesRequest or labeled snapshot",
-        "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+        "src/telex/clone/send.py, src/telex/clone/snapshot.py",
         ("tests/test_clone_interactive_forward.py"),
         (
             "Attempt native forward with readback when permitted. A labeled "
@@ -3563,7 +3563,7 @@ MESSAGE_MEDIA_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         ("messages.ForwardMessagesRequest or labeled snapshot"),
-        ("src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py"),
+        ("src/telex/clone/send.py, src/telex/clone/snapshot.py"),
         ("tests/test_clone_interactive_forward.py"),
         (
             "Forward with attribution and verify public state and payload "
@@ -3583,8 +3583,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaUploadedPhoto.spoiler, InputMediaPhoto.spoiler",
-            "src/tgcli/clone/reupload.py, src/tgcli/clone/send.py",
-            "src/tgcli/clone/reupload.py:uploaded_media",
+            "src/telex/clone/reupload.py, src/telex/clone/send.py",
+            "src/telex/clone/reupload.py:uploaded_media",
             "Preserved on single reuploads, by-reference sends, and albums.",
         ),
         "live_photo": _proven(
@@ -3593,7 +3593,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaUploadedPhoto.live_photo, InputMediaPhoto.live_photo",
-            "src/tgcli/clone/reupload.py, src/tgcli/clone/send.py",
+            "src/telex/clone/reupload.py, src/telex/clone/send.py",
             (
                 "core.telegram.org/constructor/inputMediaPhoto, "
                 "core.telegram.org/constructor/inputMediaUploadedPhoto"
@@ -3609,8 +3609,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaUploadedPhoto.file, InputMediaPhoto.id",
-            "src/tgcli/clone/reupload.py",
-            "src/tgcli/clone/reupload.py:download_for_reupload",
+            "src/telex/clone/reupload.py",
+            "src/telex/clone/reupload.py:download_for_reupload",
             "Downloaded at largest PhotoSize and uploaded as JPEG.",
         ),
         "ttl_seconds": _proven(
@@ -3619,10 +3619,10 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaUploadedPhoto.ttl_seconds (one-to-one only)",
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             (
                 "core.telegram.org/constructor/inputMediaUploadedPhoto, "
-                "src/tgcli/clone/fidelity.py:unsupported_kind"
+                "src/telex/clone/fidelity.py:unsupported_kind"
             ),
             (
                 "Skipped as MessageMediaPhotoTTL because self-destructing photos are "
@@ -3636,7 +3636,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaPhoto.video, InputMediaUploadedPhoto.video (InputDocument)",
-            "src/tgcli/clone/reupload.py",
+            "src/telex/clone/reupload.py",
             ("tests/test_clone_live_photo.py"),
             (
                 "Transfer motion and still together, including reference refresh "
@@ -3652,8 +3652,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaGeoPoint.geo_point",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Copies lat, long, and accuracy_radius.",
         ),
     },
@@ -3664,8 +3664,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaContact.phone_number",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Copied verbatim.",
         ),
         "first_name": _proven(
@@ -3674,8 +3674,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaContact.first_name",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Copied verbatim.",
         ),
         "last_name": _proven(
@@ -3684,8 +3684,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaContact.last_name",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Copied verbatim.",
         ),
         "vcard": _proven(
@@ -3694,8 +3694,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaContact.vcard",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Copied verbatim.",
         ),
         "user_id": _inferred(
@@ -3704,7 +3704,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.TL_SCHEMA_ONLY,
             Priority.NONE,
             "server-resolved from phone_number",
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             "telethon.tl.types.InputMediaContact",
             (
                 "InputMediaContact has no user_id field. Telegram populates it "
@@ -3720,7 +3720,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.TL_SCHEMA_ONLY,
             Priority.NONE,
             "viewer tier hint",
-            "src/tgcli/clone/reupload.py",
+            "src/telex/clone/reupload.py",
             "telethon.tl.types.MessageMediaDocument.nopremium",
             "Server flag reflecting viewer Premium status.",
         ),
@@ -3730,8 +3730,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaUploadedDocument.spoiler, InputMediaDocument.spoiler",
-            "src/tgcli/clone/reupload.py, src/tgcli/clone/send.py",
-            "src/tgcli/clone/reupload.py:uploaded_media",
+            "src/telex/clone/reupload.py, src/telex/clone/send.py",
+            "src/telex/clone/reupload.py:uploaded_media",
             "Preserved on single reuploads, by-reference sends, and albums.",
         ),
         "video": _proven(
@@ -3740,8 +3740,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "DocumentAttributeVideo, InputMediaUploadedDocument.nosound_video",
-            "src/tgcli/clone/reupload.py",
-            "src/tgcli/clone/reupload.py:uploaded_media",
+            "src/telex/clone/reupload.py",
+            "src/telex/clone/reupload.py:uploaded_media",
             "Preserved through document attributes and nosound_video.",
         ),
         "round": _proven(
@@ -3750,8 +3750,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "DocumentAttributeVideo(round_message=True)",
-            "src/tgcli/clone/reupload.py",
-            "src/tgcli/clone/reupload.py:uploaded_media",
+            "src/telex/clone/reupload.py",
+            "src/telex/clone/reupload.py:uploaded_media",
             "Preserved through copied document attributes.",
         ),
         "voice": _proven(
@@ -3760,8 +3760,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "DocumentAttributeAudio(voice=True)",
-            "src/tgcli/clone/reupload.py",
-            "src/tgcli/clone/reupload.py:uploaded_media",
+            "src/telex/clone/reupload.py",
+            "src/telex/clone/reupload.py:uploaded_media",
             "Preserved through copied document attributes.",
         ),
         "document": _proven(
@@ -3770,10 +3770,10 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaUploadedDocument.file, InputMediaDocument.id",
-            "src/tgcli/clone/reupload.py, src/tgcli/clone/send.py",
+            "src/telex/clone/reupload.py, src/telex/clone/send.py",
             (
-                "src/tgcli/clone/reupload.py:uploaded_media, "
-                "src/tgcli/clone/send.py:reupload_batch"
+                "src/telex/clone/reupload.py:uploaded_media, "
+                "src/telex/clone/send.py:reupload_batch"
             ),
             (
                 "Copied by reference on unprotected sources or downloaded and "
@@ -3787,7 +3787,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.TL_SCHEMA_ONLY,
             Priority.NONE,
             "server-generated adaptive bitrate streams",
-            "src/tgcli/clone/reupload.py",
+            "src/telex/clone/reupload.py",
             "telethon.tl.types.MessageMediaDocument.alt_documents",
             (
                 "Telegram generates HLS alternative bitrates server-side after video "
@@ -3800,10 +3800,10 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaUploadedDocument.video_cover, InputMediaDocument.video_cover",
-            "src/tgcli/clone/reupload.py, src/tgcli/clone/send.py",
+            "src/telex/clone/reupload.py, src/telex/clone/send.py",
             (
-                "src/tgcli/clone/reupload.py:uploaded_video_cover, "
-                "src/tgcli/clone/send.py:_input_media_from"
+                "src/telex/clone/reupload.py:uploaded_video_cover, "
+                "src/telex/clone/send.py:_input_media_from"
             ),
             (
                 "Reference sends and albums retain the cover. Uploads register a "
@@ -3820,10 +3820,10 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
                 "InputMediaUploadedDocument.video_timestamp, "
                 "InputMediaDocument.video_timestamp"
             ),
-            "src/tgcli/clone/reupload.py, src/tgcli/clone/send.py",
+            "src/telex/clone/reupload.py, src/telex/clone/send.py",
             (
-                "src/tgcli/clone/reupload.py:uploaded_media, "
-                "src/tgcli/clone/send.py:_input_media_from"
+                "src/telex/clone/reupload.py:uploaded_media, "
+                "src/telex/clone/send.py:_input_media_from"
             ),
             (
                 "Reference sends, uploads, and album conversion carry the start time. "
@@ -3836,8 +3836,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaUploadedDocument.ttl_seconds (one-to-one only)",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:unsupported_kind",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:unsupported_kind",
             (
                 "Skipped as MessageMediaDocumentTTL because self-destructing media is "
                 "restricted to one-to-one chats and incompatible with archives."
@@ -3851,8 +3851,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaWebPage.url",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             (
                 "Telegram re-fetches live preview content from webpage.url. Rendering "
                 "depends on live origin availability."
@@ -3864,8 +3864,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaWebPage.force_large_media",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Passed through via fidelity.inline_input_media.",
         ),
         "force_small_media": _proven(
@@ -3874,8 +3874,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaWebPage.force_small_media",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Passed through via fidelity.inline_input_media.",
         ),
         "manual": _proven(
@@ -3884,8 +3884,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaWebPage(url=..., optional=False)",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Preserves manual preview selection even without size flags.",
         ),
         "safe": _inferred(
@@ -3894,7 +3894,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.TL_SCHEMA_ONLY,
             Priority.NONE,
             "server-computed safe preview flag",
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             "telethon.tl.types.MessageMediaWebPage.safe",
             "Set by Telegram link-preview servers.",
         ),
@@ -3906,8 +3906,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaVenue.geo_point",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Copied verbatim with accuracy_radius.",
         ),
         "title": _proven(
@@ -3916,8 +3916,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaVenue.title",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Copied verbatim.",
         ),
         "address": _proven(
@@ -3926,8 +3926,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaVenue.address",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Copied verbatim.",
         ),
         "provider": _proven(
@@ -3936,8 +3936,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaVenue.provider",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Copied verbatim.",
         ),
         "venue_id": _proven(
@@ -3946,8 +3946,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaVenue.venue_id",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Copied verbatim.",
         ),
         "venue_type": _proven(
@@ -3956,8 +3956,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaVenue.venue_type",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Copied verbatim.",
         ),
     },
@@ -3968,7 +3968,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -3983,7 +3983,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -3997,7 +3997,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4011,7 +4011,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4025,7 +4025,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4039,7 +4039,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "bot payment deep-link token",
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             "core.telegram.org/constructor/inputMediaInvoice",
             "Bound to the originating payment bot.",
         ),
@@ -4049,7 +4049,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -4062,7 +4062,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -4075,7 +4075,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -4088,7 +4088,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "viewer payment receipt link",
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             "core.telegram.org/constructor/messageMediaInvoice",
             "Per-viewer purchase receipt reference.",
         ),
@@ -4098,7 +4098,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4114,8 +4114,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaGeoPoint.geo_point",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Last known coordinates preserved as static geo pin.",
         ),
         "period": _proven(
@@ -4124,7 +4124,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaGeoLive.period",
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             "core.telegram.org/constructor/inputMediaGeoLive",
             ("Reported as dropped metadata on static location fallback."),
         ),
@@ -4134,7 +4134,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaGeoLive.heading",
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             "core.telegram.org/constructor/inputMediaGeoLive",
             ("Reported as dropped metadata on static location fallback."),
         ),
@@ -4144,7 +4144,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaGeoLive.proximity_notification_radius",
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             "core.telegram.org/constructor/inputMediaGeoLive",
             ("Reported as dropped metadata on static location fallback."),
         ),
@@ -4156,7 +4156,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             ("tests/test_clone_interactive_forward.py"),
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4170,7 +4170,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             ("tests/test_clone_interactive_forward.py"),
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4184,7 +4184,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             ("tests/test_clone_interactive_forward.py"),
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4200,8 +4200,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "server-rolled on InputMediaDice, preserved on ForwardMessagesRequest",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Reupload rolls a fresh server value. Original roll cannot be set.",
         ),
         "emoticon": _proven(
@@ -4210,8 +4210,8 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "InputMediaDice.emoticon",
-            "src/tgcli/clone/fidelity.py",
-            "src/tgcli/clone/fidelity.py:inline_input_media",
+            "src/telex/clone/fidelity.py",
+            "src/telex/clone/fidelity.py:inline_input_media",
             "Copied verbatim.",
         ),
         "game_outcome": _inferred(
@@ -4220,7 +4220,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.TL_SCHEMA_ONLY,
             Priority.NONE,
             "server-computed stake dice outcome",
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             "telethon.tl.types.MessageMediaDice.game_outcome",
             "Cryptographic server outcome cannot be forged.",
         ),
@@ -4232,7 +4232,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4246,7 +4246,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4260,7 +4260,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/journal.py, src/tgcli/clone/verify.py",
+            "src/telex/clone/journal.py, src/telex/clone/verify.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Delivery, recovery and verification compare the mention flag "
@@ -4274,7 +4274,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4290,7 +4290,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4304,7 +4304,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -4317,7 +4317,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -4330,7 +4330,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -4343,7 +4343,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -4356,7 +4356,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4370,7 +4370,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -4383,7 +4383,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -4396,7 +4396,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -4411,7 +4411,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4425,7 +4425,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4439,7 +4439,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -4452,7 +4452,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -4465,7 +4465,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4479,7 +4479,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4493,7 +4493,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4507,7 +4507,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4521,7 +4521,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4535,7 +4535,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -4548,7 +4548,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -4561,7 +4561,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4577,7 +4577,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a textual "
@@ -4590,7 +4590,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.CODE_AND_TL,
             Priority.NONE,
             ("messages.ForwardMessagesRequest or labeled snapshot"),
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4606,7 +4606,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4620,7 +4620,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4636,7 +4636,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.TL_SCHEMA_ONLY,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4650,7 +4650,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.TL_SCHEMA_ONLY,
             Priority.NONE,
             "messages.ForwardMessagesRequest or labeled snapshot",
-            "src/tgcli/clone/send.py, src/tgcli/clone/snapshot.py",
+            "src/telex/clone/send.py, src/telex/clone/snapshot.py",
             "tests/test_clone_interactive_forward.py",
             (
                 "Covered by the native forwarding attempt. The fallback is a "
@@ -4669,7 +4669,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
                 "messages.ForwardMessagesRequest (drop_author=False), "
                 "InputMediaWidget (bot-only)"
             ),
-            "src/tgcli/clone/snapshot.py",
+            "src/telex/clone/snapshot.py",
             (
                 "tdlib/td:td/generate/scheme/td_api.tl, "
                 "tdlib/td:td/telegram/MessageContent.cpp"
@@ -4690,7 +4690,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
                 "messages.ForwardMessagesRequest (drop_author=False), "
                 "InputMediaWidget (bot-only)"
             ),
-            "src/tgcli/clone/snapshot.py",
+            "src/telex/clone/snapshot.py",
             (
                 "tdlib/td:td/generate/scheme/td_api.tl, "
                 "tdlib/td:td/telegram/MessageContent.cpp"
@@ -4711,7 +4711,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
                 "messages.ForwardMessagesRequest (drop_author=False), "
                 "InputMediaWidget.html (bot-only)"
             ),
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             (
                 "tdlib/td:td/generate/scheme/td_api.tl, "
                 "tdlib/td:td/telegram/MessageContent.cpp"
@@ -4729,7 +4729,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "server-managed widget copy flag",
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             (
                 "tdlib/td:td/generate/scheme/td_api.tl, "
                 "tdlib/td:td/telegram/MessageContent.cpp"
@@ -4742,7 +4742,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "InputMediaWidget.allow_queries (bot-only)",
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             (
                 "tdlib/td:td/generate/scheme/td_api.tl, "
                 "tdlib/td:td/telegram/MessageContent.cpp"
@@ -4758,7 +4758,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "server-managed widget query flag",
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             (
                 "tdlib/td:td/generate/scheme/td_api.tl, "
                 "tdlib/td:td/telegram/MessageContent.cpp"
@@ -4777,7 +4777,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
                 "messages.ForwardMessagesRequest (drop_author=False), "
                 "InputMediaWidget.public_data (bot-only)"
             ),
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             (
                 "tdlib/td:td/generate/scheme/td_api.tl, "
                 "tdlib/td:td/telegram/MessageContent.cpp"
@@ -4793,7 +4793,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "server-computed widget state hash",
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             (
                 "tdlib/td:td/telegram/MessageContent.cpp, "
                 "telegramdesktop/tdesktop:Telegram/SourceFiles/tgw/tgw_media.cpp"
@@ -4809,7 +4809,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
             EvidenceBasis.DOCS_AND_TL,
             Priority.NONE,
             "messages.EditMessageWidgetDataRequest (bot-only)",
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             (
                 "tdlib/td:td/generate/scheme/td_api.tl, "
                 "tdlib/td:td/telegram/MessageContent.cpp"
@@ -4828,7 +4828,7 @@ MESSAGE_MEDIA_FIELDS: dict[str, dict[str, FidelityEntry]] = {
                 "messages.ForwardMessagesRequest (drop_author=False), "
                 "InputMediaWidgetId (bot-only)"
             ),
-            "src/tgcli/clone/fidelity.py",
+            "src/telex/clone/fidelity.py",
             (
                 "tdlib/td:td/generate/scheme/td_api.tl, "
                 "tdlib/td:td/telegram/MessageContent.cpp"
@@ -4850,8 +4850,8 @@ DOCUMENT_ATTRIBUTE_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMediaUploadedDocument.attributes",
-        "src/tgcli/clone/reupload.py",
-        "src/tgcli/clone/reupload.py:uploaded_media",
+        "src/telex/clone/reupload.py",
+        "src/telex/clone/reupload.py:uploaded_media",
         (
             "Copied verbatim in document attributes on reupload and preserved on "
             "reference sends."
@@ -4863,8 +4863,8 @@ DOCUMENT_ATTRIBUTE_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMediaUploadedDocument.attributes",
-        "src/tgcli/clone/reupload.py",
-        "src/tgcli/clone/reupload.py:_plain_video",
+        "src/telex/clone/reupload.py",
+        "src/telex/clone/reupload.py:_plain_video",
         "Preserved verbatim and used to distinguish GIFs from plain videos.",
     ),
     "DocumentAttributeSticker": _inferred(
@@ -4873,7 +4873,7 @@ DOCUMENT_ATTRIBUTE_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMediaDocument (by-reference), InputMediaUploadedDocument.attributes",
-        "src/tgcli/clone/reupload.py",
+        "src/telex/clone/reupload.py",
         ("tests/test_clone_send_fidelity.py"),
         (
             "Native transfers retain the set. Fresh uploads detach the foreign "
@@ -4886,8 +4886,8 @@ DOCUMENT_ATTRIBUTE_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMediaUploadedDocument.attributes",
-        "src/tgcli/clone/reupload.py",
-        "src/tgcli/clone/reupload.py:uploaded_media",
+        "src/telex/clone/reupload.py",
+        "src/telex/clone/reupload.py:uploaded_media",
         (
             "Preserves duration, dimensions, round_message, supports_streaming, "
             "nosound, video_start_ts, and video_codec."
@@ -4899,8 +4899,8 @@ DOCUMENT_ATTRIBUTE_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMediaUploadedDocument.attributes",
-        "src/tgcli/clone/reupload.py",
-        "src/tgcli/clone/reupload.py:uploaded_media",
+        "src/telex/clone/reupload.py",
+        "src/telex/clone/reupload.py:uploaded_media",
         "Preserves duration, voice flag, title, performer, and waveform.",
     ),
     "DocumentAttributeFilename": _proven(
@@ -4909,8 +4909,8 @@ DOCUMENT_ATTRIBUTE_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMediaUploadedDocument.attributes",
-        "src/tgcli/clone/reupload.py",
-        "src/tgcli/clone/reupload.py:uploaded_media",
+        "src/telex/clone/reupload.py",
+        "src/telex/clone/reupload.py:uploaded_media",
         "Preserved verbatim across reupload and reference sends.",
     ),
     "DocumentAttributeHasStickers": _inferred(
@@ -4919,10 +4919,10 @@ DOCUMENT_ATTRIBUTE_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMediaUploadedDocument.stickers, InputMediaUploadedPhoto.stickers",
-        "src/tgcli/clone/reupload.py",
+        "src/telex/clone/reupload.py",
         (
             "telethon.tl.types.InputMediaUploadedDocument.stickers, "
-            "src/tgcli/clone/reupload.py:uploaded_media"
+            "src/telex/clone/reupload.py:uploaded_media"
         ),
         (
             "Preserved on forwards and reference sends. Attached mask stickers are "
@@ -4935,10 +4935,10 @@ DOCUMENT_ATTRIBUTE_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "MessageEntityCustomEmoji, InputMediaDocument",
-        "src/tgcli/clone/send.py",
+        "src/telex/clone/send.py",
         (
             "core.telegram.org/api/custom-emoji, "
-            "src/tgcli/clone/send.py:_unavailable_emoji"
+            "src/telex/clone/send.py:_unavailable_emoji"
         ),
         (
             "Inspected by send.py to verify stickerset availability on "
@@ -4956,10 +4956,10 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "stripped on send",
-        "src/tgcli/clone/fidelity.py, src/tgcli/clone/send.py",
+        "src/telex/clone/fidelity.py, src/telex/clone/send.py",
         (
-            "src/tgcli/clone/fidelity.py:ENTITY_POLICY, "
-            "src/tgcli/clone/send.py:_prepare_entities"
+            "src/telex/clone/fidelity.py:ENTITY_POLICY, "
+            "src/telex/clone/send.py:_prepare_entities"
         ),
         "Classified SERVER_ONLY and stripped in _prepare_entities.",
     ),
@@ -4969,8 +4969,8 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server auto-parsed from text",
-        "src/tgcli/clone/fidelity.py",
-        "core.telegram.org/api/entities, src/tgcli/clone/fidelity.py:ENTITY_POLICY",
+        "src/telex/clone/fidelity.py",
+        "core.telegram.org/api/entities, src/telex/clone/fidelity.py:ENTITY_POLICY",
         "Passed natively and re-parsed from verbatim @username text.",
     ),
     "MessageEntityHashtag": _proven(
@@ -4979,8 +4979,8 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server auto-parsed from text",
-        "src/tgcli/clone/fidelity.py",
-        "core.telegram.org/api/entities, src/tgcli/clone/fidelity.py:ENTITY_POLICY",
+        "src/telex/clone/fidelity.py",
+        "core.telegram.org/api/entities, src/telex/clone/fidelity.py:ENTITY_POLICY",
         "Passed natively and re-parsed from verbatim #tag text.",
     ),
     "MessageEntityBotCommand": _proven(
@@ -4989,8 +4989,8 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server auto-parsed from text",
-        "src/tgcli/clone/fidelity.py",
-        "core.telegram.org/api/entities, src/tgcli/clone/fidelity.py:ENTITY_POLICY",
+        "src/telex/clone/fidelity.py",
+        "core.telegram.org/api/entities, src/telex/clone/fidelity.py:ENTITY_POLICY",
         "Passed natively and re-parsed from verbatim /command text.",
     ),
     "MessageEntityUrl": _proven(
@@ -5000,10 +5000,10 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         Priority.NONE,
         "server auto-parsed from text",
         (
-            "src/tgcli/clone/fidelity.py, src/tgcli/clone/links.py, "
-            "src/tgcli/clone/sync.py"
+            "src/telex/clone/fidelity.py, src/telex/clone/links.py, "
+            "src/telex/clone/sync.py"
         ),
-        "src/tgcli/clone/links.py:rewrite, src/tgcli/clone/sync.py:_sync_presentation",
+        "src/telex/clone/links.py:rewrite, src/telex/clone/sync.py:_sync_presentation",
         (
             "Passed natively and re-parsed from text. Internal link rewriting in "
             "links.py currently runs only on --posts-first broadcast syncs and skips "
@@ -5016,7 +5016,7 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server auto-parsed from text",
-        "src/tgcli/clone/fidelity.py",
+        "src/telex/clone/fidelity.py",
         "core.telegram.org/api/entities",
         "Passed natively and re-parsed from verbatim email text.",
     ),
@@ -5026,8 +5026,8 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "MessageEntityBold",
-        "src/tgcli/clone/fidelity.py",
-        "core.telegram.org/api/entities, src/tgcli/clone/fidelity.py:ENTITY_POLICY",
+        "src/telex/clone/fidelity.py",
+        "core.telegram.org/api/entities, src/telex/clone/fidelity.py:ENTITY_POLICY",
         "Passed natively with UTF-16 offset shifting.",
     ),
     "MessageEntityItalic": _proven(
@@ -5036,8 +5036,8 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "MessageEntityItalic",
-        "src/tgcli/clone/fidelity.py",
-        "core.telegram.org/api/entities, src/tgcli/clone/fidelity.py:ENTITY_POLICY",
+        "src/telex/clone/fidelity.py",
+        "core.telegram.org/api/entities, src/telex/clone/fidelity.py:ENTITY_POLICY",
         "Passed natively with UTF-16 offset shifting.",
     ),
     "MessageEntityCode": _proven(
@@ -5046,8 +5046,8 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "MessageEntityCode",
-        "src/tgcli/clone/fidelity.py",
-        "core.telegram.org/api/entities, src/tgcli/clone/fidelity.py:ENTITY_POLICY",
+        "src/telex/clone/fidelity.py",
+        "core.telegram.org/api/entities, src/telex/clone/fidelity.py:ENTITY_POLICY",
         "Passed natively with UTF-16 offset shifting.",
     ),
     "MessageEntityPre": _proven(
@@ -5056,8 +5056,8 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "MessageEntityPre(language=...)",
-        "src/tgcli/clone/fidelity.py, src/tgcli/clone/send.py",
-        "core.telegram.org/api/entities, src/tgcli/clone/fidelity.py:ENTITY_POLICY",
+        "src/telex/clone/fidelity.py, src/telex/clone/send.py",
+        "core.telegram.org/api/entities, src/telex/clone/fidelity.py:ENTITY_POLICY",
         "Passed natively, preserving language attribute across offset shifts.",
     ),
     "MessageEntityTextUrl": _proven(
@@ -5067,10 +5067,10 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         Priority.NONE,
         "MessageEntityTextUrl(url=...)",
         (
-            "src/tgcli/clone/fidelity.py, src/tgcli/clone/send.py, "
-            "src/tgcli/clone/links.py"
+            "src/telex/clone/fidelity.py, src/telex/clone/send.py, "
+            "src/telex/clone/links.py"
         ),
-        "src/tgcli/clone/links.py:rewrite, src/tgcli/clone/sync.py:_sync_presentation",
+        "src/telex/clone/links.py:rewrite, src/telex/clone/sync.py:_sync_presentation",
         (
             "Passed natively across offset shifts. Internal URL rewriting in links.py "
             "currently runs only on --posts-first broadcast syncs and skips default "
@@ -5083,7 +5083,7 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMessageEntityMentionName(user_id=InputUser)",
-        "src/tgcli/clone/send.py",
+        "src/telex/clone/send.py",
         "tests/test_clone_send_fidelity.py",
         (
             "Convert resolvable mentions, warn about missing peers and "
@@ -5097,8 +5097,8 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "InputMessageEntityMentionName (input-only counterpart)",
-        "src/tgcli/clone/send.py",
-        "src/tgcli/clone/send.py:_prepare_entities",
+        "src/telex/clone/send.py",
+        "src/telex/clone/send.py:_prepare_entities",
         (
             "Input-side TL constructor produced by _prepare_entities from "
             "MessageEntityMentionName. Never received in message history."
@@ -5110,7 +5110,7 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server auto-parsed from text",
-        "src/tgcli/clone/fidelity.py",
+        "src/telex/clone/fidelity.py",
         "core.telegram.org/api/entities",
         "Passed natively and re-parsed from verbatim phone number text.",
     ),
@@ -5120,7 +5120,7 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server auto-parsed from text",
-        "src/tgcli/clone/fidelity.py",
+        "src/telex/clone/fidelity.py",
         "core.telegram.org/api/entities",
         "Passed natively and re-parsed from verbatim $TAG text.",
     ),
@@ -5130,7 +5130,7 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "MessageEntityUnderline",
-        "src/tgcli/clone/fidelity.py",
+        "src/telex/clone/fidelity.py",
         "core.telegram.org/api/entities",
         "Passed natively with UTF-16 offset shifting.",
     ),
@@ -5140,7 +5140,7 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "MessageEntityStrike",
-        "src/tgcli/clone/fidelity.py",
+        "src/telex/clone/fidelity.py",
         "core.telegram.org/api/entities",
         "Passed natively with UTF-16 offset shifting.",
     ),
@@ -5150,7 +5150,7 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "server auto-parsed from text",
-        "src/tgcli/clone/fidelity.py",
+        "src/telex/clone/fidelity.py",
         "core.telegram.org/api/entities",
         "Passed natively and re-parsed from verbatim card text.",
     ),
@@ -5160,7 +5160,7 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "MessageEntitySpoiler",
-        "src/tgcli/clone/fidelity.py",
+        "src/telex/clone/fidelity.py",
         "core.telegram.org/api/entities",
         "Passed natively with UTF-16 offset shifting.",
     ),
@@ -5170,7 +5170,7 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "MessageEntityCustomEmoji(document_id=...) (Premium or free attribute)",
-        ("src/tgcli/clone/send.py"),
+        ("src/telex/clone/send.py"),
         ("tests/test_clone_send_fidelity.py"),
         (
             "Convert resolvable mentions, warn about missing peers and "
@@ -5184,7 +5184,7 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "MessageEntityBlockquote(collapsed=...)",
-        "src/tgcli/clone/fidelity.py, src/tgcli/clone/send.py",
+        "src/telex/clone/fidelity.py, src/telex/clone/send.py",
         "core.telegram.org/api/entities",
         (
             "Passed natively, preserving collapsed (expandable quote) across copy and "
@@ -5197,7 +5197,7 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "MessageEntityFormattedDate(date=..., relative=..., ...)",
-        "src/tgcli/clone/fidelity.py, src/tgcli/clone/send.py",
+        "src/telex/clone/fidelity.py, src/telex/clone/send.py",
         "core.telegram.org/api/entities, core.telegram.org/method/messages.sendMessage",
         (
             "Passed natively with all date formatting flags intact within Telegram "
@@ -5210,7 +5210,7 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "AI composer diff entity",
-        "src/tgcli/clone/fidelity.py, src/tgcli/clone/send.py",
+        "src/telex/clone/fidelity.py, src/telex/clone/send.py",
         "core.telegram.org/api/entities",
         (
             "Documented as AI-composer only and unusable in normal messages. "
@@ -5223,7 +5223,7 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "AI composer diff entity",
-        "src/tgcli/clone/fidelity.py, src/tgcli/clone/send.py",
+        "src/telex/clone/fidelity.py, src/telex/clone/send.py",
         "core.telegram.org/api/entities",
         (
             "Documented as AI-composer only and unusable in normal messages. "
@@ -5236,7 +5236,7 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "AI composer diff entity",
-        "src/tgcli/clone/fidelity.py, src/tgcli/clone/send.py",
+        "src/telex/clone/fidelity.py, src/telex/clone/send.py",
         "core.telegram.org/api/entities",
         (
             "Documented as AI-composer only and unusable in normal messages. "
@@ -5251,14 +5251,14 @@ MESSAGE_ENTITY_CONSTRUCTORS: dict[str, FidelityEntry] = {
         Priority.NONE,
         "server auto-parsed from text (TDLib and TDesktop strip outgoing entity)",
         (
-            "src/tgcli/clone/fidelity.py, src/tgcli/clone/send.py, "
-            "src/tgcli/clone/verify.py"
+            "src/telex/clone/fidelity.py, src/telex/clone/send.py, "
+            "src/telex/clone/verify.py"
         ),
         (
             "tdlib/td:td/telegram/MessageEntity.cpp, "
             "telegramdesktop/tdesktop:Telegram/SourceFiles/api/api_text_entities.cpp, "
             "telethon.tl.types.MessageEntityTonAddress, "
-            "src/tgcli/clone/fidelity.py:ENTITY_POLICY"
+            "src/telex/clone/fidelity.py:ENTITY_POLICY"
         ),
         (
             "TDLib (get_user_entities_mask, match_ton_addresses) and TDesktop "
@@ -5291,7 +5291,7 @@ REPLY_MARKUP_CONSTRUCTORS: dict[str, FidelityEntry] = {
             "messages.ForwardMessagesRequest (unprotected only), Send* reply_markup "
             "is bot-only"
         ),
-        ("src/tgcli/clone/fidelity.py"),
+        ("src/telex/clone/fidelity.py"),
         ("tests/test_cli_clone_sync_media.py"),
         (
             "Report dropped URLs and copy text, without printing private "
@@ -5304,10 +5304,10 @@ REPLY_MARKUP_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "Send* reply_markup is bot-only",
-        "src/tgcli/clone/fidelity.py, src/tgcli/clone/sync.py",
+        "src/telex/clone/fidelity.py, src/telex/clone/sync.py",
         (
             "core.telegram.org/method/messages.sendMessage, "
-            "src/tgcli/clone/fidelity.py:dropped_buttons"
+            "src/telex/clone/fidelity.py:dropped_buttons"
         ),
         (
             "Bot-only custom reply keyboard. Dropped buttons are reported in "
@@ -5320,7 +5320,7 @@ REPLY_MARKUP_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "bot-only UI directive",
-        "src/tgcli/clone/fidelity.py",
+        "src/telex/clone/fidelity.py",
         "core.telegram.org/method/messages.sendMessage",
         (
             "Transient bot directive to hide a custom keyboard. Carries no rows or "
@@ -5333,7 +5333,7 @@ REPLY_MARKUP_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "bot-only UI directive",
-        "src/tgcli/clone/fidelity.py",
+        "src/telex/clone/fidelity.py",
         "core.telegram.org/method/messages.sendMessage",
         "Transient bot prompt directive. Carries no rows or archive content.",
     ),
@@ -5346,7 +5346,7 @@ def _action_system(
     notes: str,
     certainty: Certainty = Certainty.PROVEN,
     evidence: EvidenceBasis = EvidenceBasis.CODE_AND_TL,
-    evidence_ref: str = "src/tgcli/clone/sync.py:_skip_service",
+    evidence_ref: str = "src/telex/clone/sync.py:_skip_service",
 ) -> dict[str, FidelityEntry]:
     return {
         name: _entry(
@@ -5356,7 +5356,7 @@ def _action_system(
             evidence,
             Priority.NONE,
             "server-generated MessageService action",
-            "src/tgcli/clone/sync.py, src/tgcli/clone/comments.py",
+            "src/telex/clone/sync.py, src/telex/clone/comments.py",
             evidence_ref,
             notes,
         )
@@ -5371,8 +5371,8 @@ MESSAGE_ACTION_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.CreateForumTopicRequest",
-        "src/tgcli/clone/sync.py, src/tgcli/clone/topics.py",
-        "src/tgcli/clone/sync.py:_skip_service, src/tgcli/clone/topics.py:create_topic",
+        "src/telex/clone/sync.py, src/telex/clone/topics.py",
+        "src/telex/clone/sync.py:_skip_service, src/telex/clone/topics.py:create_topic",
         (
             "Handled in sync._skip_service to create destination forum topics with "
             "title, icon_color, and icon_emoji_id."
@@ -5384,8 +5384,8 @@ MESSAGE_ACTION_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.EditForumTopicRequest",
-        "src/tgcli/clone/sync.py, src/tgcli/clone/topics.py",
-        "src/tgcli/clone/sync.py:_skip_service, src/tgcli/clone/topics.py:edit_topic",
+        "src/telex/clone/sync.py, src/telex/clone/topics.py",
+        "src/telex/clone/sync.py:_skip_service, src/telex/clone/topics.py:edit_topic",
         (
             "Handled in sync._skip_service to mirror topic rename, icon change, "
             "close, and hide."
@@ -5397,10 +5397,10 @@ MESSAGE_ACTION_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.UpdatePinnedMessageRequest",
-        "src/tgcli/clone/sync.py, src/tgcli/clone/comments.py",
+        "src/telex/clone/sync.py, src/telex/clone/comments.py",
         (
-            "src/tgcli/clone/sync.py:_skip_service, "
-            "src/tgcli/clone/comments.py:_Phase.copy"
+            "src/telex/clone/sync.py:_skip_service, "
+            "src/telex/clone/comments.py:_Phase.copy"
         ),
         (
             "Sets pin_changed=True on the posts leg only, ignored on the discussion "
@@ -5413,8 +5413,8 @@ MESSAGE_ACTION_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.EditPhotoRequest",
-        "src/tgcli/clone/sync.py, src/tgcli/clone/comments.py",
-        "src/tgcli/clone/sync.py:_skip_service",
+        "src/telex/clone/sync.py, src/telex/clone/comments.py",
+        "src/telex/clone/sync.py:_skip_service",
         (
             "Sets profile_changed=True on the posts leg, ignored on the discussion "
             "leg. Avatar gaps are tracked on ChannelFull.chat_photo."
@@ -5426,7 +5426,7 @@ MESSAGE_ACTION_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.EditPhotoRequest, InputChatPhotoEmpty",
-        ("src/tgcli/clone/verify.py"),
+        ("src/telex/clone/verify.py"),
         ("tests/test_clone_appearance.py"),
         (
             "Verification reports drift and service events. No additional "
@@ -5440,7 +5440,7 @@ MESSAGE_ACTION_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "channels.EditTitleRequest",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         ("tests/test_clone_appearance.py"),
         (
             "Verification reports drift and service events. No additional "
@@ -5454,7 +5454,7 @@ MESSAGE_ACTION_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.ToggleTodoCompletedRequest, messages.EditMessageRequest",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         "tests/test_clone_appearance.py",
         (
             "Report the source action with leg and message ID in "
@@ -5468,7 +5468,7 @@ MESSAGE_ACTION_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "messages.AppendTodoListRequest, messages.EditMessageRequest",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         "tests/test_clone_appearance.py",
         (
             "Report the source action with leg and message ID in "
@@ -5482,7 +5482,7 @@ MESSAGE_ACTION_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.AddPollAnswerRequest, messages.EditMessageRequest",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         ("tests/test_clone_appearance.py"),
         (
             "Report the source action with leg and message ID in "
@@ -5496,7 +5496,7 @@ MESSAGE_ACTION_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "messages.DeletePollAnswerRequest, messages.EditMessageRequest",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         ("tests/test_clone_appearance.py"),
         (
             "Report the source action with leg and message ID in "
@@ -5510,7 +5510,7 @@ MESSAGE_ACTION_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "snapshot text",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         "tests/test_clone_appearance.py",
         (
             "Report the source action with leg and message ID in "
@@ -5524,7 +5524,7 @@ MESSAGE_ACTION_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "snapshot text",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         "tests/test_clone_appearance.py",
         (
             "Report the source action with leg and message ID in "
@@ -5538,7 +5538,7 @@ MESSAGE_ACTION_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.CODE_AND_TL,
         Priority.NONE,
         "snapshot text",
-        "src/tgcli/clone/verify.py",
+        "src/telex/clone/verify.py",
         ("tests/test_clone_appearance.py"),
         (
             "Report the source action with leg and message ID in "
@@ -5552,7 +5552,7 @@ MESSAGE_ACTION_CONSTRUCTORS: dict[str, FidelityEntry] = {
         EvidenceBasis.DOCS_AND_TL,
         Priority.NONE,
         "server-generated service message (communities.TogglePeerLinkRequest)",
-        "src/tgcli/clone/sync.py",
+        "src/telex/clone/sync.py",
         (
             "tdlib/td:td/generate/scheme/td_api.tl, "
             "tdlib/td:td/telegram/MessageContent.cpp, "
@@ -5764,7 +5764,7 @@ def _check_entry_invariants(
             f"{label}: NOT_IMPLEMENTED requires native, conditional, "
             "or snapshot_only ceiling"
         )
-    for part in entry.tgcli_ref.split(","):
+    for part in entry.telex_ref.split(","):
         rel = part.strip()
         if rel.startswith("src/") and not (ROOT / rel).is_file():
             errors.append(f"{label}: cited file does not exist: {rel}")
@@ -5808,12 +5808,12 @@ def _check_parent_child_exclusivity(errors: list[str]) -> None:
             )
 
 
-def _check_tgcli_policy_alignment(errors: list[str]) -> None:
+def _check_telex_policy_alignment(errors: list[str]) -> None:
     media_policy_map = {
         cls.__name__: policy for cls, policy in clone_fidelity.MEDIA_POLICY.items()
     }
     _check_exact_keys(
-        "tgcli.clone.fidelity.MEDIA_POLICY",
+        "telex.clone.fidelity.MEDIA_POLICY",
         set(media_policy_map),
         set(MESSAGE_MEDIA_CONSTRUCTORS),
         errors,
@@ -5855,7 +5855,7 @@ def _check_tgcli_policy_alignment(errors: list[str]) -> None:
         "InputMessageEntityMentionName"
     }
     _check_exact_keys(
-        "tgcli.clone.fidelity.ENTITY_POLICY",
+        "telex.clone.fidelity.ENTITY_POLICY",
         set(entity_policy_map),
         expected_entity_keys,
         errors,
@@ -6024,7 +6024,7 @@ def validate_matrix() -> list[str]:
 
     _check_media_priority_exclusivity(errors)
     _check_parent_child_exclusivity(errors)
-    _check_tgcli_policy_alignment(errors)
+    _check_telex_policy_alignment(errors)
     _check_cited_telethon_symbols(errors)
     return errors
 
@@ -6054,7 +6054,7 @@ def _serialize_entry(
         "evidence": entry.evidence.value,
         "priority": effective.value,
         "mtproto": entry.mtproto,
-        "tgcli_ref": entry.tgcli_ref,
+        "telex_ref": entry.telex_ref,
         "evidence_ref": entry.evidence_ref,
         "notes": entry.notes,
         **(
@@ -6087,7 +6087,7 @@ def _collect_deficits() -> list[dict[str, Any]]:
             "certainty": entry.certainty.value,
             "evidence": entry.evidence.value,
             "mtproto": entry.mtproto,
-            "tgcli_ref": entry.tgcli_ref,
+            "telex_ref": entry.telex_ref,
             "evidence_ref": entry.evidence_ref,
             "notes": entry.notes,
         }
@@ -6234,7 +6234,7 @@ def build_inventory() -> dict[str, Any]:
                 priority_override=_effective_media_priority(cls.__name__),
                 constructor_id=constructor_id_hex(cls),
                 fields=fields,
-                tgcli_policy=clone_fidelity.MEDIA_POLICY[cls].value,
+                telex_policy=clone_fidelity.MEDIA_POLICY[cls].value,
             )
         )
         for field in fields:
@@ -6266,7 +6266,7 @@ def build_inventory() -> dict[str, Any]:
                 MESSAGE_ENTITY_CONSTRUCTORS[cls.__name__],
                 constructor_id=constructor_id_hex(cls),
                 fields=list(tl_to_dict_fields(cls)),
-                tgcli_policy=policy.value if policy is not None else "input_only",
+                telex_policy=policy.value if policy is not None else "input_only",
             )
         )
 
@@ -6391,8 +6391,8 @@ def _md_escape(text: str) -> str:
 def _field_table(rows: list[dict[str, Any]]) -> list[str]:
     lines = [
         (
-            "| Field | Ceiling | tgcli | Certainty | Evidence | Priority | "
-            "MTProto mechanism | tgcli reference | Proof | Notes |"
+            "| Field | Ceiling | telex | Certainty | Evidence | Priority | "
+            "MTProto mechanism | telex reference | Proof | Notes |"
         ),
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
@@ -6408,7 +6408,7 @@ def _field_table(rows: list[dict[str, Any]]) -> list[str]:
                     f"`{row['evidence']}`",
                     f"`{row['priority']}`",
                     _md_escape(row["mtproto"]),
-                    _md_escape(row["tgcli_ref"]),
+                    _md_escape(row["telex_ref"]),
                     _md_escape(row["evidence_ref"]),
                     _md_escape(row["notes"]),
                 )
@@ -6425,9 +6425,9 @@ def _constructor_table(
         "Constructor",
         "TL id",
         "TL fields",
-        *(["tgcli policy"] if include_policy else []),
+        *(["telex policy"] if include_policy else []),
         "Ceiling",
-        "tgcli",
+        "telex",
         "Certainty",
         "Evidence",
         "Priority",
@@ -6445,7 +6445,7 @@ def _constructor_table(
             f"`{row['name']}`",
             f"`{row['constructor_id']}`",
             field_list,
-            *([f"`{row['tgcli_policy']}`"] if include_policy else []),
+            *([f"`{row['telex_policy']}`"] if include_policy else []),
             f"`{row['ceiling']}`",
             f"`{row['current']}`",
             f"`{row['certainty']}`",
@@ -6471,7 +6471,7 @@ def render_markdown(inventory: dict[str, Any] | None = None) -> str:
         "",
         (
             "Generated offline from the installed Telethon TL schema and cross-checked "
-            "against `src/tgcli/clone/` and `core.telegram.org`."
+            "against `src/telex/clone/` and `core.telegram.org`."
         ),
         (
             "Regenerate this document with `uv run --frozen python "
@@ -6591,11 +6591,11 @@ def render_markdown(inventory: dict[str, Any] | None = None) -> str:
             "layer 233)."
         ),
         (
-            "- Current `tgcli` values: `preserved`, `partial`, `snapshot`, "
+            "- Current `telex` values: `preserved`, `partial`, `snapshot`, "
             "`dropped_reported`, `not_implemented`, `not_applicable`."
         ),
         (
-            "- Certainty values: `proven` (verified against `src/tgcli/clone/` or "
+            "- Certainty values: `proven` (verified against `src/telex/clone/` or "
             "`core.telegram.org` primary docs and Telethon layer 233), `inferred` "
             "(deduced from Telethon layer 233 TL signatures or code without explicit "
             "`core.telegram.org` confirmation), `unknown` (missing official "
@@ -6615,7 +6615,7 @@ def render_markdown(inventory: dict[str, Any] | None = None) -> str:
         "",
         (
             "These items sit below the Telegram MTProto ceiling in current "
-            "`src/tgcli/clone/` code."
+            "`src/telex/clone/` code."
         ),
         (
             "Each gap appears once at its canonical actionable level with its "
@@ -6623,7 +6623,7 @@ def render_markdown(inventory: dict[str, Any] | None = None) -> str:
         ),
         "",
         (
-            "| Priority | Scope | Ceiling | tgcli | Certainty | MTProto mechanism "
+            "| Priority | Scope | Ceiling | telex | Certainty | MTProto mechanism "
             "| Proof | Deficit |"
         ),
         "|---|---|---|---|---|---|---|---|",
@@ -6662,7 +6662,7 @@ def render_markdown(inventory: dict[str, Any] | None = None) -> str:
             ),
             "",
             (
-                "| Scope | Ceiling | tgcli | Evidence | MTProto hint | Proof | "
+                "| Scope | Ceiling | telex | Evidence | MTProto hint | Proof | "
                 "Verification question |"
             ),
             "|---|---|---|---|---|---|---|",
@@ -6691,9 +6691,9 @@ def render_markdown(inventory: dict[str, Any] | None = None) -> str:
             "## Cross-cutting lifecycle notes",
             "",
             (
-                "- Internal link rewriting (`src/tgcli/clone/links.py:sync`) runs "
+                "- Internal link rewriting (`src/telex/clone/links.py:sync`) runs "
                 "only when `--posts-first` is set on a broadcast clone "
-                "(`src/tgcli/clone/sync.py:_sync_presentation`). Default syncs, "
+                "(`src/telex/clone/sync.py:_sync_presentation`). Default syncs, "
                 "forum topic links, and discussion comments are not rewritten."
             ),
             (
@@ -6802,7 +6802,7 @@ def render_markdown(inventory: dict[str, Any] | None = None) -> str:
             (
                 f"All `{counts['message_media_constructors']}` constructors in "
                 "`telethon.tl.types.TypeMessageMedia`, cross-checked against "
-                "`src/tgcli/clone/fidelity.py:MEDIA_POLICY`."
+                "`src/telex/clone/fidelity.py:MEDIA_POLICY`."
             ),
             (
                 "Constructor priority reflects the highest priority across the "
@@ -6837,7 +6837,7 @@ def render_markdown(inventory: dict[str, Any] | None = None) -> str:
                 f"All `{counts['message_entity_constructors']}` constructors in "
                 "`telethon.tl.types.TypeMessageEntity` (25 `MessageEntity*` "
                 "constructors checked by "
-                "`src/tgcli/clone/fidelity.py:ENTITY_POLICY` plus input-only "
+                "`src/telex/clone/fidelity.py:ENTITY_POLICY` plus input-only "
                 "`InputMessageEntityMentionName`)."
             ),
             "",

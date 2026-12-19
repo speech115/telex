@@ -9,8 +9,8 @@ past bug is put back to show the explorer finds it.
 
 from __future__ import annotations
 
+from telex.archive import sync as sync_mod
 from tests.models.archive_model import Bounds, explore
-from tgcli.archive import sync as sync_mod
 
 
 def test_no_order_of_posts_edits_and_lost_updates_loses_a_message():

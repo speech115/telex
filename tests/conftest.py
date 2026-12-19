@@ -308,20 +308,20 @@ class FakeClient:
 
 @pytest.fixture(autouse=True)
 def state_dir_env(request, tmp_path, monkeypatch):
-    """Each test sees only the tgcli environment it sets itself.
+    """Each test sees only the telex environment it sets itself.
 
-    A `TGCLI_READONLY=1` or `TGCLI_ACCOUNT` exported in the developer's shell
-    turned hundreds of tests red, and a test without `TGCLI_CONFIG` read the
-    real `~/.config/tgcli/config.toml`. Live smoke is the exception: it runs
+    A `TELEX_READONLY=1` or `TELEX_ACCOUNT` exported in the developer's shell
+    turned hundreds of tests red, and a test without `TELEX_CONFIG` read the
+    real `~/.config/telex/config.toml`. Live smoke is the exception: it runs
     against the real config on purpose.
     """
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path / "state"))
     if request.node.path.parent.name == "live":
         return
     for name in list(os.environ):
-        if name.startswith("TGCLI_") and name != "TGCLI_STATE_DIR":
+        if name.startswith(("TELEX_", "TGCLI_")) and name != "TELEX_STATE_DIR":
             monkeypatch.delenv(name)
-    monkeypatch.setenv("TGCLI_CONFIG", str(tmp_path / "no-config.toml"))
+    monkeypatch.setenv("TELEX_CONFIG", str(tmp_path / "no-config.toml"))
 
 
 class PaceClock:
@@ -345,7 +345,7 @@ def pace_clock(monkeypatch):
 
     Each test is its own invocation, so the `--max-runtime` cap starts unset.
     """
-    from tgcli import pace
+    from telex import pace
 
     fake = PaceClock()
     monkeypatch.setattr(
@@ -367,7 +367,7 @@ def wide_umask():
 
 def make_session_fake(monkeypatch, fake_client):
     """Route session.client(...) to a FakeClient for every caller."""
-    from tgcli import session
+    from telex import session
 
     @asynccontextmanager
     async def fake_session(account, *, mutation_safe=False, role=None):
@@ -421,15 +421,15 @@ def transient_exit_code(error: Exception) -> int:
 def _fast_test_io(request, monkeypatch):
     """Avoid WAL sidecars and disk fsyncs in tests unless explicitly opted out."""
     if request.node.get_closest_marker("real_sqlite") is None:
-        from tgcli.archive import schema as archive_schema
-        from tgcli.clone import statedb
+        from telex.archive import schema as archive_schema
+        from telex.clone import statedb
 
         monkeypatch.setattr(archive_schema, "_JOURNAL_MODE", "MEMORY")
         monkeypatch.setattr(archive_schema, "_SYNCHRONOUS", "OFF")
         monkeypatch.setattr(statedb, "_JOURNAL_MODE", "MEMORY")
         monkeypatch.setattr(statedb, "_SYNCHRONOUS", "OFF")
     if request.node.get_closest_marker("real_fsync") is None:
-        from tgcli import atomic
+        from telex import atomic
 
         monkeypatch.setattr(os, "fsync", lambda _fd: None)
         monkeypatch.setattr(atomic, "fsync_directory", lambda _path: None)
@@ -454,10 +454,10 @@ def write_config(
 ) -> Path:
     path = root / "config.toml"
     path.write_text(text)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
+    monkeypatch.setenv("TELEX_CONFIG", str(path))
     if state_dir or session:
         state = root / "state"
-        monkeypatch.setenv("TGCLI_STATE_DIR", str(state))
+        monkeypatch.setenv("TELEX_STATE_DIR", str(state))
         if session:
             (state / "sessions").mkdir(parents=True, exist_ok=True)
             (state / "sessions" / "main.session").write_bytes(b"x")
@@ -500,7 +500,7 @@ CLONE_REMOTE_CONFIG = SAMPLE_CONFIG + '\n[clone]\nremote = "clone-host.invalid"\
 
 
 class FakeSsh:
-    """Stands in for `subprocess.run` inside `tgcli.remote` only, so a test can
+    """Stands in for `subprocess.run` inside `telex.remote` only, so a test can
     still start real processes: records each ssh argv and answers with
     `result` (a CompletedProcess, or raises it)."""
 
@@ -519,7 +519,7 @@ class FakeSsh:
 
 @pytest.fixture
 def fake_ssh(monkeypatch):
-    from tgcli import remote
+    from telex import remote
 
     fake = FakeSsh()
     monkeypatch.setattr(
@@ -530,7 +530,7 @@ def fake_ssh(monkeypatch):
 
 @pytest.fixture
 def run_json(capsys):
-    from tgcli.cli import main
+    from telex.cli import main
 
     def _run(argv: list[str], *, code: int = 0):
         assert main(argv) == code
@@ -541,7 +541,7 @@ def run_json(capsys):
 
 @pytest.fixture(autouse=True)
 def _shift_wall_clock_for_timebomb_guard(monkeypatch):
-    raw = os.environ.get("TGCLI_TEST_FUTURE_DAYS")
+    raw = os.environ.get("TELEX_TEST_FUTURE_DAYS")
     if not raw:
         return
     days = int(raw)
@@ -551,10 +551,10 @@ def _shift_wall_clock_for_timebomb_guard(monkeypatch):
     import time as time_mod
     from datetime import datetime as real_datetime, timedelta
 
-    from tgcli import login_state
-    from tgcli.archive import dialogs_cache, fast_read, media as archive_media
-    from tgcli.clone import state as clone_state
-    from tgcli.commands import status as status_cmd
+    from telex import login_state
+    from telex.archive import dialogs_cache, fast_read, media as archive_media
+    from telex.clone import state as clone_state
+    from telex.commands import status as status_cmd
 
     delta = timedelta(days=days)
     offset_seconds = delta.total_seconds()
@@ -582,7 +582,7 @@ def _shift_wall_clock_for_timebomb_guard(monkeypatch):
     for name, mod in list(sys.modules.items()):
         if mod is None or id(mod) in seen:
             continue
-        if (name.startswith("tgcli.") or name.startswith("tests.")) and getattr(
+        if (name.startswith("telex.") or name.startswith("tests.")) and getattr(
             mod, "datetime", None
         ) is real_datetime:
             targets.append(mod)
@@ -596,7 +596,7 @@ def pytest_collection_modifyitems(config, items):
     from tests import sharding
 
     weights = sharding.load()
-    spec = os.environ.get("TGCLI_TEST_SHARD")
+    spec = os.environ.get("TELEX_TEST_SHARD")
     if spec:
         index, count = sharding.parse(spec)
         shards = sharding.assign([item.nodeid for item in items], weights, count)

@@ -9,9 +9,9 @@ from telethon.errors import RandomIdDuplicateError
 from telethon.extensions import markdown
 from telethon.tl import functions, types
 
+from telex import safety
+from telex.cli import main
 from tests.conftest import make_session_fake
-from tgcli import safety
-from tgcli.cli import main
 
 
 class SendClient:
@@ -96,11 +96,11 @@ class SelfClient(SendClient):
         return SimpleNamespace(id=7091037467, first_name="Sergei", is_self=True)
 
 
-@pytest.mark.parametrize("flag", ["--readonly", "TGCLI_READONLY", "TGCLI_NO_SEND"])
+@pytest.mark.parametrize("flag", ["--readonly", "TELEX_READONLY", "TELEX_NO_SEND"])
 def test_send_is_blocked_by_mutation_gates(config_env, monkeypatch, capsys, flag):
     client = SendClient()
     make_session_fake(monkeypatch, client)
-    if flag.startswith("TGCLI_"):
+    if flag.startswith("TELEX_"):
         monkeypatch.setenv(flag, "1")
         argv = ["send", "@alice", "hello", "--json"]
     else:

@@ -8,6 +8,8 @@ import time
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex.cli import main
+from telex.clone import roster, state
 from tests.conftest import make_session_fake
 from tests.fakes.clone import (
     CloneCommentsClient,
@@ -17,8 +19,6 @@ from tests.fakes.clone import (
     seed_clone,
     seed_comments_clone,
 )
-from tgcli.cli import main
-from tgcli.clone import roster, state
 
 
 def fresh_roster(clone_state, *, age=60):

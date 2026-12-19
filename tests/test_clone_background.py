@@ -23,7 +23,7 @@ def test_start_runs_once_and_releases_lock(config_env, monkeypatch, run_json):
         result = run_json(argv)
         assert result["background"]["status"] == "started"
         assert result["background"]["url"] == "https://t.me/c/999/1"
-        from tgcli.clone import state
+        from telex.clone import state
 
         with state.slot_lock(result["clone"]["id"]):
             assert run_json(argv)["background"]["status"] == "running"
@@ -48,9 +48,9 @@ def test_start_runs_once_and_releases_lock(config_env, monkeypatch, run_json):
 def test_background_verifies_only_after_copy(config_env, monkeypatch, tmp_path):
     import json
 
+    from telex.clone.background import run
     from tests.fakes.clone import seed_clone
     from tests.test_cli_clone_verify import VerifyClient
-    from tgcli.clone.background import run
 
     seed_clone()
     make_session_fake(monkeypatch, VerifyClient([], []))
@@ -64,8 +64,8 @@ def test_background_verifies_only_after_copy(config_env, monkeypatch, tmp_path):
 def test_background_skips_verify_after_failure(config_env, monkeypatch, tmp_path):
     import json
 
+    from telex.clone.background import run
     from tests.test_cli_clone_verify import VerifyClient
-    from tgcli.clone.background import run
 
     make_session_fake(monkeypatch, VerifyClient([], []))
     assert run(tmp_path, "-1000000000123", ["--json"]) != 0
@@ -81,12 +81,12 @@ def test_detached_process_obeys_readonly(tmp_path):
         [
             sys.executable,
             "-m",
-            "tgcli.clone.background",
+            "telex.clone.background",
             str(tmp_path),
             "-1000000000123",
             "--json",
         ],
-        env={**os.environ, "TGCLI_READONLY": "1", "TGCLI_STATE_DIR": str(tmp_path)},
+        env={**os.environ, "TELEX_READONLY": "1", "TELEX_STATE_DIR": str(tmp_path)},
         capture_output=True,
         timeout=10,
     )
@@ -97,7 +97,7 @@ def test_detached_process_obeys_readonly(tmp_path):
 
 
 def test_replace_archives_previous_job(config_env, monkeypatch, run_json):
-    from tgcli import state_paths
+    from telex import state_paths
 
     make_session_fake(monkeypatch, CloneInitClient())
     argv = ["clone", "init", "@source", "--json"]

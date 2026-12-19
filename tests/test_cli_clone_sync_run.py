@@ -8,6 +8,9 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex import safety
+from telex.cli import main
+from telex.clone import state
 from tests.conftest import make_session_fake
 from tests.fakes.clone import (
     CloneCommentsClient,
@@ -20,9 +23,6 @@ from tests.fakes.clone import (
     seed_comments_clone,
     topic_create,
 )
-from tgcli import safety
-from tgcli.cli import main
-from tgcli.clone import state
 
 
 def test_clone_sync_blocks_when_recorded_tail_is_missing(
@@ -264,8 +264,8 @@ def test_clone_sync_cap_hit_in_copy_skips_pin_and_roster(
     """A run the cap stops early is a run that stops early: CONTRACT says it
     never calls the pin phase, and the roster listing is deferred, not run
     past the cap."""
-    from tgcli import pace
-    from tgcli.clone import roster
+    from telex import pace
+    from telex.clone import roster
 
     monkeypatch.setattr(pace, "remaining", lambda: 0.0)
     clone_state = seed_clone()
@@ -300,7 +300,7 @@ def test_clone_sync_cap_hit_in_roster_defers_roster_and_reports_done(
     """Every post copied, then the cap runs out inside the participant
     listing: the listing stops at the cap and the run is not reported as
     having copy work remaining."""
-    from tgcli import pace
+    from telex import pace
 
     cap = {"remaining": 100.0}
     monkeypatch.setattr(pace, "remaining", lambda: cap["remaining"])
@@ -327,7 +327,7 @@ def test_clone_sync_cap_hit_in_source_roster_defers_discussion_roster(
 ):
     """Once the cap runs out while listing the source, the discussion group
     is deferred too, never resolved or listed."""
-    from tgcli import pace
+    from telex import pace
 
     cap = {"remaining": 100.0}
     monkeypatch.setattr(pace, "remaining", lambda: cap["remaining"])
@@ -406,7 +406,7 @@ def test_clone_sync_cap_hit_in_comments_leg_stops_the_leg(
     """The comments leg honours --max-runtime like the posts leg: once the cap
     runs out mid-leg, no further comment is copied, the pin phase never runs,
     the roster is deferred, and the run reports the stop with work left."""
-    from tgcli import pace
+    from telex import pace
 
     cap = {"remaining": 100.0}
     monkeypatch.setattr(pace, "remaining", lambda: cap["remaining"])
@@ -453,7 +453,7 @@ def test_clone_sync_with_comments_reads_nothing_once_the_cap_is_spent(
     config_env, monkeypatch, run_json
 ):
     """A run that starts with no --max-runtime left sends no history read."""
-    from tgcli import pace
+    from telex import pace
 
     monkeypatch.setattr(pace, "remaining", lambda: 0.0)
     seed_comments_clone()
@@ -504,7 +504,7 @@ def test_resume_flood_releases_session_and_respects_cap(
     from contextlib import asynccontextmanager
     from datetime import timedelta
 
-    from tgcli import dispatch, session
+    from telex import dispatch, session
 
     clone = seed_clone()
     client = CloneSyncClient([message(2)])

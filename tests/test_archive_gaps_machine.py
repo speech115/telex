@@ -18,7 +18,7 @@ import sqlite3
 from hypothesis import settings, strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
-from tgcli.archive import gaps as gaps_mod, schema as schema_mod, store as store_mod
+from telex.archive import gaps as gaps_mod, schema as schema_mod, store as store_mod
 
 SCOPES = ("common", -1001111, -1002222, -1003333)
 REASONS = ("differenceTooLong", "channelDifferenceTooLong", "channelUnavailable")

@@ -1,9 +1,9 @@
-"""Fake Telegram for `tg` processes a test starts: on when TGCLI_TEST_FAKE is set.
+"""Fake Telegram for `tg` processes a test starts: on when TELEX_TEST_FAKE is set.
 
-Replaces only `tgcli.session._make_client`, the one place a client is built,
+Replaces only `telex.session._make_client`, the one place a client is built,
 so a real `tg` and the keeper it starts run their whole lifecycle against a
-`ConnectingClient`. Each connect appends a line to the file TGCLI_TEST_FAKE
-names; a number in TGCLI_TEST_FAKE.delay is how long each dialogs call takes.
+`ConnectingClient`. Each connect appends a line to the file TELEX_TEST_FAKE
+names; a number in TELEX_TEST_FAKE.delay is how long each dialogs call takes.
 """
 
 import importlib.abc
@@ -12,7 +12,7 @@ import os
 import sys
 from pathlib import Path
 
-LOG = os.environ.get("TGCLI_TEST_FAKE")
+LOG = os.environ.get("TELEX_TEST_FAKE")
 
 
 def _install(module) -> None:
@@ -57,7 +57,7 @@ def _install(module) -> None:
 
 class _Hook(importlib.abc.MetaPathFinder):
     def find_spec(self, name, path, target=None):
-        if name != "tgcli.session":
+        if name != "telex.session":
             return None
         sys.meta_path.remove(self)
         spec = importlib.util.find_spec(name)

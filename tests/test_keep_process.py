@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from telex import keep, session
+from telex.config import Account
 from tests.conftest import SAMPLE_CONFIG as CONFIG
-from tgcli import keep, session
-from tgcli.config import Account
 
 pytestmark = pytest.mark.macos_os
 
@@ -27,15 +27,15 @@ def world(tmp_path, monkeypatch):
     root.mkdir()
     (root / "config.toml").write_text(CONFIG)
     env = {
-        **{k: v for k, v in os.environ.items() if not k.startswith("TGCLI_")},
-        "TGCLI_CONFIG": str(root / "config.toml"),
-        "TGCLI_STATE_DIR": str(root / "state"),
-        "TGCLI_READONLY": "1",
-        "TGCLI_KEEP": "30",
-        "TGCLI_TEST_FAKE": str(root / "connects"),
+        **{k: v for k, v in os.environ.items() if not k.startswith("TELEX_")},
+        "TELEX_CONFIG": str(root / "config.toml"),
+        "TELEX_STATE_DIR": str(root / "state"),
+        "TELEX_READONLY": "1",
+        "TELEX_KEEP": "30",
+        "TELEX_TEST_FAKE": str(root / "connects"),
         "PYTHONPATH": os.pathsep.join([str(SITE), str(ROOT)]),
     }
-    for name in ("TGCLI_CONFIG", "TGCLI_STATE_DIR"):
+    for name in ("TELEX_CONFIG", "TELEX_STATE_DIR"):
         monkeypatch.setenv(name, env[name])
     yield root, env
     keep.release(session.session_path(MAIN))
@@ -50,7 +50,7 @@ def tg(env, *argv, **kwargs):
         [
             sys.executable,
             "-c",
-            "from tgcli.keep import entrypoint; entrypoint()",
+            "from telex.keep import entrypoint; entrypoint()",
             *argv,
         ],
         env=env,
@@ -147,7 +147,7 @@ def test_an_interrupted_caller_stops_its_request_in_the_keeper(world):
 def test_a_terminated_listener_leaves_no_socket(world):
     root, env = world
     proc = subprocess.Popen(
-        [sys.executable, "-m", "tgcli.serve", "--account", "main", "--listen"],
+        [sys.executable, "-m", "telex.serve", "--account", "main", "--listen"],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

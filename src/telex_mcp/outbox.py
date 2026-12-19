@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlsplit
 
-from tgcli import atomic
+from telex import atomic
 
 OUTBOX = Path(
     os.environ.get("TG_MCP_OUTBOX", os.path.expanduser("~/.local/state/tg-mcp/outbox"))

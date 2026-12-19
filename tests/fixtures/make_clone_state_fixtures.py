@@ -1,6 +1,6 @@
 """Rebuild the clone-state databases in this directory.
 
-    TGCLI_STATE_DIR=$(mktemp -d) uv run python \
+    TELEX_STATE_DIR=$(mktemp -d) uv run python \
         tests/fixtures/make_clone_state_fixtures.py
 
 The checked-in files were written by the code before the direct state layer
@@ -15,7 +15,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from tgcli.clone import state
+from telex.clone import state
 
 HERE = Path(__file__).resolve().parent
 PEER = {"account_user_id": 100000001, "source_peer_id": 1234567890}
@@ -27,7 +27,7 @@ def broadcast() -> state.CloneState:
     )
     s.created_at = "2026-01-02T03:04:05+00:00"
     s.last_synced_at = "2026-02-03T04:05:06+00:00"
-    s.creation_marker = "tgcli-clone-fixture-abc123"
+    s.creation_marker = "telex-clone-fixture-abc123"
     s.destination_peer_id = 1987654321
     s.destination_title = "[Clone] Example Channel"
     s.destination_username = "example_clone"

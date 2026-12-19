@@ -11,7 +11,7 @@ from types import ModuleType
 import pytest
 from telethon.tl import types
 
-from tgcli.clone import fidelity
+from telex.clone import fidelity
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = ROOT / "scripts" / "clone_fidelity.py"
@@ -103,15 +103,15 @@ def test_matrix_covers_all_installed_telethon_constructors_and_fields(matrix_mod
     }
 
 
-def test_matrix_stays_aligned_with_tgcli_clone_fidelity_policies(matrix_mod):
+def test_matrix_stays_aligned_with_telex_clone_fidelity_policies(matrix_mod):
     inv = matrix_mod.build_inventory()
-    media_policies = {row["name"]: row["tgcli_policy"] for row in inv["message_media"]}
+    media_policies = {row["name"]: row["telex_policy"] for row in inv["message_media"]}
     assert media_policies == {
         cls.__name__: policy.value for cls, policy in fidelity.MEDIA_POLICY.items()
     }
 
     entity_policies = {
-        row["name"]: row["tgcli_policy"]
+        row["name"]: row["telex_policy"]
         for row in inv["message_entity"]
         if row["name"] != "InputMessageEntityMentionName"
     }

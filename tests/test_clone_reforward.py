@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from telethon.tl import types
 
-from tgcli.clone import legs, reforward, state, transport
+from telex.clone import legs, reforward, state, transport
 
 DATE = datetime(2026, 7, 25, 13, 55, tzinfo=UTC)
 

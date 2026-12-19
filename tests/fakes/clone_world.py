@@ -24,8 +24,8 @@ from dataclasses import dataclass, replace
 from hypothesis import strategies as st
 from telethon.tl import functions, types
 
+from telex.clone import state
 from tests.fakes.clone import CloneCommentsClient, anchor, message
-from tgcli.clone import state
 
 SOURCE_CHANNEL = 123
 SOURCE_GROUP = 55

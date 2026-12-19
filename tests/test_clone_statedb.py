@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 from hypothesis import HealthCheck, given, settings, strategies as st
 
-from tgcli.clone import state, statedb
-from tgcli.errors import PolicyError
+from telex.clone import state, statedb
+from telex.errors import PolicyError
 
 
 def _fresh(**overrides) -> state.CloneState:
@@ -28,7 +28,7 @@ def _fresh(**overrides) -> state.CloneState:
 
 @pytest.mark.real_sqlite
 def test_connect_applies_wal_pragmas_and_schema(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     path = tmp_path / "clones" / "x.db"
     path.parent.mkdir(parents=True)
     conn = statedb.connect(path, create=True)
@@ -54,7 +54,7 @@ def test_connect_applies_wal_pragmas_and_schema(tmp_path, monkeypatch):
 
 
 def test_unknown_user_version_is_policy_error(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     path = tmp_path / "clones" / "bad.db"
     path.parent.mkdir(parents=True)
     conn = sqlite3.connect(path)
@@ -67,7 +67,7 @@ def test_unknown_user_version_is_policy_error(tmp_path, monkeypatch):
 
 def test_save_one_mapping_is_o1_statements(tmp_path, monkeypatch):
     """Dirty-tracking: one new mapping must not rewrite the whole id_map."""
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     s = _fresh()
     for i in range(1, 201):
         s.record_mapping(i, i)
@@ -134,7 +134,7 @@ def test_save_one_mapping_is_o1_statements(tmp_path, monkeypatch):
 )
 def test_record_save_reload_equals_memory(pairs, tmp_path_factory, monkeypatch):
     root = tmp_path_factory.mktemp("clone-state")
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(root))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(root))
     s = state.CloneState.new(
         account_user_id=1,
         source_peer_id=abs(hash(tuple(pairs))) % 1_000_000_000 + 1,
@@ -149,7 +149,7 @@ def test_record_save_reload_equals_memory(pairs, tmp_path_factory, monkeypatch):
 
 
 def test_failed_integrity_check_is_policy_error(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     s = _fresh()
     state.save(s)
     path = state.path_for(s.clone_id)
@@ -191,7 +191,7 @@ def test_duplicate_destination_in_dirty_save_is_policy_error(
     never delete source=1's mapping without a trace. Exercised through the
     dirty-save path (the second save+), which is where the bug lived; the
     first (full) write already raises via a plain UNIQUE violation."""
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     record = _RECORD_MAPPING[table]
     dest_for = _DEST_FOR[table]
 
@@ -219,7 +219,7 @@ def test_connect_restricts_wal_and_shm_sidecars_on_first_create(tmp_path, monkey
     commits before ``restrict_file`` ever touches the .db — so under a
     permissive umask, SQLite creates -wal/-shm at 0644 and only the .db
     itself gets chmod'd to 0600 afterwards, leaking the sidecars."""
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     path = tmp_path / "clones" / "x.db"
     path.parent.mkdir(parents=True)
     old_umask = os.umask(0o022)
@@ -244,7 +244,7 @@ def test_persist_restricts_wal_and_shm_sidecars_before_close(tmp_path, monkeypat
     close-time auto-checkpoint may have already deleted them (so checking
     post-close is not a reliable test) — snapshot permissions right before
     the connection closes, the last moment they are guaranteed present."""
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     real_connect = statedb.connect
     captured: dict[str, int] = {}
 
@@ -286,7 +286,7 @@ def test_persist_restricts_wal_and_shm_sidecars_before_close(tmp_path, monkeypat
 
 
 def test_persist_skips_integrity_check_while_load_still_checks(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     s = _fresh()
     state.save(s)
 
@@ -311,7 +311,7 @@ def test_persist_skips_integrity_check_while_load_still_checks(tmp_path, monkeyp
 
 
 def test_writing_context_reuses_one_connection_across_saves(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     s = _fresh()
     state.save(s)
 
@@ -340,7 +340,7 @@ def test_writing_context_reuses_one_connection_across_saves(tmp_path, monkeypatc
 def test_probe_path_handles_database_error_during_integrity_check(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     s = _fresh()
     s.record_mapping(1, 100)
     state.save(s)
@@ -367,7 +367,7 @@ def test_probe_path_handles_database_error_during_integrity_check(
     ],
 )
 def test_impossible_send_intent_is_refused(tmp_path, monkeypatch, intents):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     s = _fresh()
     state.save(s)
     conn = sqlite3.connect(state.path_for(s.clone_id))

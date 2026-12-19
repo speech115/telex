@@ -38,20 +38,20 @@ from telethon.tl.types.updates import (
     State,
 )
 
-from tests.conftest import FakeClient, make_session_fake
-from tests.fakes.archive import archive_me
-from tgcli.archive import (
+from telex.archive import (
     changes_cursor,
     dialogs_cache,
     media as media_mod,
     store as store_mod,
     sync as sync_mod,
 )
-from tgcli.archive.changes_cursor import ChangesCursor
-from tgcli.cli import main
-from tgcli.commands import archive as archive_cmd
-from tgcli.errors import PolicyError, RateLimitError
-from tgcli.transfer import DownloadBusyError
+from telex.archive.changes_cursor import ChangesCursor
+from telex.cli import main
+from telex.commands import archive as archive_cmd
+from telex.errors import PolicyError, RateLimitError
+from telex.transfer import DownloadBusyError
+from tests.conftest import FakeClient, make_session_fake
+from tests.fakes.archive import archive_me
 
 CHANNEL = Channel(
     id=1234,

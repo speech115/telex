@@ -10,9 +10,9 @@ from types import SimpleNamespace
 import pytest
 from telethon.tl import types
 
-from tgcli.clone import lookup, resolve, reupload, state
-from tgcli.commands import media as media_cmd
-from tgcli.errors import PolicyError
+from telex.clone import lookup, resolve, reupload, state
+from telex.commands import media as media_cmd
+from telex.errors import PolicyError
 
 
 def test_destination_for_accepts_existing_directory_and_still_blocks_existing_file(
@@ -84,7 +84,7 @@ def test_clone_small_photo_download_picks_highest_res_size(tmp_path: Path):
 def test_recorded_source_ref_uses_loaded_meta_not_loaded_states(
     tmp_path: Path, monkeypatch
 ):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     s = state.CloneState(
         account_user_id=7,
         source_peer_id=123456,

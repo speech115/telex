@@ -1,0 +1,11 @@
+{
+  "name": "telex",
+  "description": "The Telex skill for reading, searching, archiving, and sending Telegram messages, plus a session-start check that tells the agent when tg is missing or not logged in.",
+  "author": {
+    "name": "speech115",
+    "url": "https://github.com/speech115"
+  },
+  "homepage": "https://github.com/speech115/telex",
+  "repository": "https://github.com/speech115/telex",
+  "license": "MIT"
+}

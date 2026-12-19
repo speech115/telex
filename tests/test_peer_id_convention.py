@@ -18,9 +18,9 @@ from telethon.tl import types
 from telethon.tl.custom import Dialog
 from telethon.tl.custom.message import Message
 
+from telex.cli import main
+from telex.safety import SERVICE_PEER_IDS
 from tests.conftest import FakeClient, make_session_fake, ns
-from tgcli.cli import main
-from tgcli.safety import SERVICE_PEER_IDS
 
 DATE = dt.datetime(2026, 7, 6, 10, 0, tzinfo=dt.UTC)
 

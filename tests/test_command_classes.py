@@ -1,6 +1,6 @@
 """Every CLI command is classified, and every write is refused when read-only.
 
-Each command declares its class and readonly gate in `tgcli.registry`; a
+Each command declares its class and readonly gate in `telex.registry`; a
 command could once ship without a gate (the removed `accounts import` did). A
 new command now fails here until it has a registry entry and sits in exactly
 one class below.
@@ -8,8 +8,8 @@ one class below.
 
 import argparse
 
-from tgcli.parser import build_parser
-from tgcli.registry import COMMANDS
+from telex.parser import build_parser
+from telex.registry import COMMANDS
 
 READS = {
     "clone verify",
@@ -122,7 +122,7 @@ def test_every_command_is_in_exactly_one_class():
 
 
 def test_every_command_is_registered_with_its_class():
-    """`tgcli.registry` is what the lifecycle routes on; it must agree with
+    """`telex.registry` is what the lifecycle routes on; it must agree with
     the parser's leaves and with the classes above, gate included."""
     expected = {
         **dict.fromkeys(READS, "read"),
@@ -148,7 +148,7 @@ def test_kept_commands_match_registry_keep_mode_and_native_shim():
     import re
     from pathlib import Path
 
-    from tgcli import keep
+    from telex import keep
 
     registry_kept = {key for key, spec in COMMANDS.items() if spec.keep_mode == "kept"}
     assert keep.KEPT == registry_kept

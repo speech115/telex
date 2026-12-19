@@ -84,8 +84,8 @@ def test_posts_first_repairs_late_targets_and_keeps_formatting(
 def test_verify_accepts_only_correctly_mapped_targets(
     config_env, monkeypatch, run_json
 ):
+    from telex.clone import state
     from tests.test_clone_contracts import VerifyClient
-    from tgcli.clone import state
 
     clone = seed_clone()
     clone.record_mapping(2, 20)
@@ -110,8 +110,8 @@ def test_verify_accepts_only_correctly_mapped_targets(
 def test_verify_distinguishes_a_valid_prefix_from_completed_history(
     config_env, monkeypatch, run_json
 ):
+    from telex.clone import state
     from tests.test_clone_contracts import VerifyClient
-    from tgcli.clone import state
 
     clone = seed_clone()
     clone.record_mapping(2, 20)
@@ -159,8 +159,8 @@ def test_description_repairs_only_standalone_mapped_links(
 
 
 def test_link_to_later_comment_is_fixed_in_same_run(config_env, monkeypatch, run_json):
+    from telex.clone import state
     from tests.fakes.clone import CloneCommentsClient, anchor, seed_comments_clone
-    from tgcli.clone import state
 
     clone = seed_comments_clone()
     url = "https://t.me/source/2?single&comment=12"
@@ -193,7 +193,7 @@ def test_link_to_later_comment_is_fixed_in_same_run(config_env, monkeypatch, run
 
 
 def test_cap_during_link_scan_reports_remaining(config_env, monkeypatch, run_json):
-    from tgcli import pace
+    from telex import pace
 
     class Client(CloneSyncClient):
         async def iter_messages(self, entity, **kwargs):
@@ -230,7 +230,7 @@ def test_link_edits_are_spaced_from_first_pair(
 
         async def __call__(self, request):
             if isinstance(request, functions.messages.EditMessageRequest):
-                from tgcli import pace
+                from telex import pace
 
                 self.edits.append(pace_clock.now)
                 pace.record_flood(9, bucket="send")

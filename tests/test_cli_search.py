@@ -3,8 +3,8 @@ import json
 
 import pytest
 
+from telex.cli import main
 from tests.conftest import FakeClient, make_session_fake, ns
-from tgcli.cli import main
 
 
 def make_message(message_id, text):
@@ -66,7 +66,7 @@ def test_search_all_rejects_extra_positional(config_env, capsys):
 def test_search_all_rejects_scoped_filters_before_loading_config(
     monkeypatch, capsys, tmp_path, argv
 ):
-    monkeypatch.setenv("TGCLI_CONFIG", str(tmp_path / "missing-config.toml"))
+    monkeypatch.setenv("TELEX_CONFIG", str(tmp_path / "missing-config.toml"))
 
     assert main(argv) == 1
     assert "search --all only supports QUERY and --limit" in capsys.readouterr().err

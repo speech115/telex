@@ -3,10 +3,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from telex.commands.read import fetch_message
+from telex.errors import NotFoundError
+from telex.messages import message_to_dict
 from tests.conftest import ns
-from tgcli.commands.read import fetch_message
-from tgcli.errors import NotFoundError
-from tgcli.messages import message_to_dict
 
 
 def _ns(**kwargs):

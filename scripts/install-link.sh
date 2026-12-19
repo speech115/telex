@@ -2,8 +2,8 @@
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-repo="${TGCLI_REPO:-$(dirname "$script_dir")}"
-bin_dir="${TGCLI_BIN_DIR:-$HOME/.local/bin}"
+repo="${TELEX_REPO:-$(dirname "$script_dir")}"
+bin_dir="${TELEX_BIN_DIR:-$HOME/.local/bin}"
 entry="$repo/.venv/bin/tg"
 
 if [[ ! -x "$entry" ]]; then

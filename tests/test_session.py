@@ -6,9 +6,9 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
-from tgcli import pace, session, state_paths
-from tgcli.config import Account
-from tgcli.errors import ConfigError, RateLimitError
+from telex import pace, session, state_paths
+from telex.config import Account
+from telex.errors import ConfigError, RateLimitError
 
 pytestmark = pytest.mark.macos_os
 
@@ -36,7 +36,7 @@ class FakeTelethonClient:
 
 @pytest.fixture
 def state(tmp_path, monkeypatch):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     return tmp_path
 
 
@@ -72,12 +72,12 @@ async def test_client_repairs_loose_state_dir_modes(state, monkeypatch, wide_uma
 async def test_client_never_chmods_above_the_state_root(
     tmp_path, monkeypatch, wide_umask
 ):
-    """A custom TGCLI_STATE_DIR may live under a shared parent — the parent
-    is not tgcli's property and must keep its mode."""
+    """A custom TELEX_STATE_DIR may live under a shared parent — the parent
+    is not telex's property and must keep its mode."""
     parent = tmp_path / "custom"
     parent.mkdir()
     os.chmod(parent, 0o755)
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(parent / "state"))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(parent / "state"))
     fake = FakeTelethonClient()
     monkeypatch.setattr(
         session, "_make_client", lambda path, account, *, mutation_safe=False: fake
@@ -435,7 +435,7 @@ async def test_long_flood_records_per_method_cooldown_across_clients(
 def test_enable_session_wal_switches_sqlite_session_to_wal(tmp_path):
     import sqlite3
 
-    from tgcli.client import _enable_session_wal
+    from telex.client import _enable_session_wal
 
     session_path = tmp_path / "wal-test.session"
     tg = session._make_client(session_path, ACCOUNT)

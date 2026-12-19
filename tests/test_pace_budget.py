@@ -1,4 +1,4 @@
-"""Persistent shared sliding-window budget tests for `tgcli.pace` and clone forwards."""
+"""Persistent shared sliding-window budget tests for `telex.pace` and clone forwards."""
 
 from __future__ import annotations
 
@@ -13,12 +13,12 @@ import time
 import pytest
 from telethon.tl import types
 
+from telex import pace
+from telex.cli import main
+from telex.clone import send as clone_send
+from telex.errors import ConfigError
 from tests.conftest import make_session_fake
 from tests.fakes.clone import SAMPLE, CloneSyncClient, message, seed_clone
-from tgcli import pace
-from tgcli.cli import main
-from tgcli.clone import send as clone_send
-from tgcli.errors import ConfigError
 
 
 class SharedClock:
@@ -65,8 +65,8 @@ def test_clone_sync_preserves_forward_hourly_budget_across_runs(
 ):
     cfg = tmp_path / "config.toml"
     cfg.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(cfg))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("TELEX_CONFIG", str(cfg))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setattr(pace, "FORWARD_HOURLY_BUDGET", 5)
 
     seed_clone()
@@ -236,10 +236,10 @@ async def test_cancelled_waiter_does_not_leak_budget():
 
 def test_multiprocess_concurrent_reservations_preserve_all_updates(tmp_path):
     state_dir = tmp_path / "state"
-    env = {**os.environ, "TGCLI_STATE_DIR": str(state_dir)}
+    env = {**os.environ, "TELEX_STATE_DIR": str(state_dir)}
     worker_code = (
         "import asyncio\n"
-        "from tgcli import pace\n"
+        "from telex import pace\n"
         "async def run():\n"
         "    p = pace.Pace(0.0, free=100, hourly_budget=200, "
         "bucket='forward', account_alias='main')\n"
@@ -260,14 +260,14 @@ def test_multiprocess_concurrent_reservations_preserve_all_updates(tmp_path):
 
 def test_multiprocess_sliding_window_enforces_shared_cap(tmp_path):
     state_dir = tmp_path / "state"
-    env = {**os.environ, "TGCLI_STATE_DIR": str(state_dir)}
+    env = {**os.environ, "TELEX_STATE_DIR": str(state_dir)}
     out_dir = tmp_path / "out"
     out_dir.mkdir()
     go_file = out_dir / "go"
     worker_code = (
         "import asyncio, json, sys, time\n"
         "from pathlib import Path\n"
-        "from tgcli import pace\n"
+        "from telex import pace\n"
         "async def run():\n"
         "    ready_file = Path(sys.argv[1])\n"
         "    go_file = Path(sys.argv[2])\n"
@@ -441,8 +441,8 @@ def test_clone_budget_stops_at_runtime_without_skipping_the_pending_post(
     config_env, monkeypatch, pace_clock, run_json
 ):
     monkeypatch.setattr(pace, "FORWARD_HOURLY_BUDGET", 1)
-    from tgcli import safety
-    from tgcli.clone import state
+    from telex import safety
+    from telex.clone import state
 
     clone = seed_clone()
     client = CloneSyncClient([message(2)])

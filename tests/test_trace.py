@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 from telethon.tl import types
 
+from telex import cli, registry, remote, trace
+from telex.parser import shared_tree
 from tests.conftest import FakeClient, make_session_fake
-from tgcli import cli, registry, remote, trace
-from tgcli.parser import shared_tree
 
 
 def _read_traces(path: Path) -> list[dict]:
@@ -27,23 +27,23 @@ def test_trace_disabled_by_default(config_env, capsys) -> None:
     code = cli.main(["--json", "accounts", "list"])
     assert code == 0
     captured = capsys.readouterr()
-    assert "tgcli.trace" not in captured.err
+    assert "telex.trace" not in captured.err
     assert json.loads(captured.out)["default_account"] == "main"
 
 
 def test_trace_stderr_mode_preserves_stdout_json(
     config_env, monkeypatch, capsys
 ) -> None:
-    monkeypatch.setenv("TGCLI_TRACE", "1")
+    monkeypatch.setenv("TELEX_TRACE", "1")
     code = cli.main(["--json", "accounts", "list"])
     assert code == 0
     captured = capsys.readouterr()
     assert json.loads(captured.out)["default_account"] == "main"
     lines = [
-        line for line in captured.err.splitlines() if line.startswith("tgcli.trace ")
+        line for line in captured.err.splitlines() if line.startswith("telex.trace ")
     ]
     assert len(lines) == 1
-    record = json.loads(lines[0].removeprefix("tgcli.trace "))
+    record = json.loads(lines[0].removeprefix("telex.trace "))
     assert record["command"] == "accounts list"
     assert record["command_class"] == "local-read"
     assert 0.95 <= record["closure_ratio"] <= 1.02
@@ -53,7 +53,7 @@ def test_trace_span_closure_across_all_command_classes(
     config_env, monkeypatch, tmp_path, capsys
 ) -> None:
     trace_file = tmp_path / "traces.jsonl"
-    monkeypatch.setenv("TGCLI_TRACE_FILE", str(trace_file))
+    monkeypatch.setenv("TELEX_TRACE_FILE", str(trace_file))
     fake = FakeClient(me=types.User(id=1, first_name="Me"))
 
     async def _delete_messages(peer, ids, revoke=True):
@@ -77,7 +77,7 @@ def test_trace_span_closure_across_all_command_classes(
     assert cli.main(["--json", "clone", "status"]) == 0
 
     captured = capsys.readouterr()
-    assert "tgcli.trace" not in captured.err
+    assert "telex.trace" not in captured.err
 
     records = _read_traces(trace_file)
     by_class = {rec["command_class"]: rec for rec in records}
@@ -123,7 +123,7 @@ def test_trace_concurrent_rpc_spans_do_not_double_count() -> None:
 
 def test_trace_run_parsed_json_closure(config_env, monkeypatch, tmp_path) -> None:
     trace_file = tmp_path / "served.jsonl"
-    monkeypatch.setenv("TGCLI_TRACE_FILE", str(trace_file))
+    monkeypatch.setenv("TELEX_TRACE_FILE", str(trace_file))
     parser = shared_tree()
     argv = ["--json", "accounts", "list"]
     t0 = time.perf_counter_ns()

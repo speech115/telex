@@ -9,8 +9,8 @@ from types import SimpleNamespace
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex.cli import main
 from tests.conftest import FakeClient, make_session_fake
-from tgcli.cli import main
 
 
 class _ExtrasFake(FakeClient):
@@ -58,7 +58,7 @@ def _channel(cid: int = 1001, title: str = "Chan", megagroup: bool = False):
 
 
 def test_dialog_state_commands(config_env, monkeypatch, capsys):
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     ch = _channel()
     fake = _ExtrasFake(handler=lambda _r: True, entities={"@chan": ch})
     make_session_fake(monkeypatch, fake)
@@ -98,7 +98,7 @@ def test_dialog_state_commands(config_env, monkeypatch, capsys):
 
 
 def test_react_pin_vote_and_bot_click(config_env, monkeypatch, capsys):
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     ch = _channel()
     poll_msg = SimpleNamespace(
         id=10,
@@ -189,7 +189,7 @@ def test_react_pin_vote_and_bot_click(config_env, monkeypatch, capsys):
 def test_send_album_schedule_poll_and_comments_and_profile(
     config_env, monkeypatch, capsys, tmp_path
 ):
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     ch = _channel(1001, "MainChan")
     disc = _channel(2002, "MainChan Chat", megagroup=True)
     f1 = tmp_path / "a.jpg"

@@ -1,4 +1,4 @@
-"""`tgcli.pace`: spacing for one loop's requests, and the `--max-runtime` cap."""
+"""`telex.pace`: spacing for one loop's requests, and the `--max-runtime` cap."""
 
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ import pytest
 from hypothesis import given, settings, strategies as st
 from telethon import errors as telethon_errors
 
-from tgcli import pace
-from tgcli.pace import Pace
+from telex import pace
+from telex.pace import Pace
 
 DETERMINISTIC = settings(max_examples=200, derandomize=True)
 
@@ -176,7 +176,7 @@ async def test_adaptive_pace_reacts_to_flood_retried_inside_client():
 
 
 async def test_adaptive_pace_persist_durability_and_dedup(monkeypatch, pace_clock):
-    from tgcli import atomic
+    from telex import atomic
 
     writes = Mock(wraps=atomic.replace_text)
     monkeypatch.setattr(atomic, "replace_text", writes)

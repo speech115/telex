@@ -11,14 +11,14 @@ from types import ModuleType
 
 import pytest
 
-from tgcli import registry
+from telex import registry
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "mutate.py"
 
 
 @pytest.fixture
 def mutate(monkeypatch) -> ModuleType:
-    name = "tgcli_mutate_script"
+    name = "telex_mutate_script"
     spec = importlib.util.spec_from_file_location(name, SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -268,24 +268,24 @@ REGISTRY = (
     "def _lazy(module, name):\n"
     "    return lambda *args: None\n\n"
     "def _handler(name):\n"
-    '    return _lazy("tgcli.handlers", name)\n\n'
+    '    return _lazy("telex.handlers", name)\n\n'
     "def _read(run, **kwargs):\n"
     "    return run\n\n"
     "COMMANDS: dict = {\n"
     '    "read": _read(_handler("read"), prepare=None),\n'
     '    "peek": _read(_handler("read")),\n'
     '    "dialogs": dict(kind="read", run=_handler("dialogs")),\n'
-    '    "events tail": dict(run=_lazy("tgcli.commands.events", "tail")),\n'
+    '    "events tail": dict(run=_lazy("telex.commands.events", "tail")),\n'
     "}\n"
 )
 
 
 def test_command_handlers_follow_the_registry_helpers(mutate):
     assert mutate.command_handlers(REGISTRY) == {
-        "read": ("tgcli.handlers", "read"),
-        "peek": ("tgcli.handlers", "read"),
-        "dialogs": ("tgcli.handlers", "dialogs"),
-        "events tail": ("tgcli.commands.events", "tail"),
+        "read": ("telex.handlers", "read"),
+        "peek": ("telex.handlers", "read"),
+        "dialogs": ("telex.handlers", "dialogs"),
+        "events tail": ("telex.commands.events", "tail"),
     }
 
 
@@ -294,7 +294,7 @@ def test_command_without_a_readable_handler_is_an_error_not_a_skip(
 ):
     _commit_repo(
         repo,
-        {"src/tgcli/registry.py": 'COMMANDS = {"read": make_read()}\n'},
+        {"src/telex/registry.py": 'COMMANDS = {"read": make_read()}\n'},
         "add registry",
     )
     monkeypatch.setattr(mutate, "ROOT", repo)
@@ -324,7 +324,7 @@ def test_helper_that_fixes_the_function_is_not_read_as_a_module(mutate):
     source = (
         "def _run(module):\n"
         '    return _lazy(module, "run")\n\n'
-        'COMMANDS = {"read": _run("tgcli.commands.read")}\n'
+        'COMMANDS = {"read": _run("telex.commands.read")}\n'
     )
 
     with pytest.raises(LookupError, match="cannot find the handler of 'read'"):
@@ -337,10 +337,10 @@ def test_handler_missing_from_its_module_is_an_error_not_a_skip(
     _commit_repo(
         repo,
         {
-            "src/tgcli/registry.py": (
-                'COMMANDS = {"read": dict(run=_lazy("tgcli.handlers", "read"))}\n'
+            "src/telex/registry.py": (
+                'COMMANDS = {"read": dict(run=_lazy("telex.handlers", "read"))}\n'
             ),
-            "src/tgcli/handlers.py": "def other(args):\n    return None\n",
+            "src/telex/handlers.py": "def other(args):\n    return None\n",
         },
         "add registry",
     )
@@ -359,21 +359,21 @@ def test_commands_mode_reports_a_command_no_test_would_miss(
     _commit_repo(
         repo,
         {
-            "src/tgcli/__init__.py": "",
-            "src/tgcli/commands/__init__.py": "",
-            "src/tgcli/registry.py": REGISTRY,
-            "src/tgcli/handlers.py": (
+            "src/telex/__init__.py": "",
+            "src/telex/commands/__init__.py": "",
+            "src/telex/registry.py": REGISTRY,
+            "src/telex/handlers.py": (
                 "def read(args):\n"
                 '    """Read."""\n'
                 "    return {'messages': []}\n\n\n"
                 "async def dialogs(args):\n"
                 "    return {'dialogs': []}\n"
             ),
-            "src/tgcli/commands/events.py": "def tail(args):\n    return None\n",
+            "src/telex/commands/events.py": "def tail(args):\n    return None\n",
             "tests/test_commands.py": (
                 "import asyncio\n\n"
-                "from tgcli import handlers\n"
-                "from tgcli.commands import events\n\n"
+                "from telex import handlers\n"
+                "from telex.commands import events\n\n"
                 "def test_read_returns_messages():\n"
                 "    assert handlers.read(None) == {'messages': []}\n\n"
                 "def test_dialogs_is_awaitable():\n"
@@ -392,8 +392,8 @@ def test_commands_mode_reports_a_command_no_test_would_miss(
 
     assert code == 1
     assert out.splitlines() == [
-        "SURVIVED\tsrc/tgcli/commands/events.py:2\tevents tail -> raise",
-        "killed\tsrc/tgcli/handlers.py:3\tread, peek -> raise",
-        "killed\tsrc/tgcli/handlers.py:7\tdialogs -> raise",
+        "SURVIVED\tsrc/telex/commands/events.py:2\tevents tail -> raise",
+        "killed\tsrc/telex/handlers.py:3\tread, peek -> raise",
+        "killed\tsrc/telex/handlers.py:7\tdialogs -> raise",
         "1 of 3 survived",
     ]

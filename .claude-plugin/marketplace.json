@@ -1,15 +1,15 @@
 {
-  "name": "tgcli",
-  "description": "Telex (tgcli), the tg / telex command for Telegram, packaged for Claude Code and Codex.",
+  "name": "telex",
+  "description": "Telex, the tg / telex command for Telegram, packaged for Claude Code and Codex.",
   "owner": {
     "name": "speech115",
     "url": "https://github.com/speech115"
   },
   "plugins": [
     {
-      "name": "tgcli",
-      "source": "./plugins/tgcli",
-      "description": "The Telex (tgcli) skill for reading, searching, archiving, and sending Telegram messages, plus a session-start check that tells the agent when tg is missing or not logged in.",
+      "name": "telex",
+      "source": "./plugins/telex",
+      "description": "The Telex skill for reading, searching, archiving, and sending Telegram messages, plus a session-start check that tells the agent when tg is missing or not logged in.",
       "category": "productivity",
       "homepage": "https://github.com/speech115/telex"
     }

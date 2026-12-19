@@ -8,10 +8,10 @@ review.
 
     uv run python scripts/mutate.py              # lines changed vs origin/main
     uv run python scripts/mutate.py --base HEAD~3 --limit 20
-    uv run python scripts/mutate.py --base 73945c3~1 src/tgcli/commands/send.py
+    uv run python scripts/mutate.py --base 73945c3~1 src/telex/commands/send.py
 
 With --commands the mutants are whole commands instead: the handler of every
-entry in `tgcli.registry.COMMANDS` raises on its first statement, one handler
+entry in `telex.registry.COMMANDS` raises on its first statement, one handler
 at a time. A command that survives has no test that notices it is gone.
 
     uv run python scripts/mutate.py --commands
@@ -52,7 +52,7 @@ SWAP: dict[type[ast.cmpop], type[ast.cmpop]] = {
     ast.In: ast.NotIn,
     ast.NotIn: ast.In,
 }
-REGISTRY = "src/tgcli/registry.py"
+REGISTRY = "src/telex/registry.py"
 KNOCKOUT = 'raise RuntimeError("knocked out by scripts/mutate.py")'
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 FAST_BATCH_SIZE = 16
@@ -74,8 +74,8 @@ import sys
 import time
 import pytest
 
-TARGETS: dict[str, str] = json.loads(os.environ.get("TGCLI_MUTATE_COV_TARGETS", "{}"))
-COV_DIR = os.environ.get("TGCLI_MUTATE_COV_DIR", "")
+TARGETS: dict[str, str] = json.loads(os.environ.get("TELEX_MUTATE_COV_TARGETS", "{}"))
+COV_DIR = os.environ.get("TELEX_MUTATE_COV_DIR", "")
 _REALPATH_CACHE: dict[str, str | None] = {}
 _CODE_REL: dict[object, str] = {}
 _CURRENT_NODEID: str | None = None
@@ -93,7 +93,7 @@ def _acquire_tool_id() -> int | None:
     for candidate in (mon.COVERAGE_ID, mon.PROFILER_ID, 4, 5):
         if mon.get_tool(candidate) is None:
             try:
-                mon.use_tool_id(candidate, "tgcli_mutate_cov")
+                mon.use_tool_id(candidate, "telex_mutate_cov")
             except ValueError:
                 continue
             return candidate
@@ -152,11 +152,11 @@ _install()
 def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
     global _CURRENT_NODEID, _CURRENT_LINES
     del nextitem
-    prev_env = os.environ.get("TGCLI_MUTATE_NODEID")
+    prev_env = os.environ.get("TELEX_MUTATE_NODEID")
     nodeid = item.nodeid
     _CURRENT_NODEID = nodeid
     _CURRENT_LINES = set()
-    os.environ["TGCLI_MUTATE_NODEID"] = nodeid
+    os.environ["TELEX_MUTATE_NODEID"] = nodeid
     started = time.monotonic()
     try:
         yield
@@ -167,9 +167,9 @@ def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None):
         _CURRENT_LINES = set()
         _CURRENT_NODEID = None
         if prev_env is None:
-            os.environ.pop("TGCLI_MUTATE_NODEID", None)
+            os.environ.pop("TELEX_MUTATE_NODEID", None)
         else:
-            os.environ["TGCLI_MUTATE_NODEID"] = prev_env
+            os.environ["TELEX_MUTATE_NODEID"] = prev_env
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
@@ -198,9 +198,9 @@ import os
 from pathlib import Path
 import sys
 
-_NODEID = os.environ.get("TGCLI_MUTATE_NODEID", "")
-_COV_DIR = os.environ.get("TGCLI_MUTATE_COV_DIR", "")
-_TARGETS: dict[str, str] = json.loads(os.environ.get("TGCLI_MUTATE_COV_TARGETS", "{}"))
+_NODEID = os.environ.get("TELEX_MUTATE_NODEID", "")
+_COV_DIR = os.environ.get("TELEX_MUTATE_COV_DIR", "")
+_TARGETS: dict[str, str] = json.loads(os.environ.get("TELEX_MUTATE_COV_TARGETS", "{}"))
 _REALPATH_CACHE: dict[str, str | None] = {}
 _CODE_REL: dict[object, str] = {}
 _HITS: set[tuple[str, int]] = set()
@@ -258,7 +258,7 @@ def _install() -> None:
     for candidate in (mon.COVERAGE_ID, mon.PROFILER_ID, 4, 5):
         if mon.get_tool(candidate) is None:
             try:
-                mon.use_tool_id(candidate, "tgcli_mutate_sub")
+                mon.use_tool_id(candidate, "telex_mutate_sub")
             except ValueError:
                 continue
             _TOOL_ID = candidate
@@ -481,7 +481,7 @@ def _run_pytest(
 ) -> int:
     home_dir = tree / "home"
     home_dir.mkdir(exist_ok=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("TGCLI_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TELEX_")}
     pythonpath = str(tree / "src")
     if extra_env and "PYTHONPATH_PREPEND" in extra_env:
         pythonpath = f"{extra_env['PYTHONPATH_PREPEND']}{os.pathsep}{pythonpath}"
@@ -542,8 +542,8 @@ def _write_coverage_helper(
     }
     return {
         "PYTHONPATH_PREPEND": str(helper_dir),
-        "TGCLI_MUTATE_COV_TARGETS": json.dumps(target_map),
-        "TGCLI_MUTATE_COV_DIR": str(cov_dir),
+        "TELEX_MUTATE_COV_TARGETS": json.dumps(target_map),
+        "TELEX_MUTATE_COV_DIR": str(cov_dir),
     }
 
 
@@ -797,7 +797,7 @@ def main() -> int:
     batch = candidates[:limit]
     target_paths = {mutant.path for mutant in batch}
     files = _tracked_files()
-    with tempfile.TemporaryDirectory(prefix="tgcli-mutate-") as scratch_dir:
+    with tempfile.TemporaryDirectory(prefix="telex-mutate-") as scratch_dir:
         scratch = Path(scratch_dir)
         base_tree = scratch / "base"
         _copy_base_tree(base_tree, files)

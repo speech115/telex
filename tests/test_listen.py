@@ -11,6 +11,10 @@ import pytest
 from telethon.tl import functions, types
 from telethon.tl.types.updates import DifferenceEmpty, State
 
+from telex import cli, keep, pace, serve, session
+from telex.archive import store as store_mod
+from telex.commands import archive as archive_cmd
+from telex.config import Account
 from tests.conftest import SAMPLE_CONFIG as CONFIG, short_env
 from tests.fakes.archive import (
     archive_dialog,
@@ -20,10 +24,6 @@ from tests.fakes.archive import (
     open_archive,
 )
 from tests.fakes.connecting import ConnectingClient, install
-from tgcli import cli, keep, pace, serve, session
-from tgcli.archive import store as store_mod
-from tgcli.commands import archive as archive_cmd
-from tgcli.config import Account
 
 pytestmark = pytest.mark.macos_os
 
@@ -216,12 +216,12 @@ def test_the_listener_exits_for_new_code(env, monkeypatch):
 
 def test_a_readonly_listener_says_its_syncs_are_blocked(env, monkeypatch, capsys):
     install(monkeypatch, ConnectingClient())
-    monkeypatch.setenv("TGCLI_READONLY", "1")
+    monkeypatch.setenv("TELEX_READONLY", "1")
     running = Running().start()
     wait_for(lambda: syncs(env) == 1, "no first sync")
     running.stop(monkeypatch)
 
-    assert "use TGCLI_NO_SEND=1" in capsys.readouterr().err
+    assert "use TELEX_NO_SEND=1" in capsys.readouterr().err
 
 
 class ArchiveClient(ConnectingClient):
@@ -365,7 +365,7 @@ def _init_archive_with_alice(env, monkeypatch, client) -> None:
 def test_sequential_private_push_writes_archive_without_triggering_sync(
     env, monkeypatch
 ):
-    from tgcli.archive import changes_cursor
+    from telex.archive import changes_cursor
 
     user = archive_user()
     client = ArchiveClient(
@@ -516,7 +516,7 @@ def test_in_scope_channel_push_writes_archive_without_sync(env, monkeypatch):
 def test_channel_live_push_anchors_unset_and_accepts_zero_pts(
     env, monkeypatch, stored_pts, pts, pts_count, expected_newest, expected_pending
 ):
-    monkeypatch.setenv("TGCLI_READONLY", "0")
+    monkeypatch.setenv("TELEX_READONLY", "0")
     with store_mod.connect(archive_cmd.db_path("main")) as conn:
         store_mod.ensure_meta(conn, account_user_id=42, account_alias="main")
         store_mod.add_scope(

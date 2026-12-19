@@ -66,7 +66,7 @@ def scratch_tree(base: str, tree: Path) -> None:
 def run_tests(tree: Path, tests: list[str], timeout: float) -> dict[str, str]:
     """Outcome per test id: `passed`, `failed`, `error`, or `skipped`."""
     report = tree / "report.xml"
-    env = {k: v for k, v in os.environ.items() if not k.startswith("TGCLI_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TELEX_")}
     env.update(PYTHONPATH=str(tree / "src"), HOME=str(tree / "home"))
     subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
@@ -99,7 +99,7 @@ def main() -> int:
     if not tests:
         print(f"no test changed since {args.base}")
         return 2
-    with tempfile.TemporaryDirectory(prefix="tgcli-repro-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="telex-repro-") as scratch:
         tree = Path(scratch)
         scratch_tree(args.base, tree)
         outcomes = run_tests(tree, tests, args.timeout)

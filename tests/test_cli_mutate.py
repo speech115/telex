@@ -3,9 +3,9 @@ import json
 import pytest
 from telethon.errors import MessageNotModifiedError
 
+from telex import safety
+from telex.cli import main
 from tests.conftest import FakeClient, make_session_fake, ns
-from tgcli import safety
-from tgcli.cli import main
 
 
 class MutateClient(FakeClient):
@@ -68,13 +68,13 @@ def make_client():
         ("delete", ["@chan", "2"], "deleted"),
     ],
 )
-@pytest.mark.parametrize("flag", ["--readonly", "TGCLI_READONLY", "TGCLI_NO_SEND"])
+@pytest.mark.parametrize("flag", ["--readonly", "TELEX_READONLY", "TELEX_NO_SEND"])
 def test_mutations_are_blocked_by_gates(
     config_env, monkeypatch, capsys, command, arguments, mutation, flag
 ):
     client = make_client()
     make_session_fake(monkeypatch, client)
-    if flag.startswith("TGCLI_"):
+    if flag.startswith("TELEX_"):
         monkeypatch.setenv(flag, "1")
         argv = [command, *arguments, "--json"]
     else:

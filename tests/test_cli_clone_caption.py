@@ -10,11 +10,11 @@ import json
 from telethon import errors as telethon_errors
 from telethon.tl import functions, types
 
+from telex import safety
+from telex.cli import main
+from telex.clone import state
 from tests.conftest import make_session_fake
 from tests.fakes.clone import CloneReuploadClient, message, seed_clone
-from tgcli import safety
-from tgcli.cli import main
-from tgcli.clone import state
 
 LIMIT = 1024
 PHOTO = types.MessageMediaPhoto(photo=types.PhotoEmpty(id=7))

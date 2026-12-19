@@ -35,10 +35,10 @@ from hypothesis.stateful import (
 from telethon import errors as telethon_errors
 from telethon.tl import functions
 
+from telex import tg_errors, transfer
+from telex.cli import main
+from telex.commands import media as media_cmd
 from tests.conftest import SAMPLE_CONFIG as SAMPLE, FakeClient, make_session_fake, ns
-from tgcli import tg_errors, transfer
-from tgcli.cli import main
-from tgcli.commands import media as media_cmd
 
 CHUNK = 8
 UPLOAD_PART = 128 * 1024
@@ -142,9 +142,9 @@ class MediaDownloadMachine(RuleBasedStateMachine):
         root = Path(self.directory.name)
         (root / "config.toml").write_text(SAMPLE)
         (root / "out").mkdir()
-        self.patch.setenv("TGCLI_CONFIG", str(root / "config.toml"))
-        self.patch.setenv("TGCLI_STATE_DIR", str(root / "state"))
-        for name in ("TGCLI_READONLY", "TGCLI_NO_SEND", "TGCLI_ACCOUNT"):
+        self.patch.setenv("TELEX_CONFIG", str(root / "config.toml"))
+        self.patch.setenv("TELEX_STATE_DIR", str(root / "state"))
+        for name in ("TELEX_READONLY", "TELEX_NO_SEND", "TELEX_ACCOUNT"):
             self.patch.delenv(name, raising=False)
         self.patch.setattr(transfer, "CHUNK_SIZE", CHUNK)
         self.patch.setattr(media_cmd, "CHUNK_SIZE", CHUNK)
@@ -385,8 +385,8 @@ def test_a_file_name_from_telegram_never_leaves_the_downloads_folder(
     if downloads.exists():
         for existing in downloads.iterdir():
             existing.unlink()
-    monkeypatch.setenv("TGCLI_CONFIG", str(config_path))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(home / "state"))
+    monkeypatch.setenv("TELEX_CONFIG", str(config_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(home / "state"))
     monkeypatch.setenv("HOME", str(home))
     channel = Channel()
     channel.replace(5, new_id=True)
@@ -617,7 +617,7 @@ def test_best_photo_size_is_permutation_invariant_and_picks_max_resolution(dims)
     """Covers #601/#605: highest-resolution PhotoSize wins regardless of order."""
     from telethon.tl import types
 
-    from tgcli import media_extract
+    from telex import media_extract
 
     def _build(kind: str, w: int, h: int, sz: int):
         if kind == "normal":

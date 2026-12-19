@@ -19,7 +19,7 @@ def make_fake_repo(tmp_path):
     repo = tmp_path / "repo"
     (repo / ".venv" / "bin").mkdir(parents=True)
     entry = repo / ".venv" / "bin" / "tg"
-    entry.write_text("#!/bin/sh\necho tgcli\n")
+    entry.write_text("#!/bin/sh\necho telex\n")
     entry.chmod(0o755)
     return repo
 
@@ -28,7 +28,7 @@ def test_creates_symlink_to_venv_entrypoint(tmp_path):
     repo = make_fake_repo(tmp_path)
     bin_dir = tmp_path / "bin"
 
-    result = run_script({"TGCLI_BIN_DIR": str(bin_dir), "TGCLI_REPO": str(repo)})
+    result = run_script({"TELEX_BIN_DIR": str(bin_dir), "TELEX_REPO": str(repo)})
 
     assert result.returncode == 0, result.stderr
     link = bin_dir / "tg"
@@ -39,7 +39,7 @@ def test_creates_symlink_to_venv_entrypoint(tmp_path):
 def test_idempotent_rerun_keeps_link(tmp_path):
     repo = make_fake_repo(tmp_path)
     bin_dir = tmp_path / "bin"
-    env = {"TGCLI_BIN_DIR": str(bin_dir), "TGCLI_REPO": str(repo)}
+    env = {"TELEX_BIN_DIR": str(bin_dir), "TELEX_REPO": str(repo)}
 
     assert run_script(env).returncode == 0
     assert run_script(env).returncode == 0
@@ -51,7 +51,7 @@ def test_fails_without_venv_entrypoint(tmp_path):
     repo.mkdir()
 
     result = run_script(
-        {"TGCLI_BIN_DIR": str(tmp_path / "bin"), "TGCLI_REPO": str(repo)}
+        {"TELEX_BIN_DIR": str(tmp_path / "bin"), "TELEX_REPO": str(repo)}
     )
 
     assert result.returncode == 1

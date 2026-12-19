@@ -1,7 +1,7 @@
 """Properties of the config, the kill switches and the files that hold secrets.
 
 Fixed bugs generalised here: a `session =` stem that left `sessions/`, an
-alias the loader accepted and later commands choked on, `TGCLI_READONLY=true`
+alias the loader accepted and later commands choked on, `TELEX_READONLY=true`
 silently turning the protection off, secret files created world-readable,
 the phone written into a login attempt, an attempt file that crashed its
 reader, and `accounts remove` cutting the wrong config text or leaving a
@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import pytest
 from hypothesis import HealthCheck, example, given, settings, strategies as st
 
-from tgcli import (
+from telex import (
     atomic,
     cooldown,
     desktop,
@@ -31,11 +31,11 @@ from tgcli import (
     safety,
     session,
 )
-from tgcli.cli import main
-from tgcli.clone import state as clone_state
-from tgcli.config import Account, load_config
-from tgcli.errors import ConfigError, NotFoundError
-from tgcli.state_paths import state_dir
+from telex.cli import main
+from telex.clone import state as clone_state
+from telex.config import Account, load_config
+from telex.errors import ConfigError, NotFoundError
+from telex.state_paths import state_dir
 
 FIXTURES_OK = [HealthCheck.function_scoped_fixture]
 SECRET = "hash0secret0marker"
@@ -87,7 +87,7 @@ def test_a_config_loads_only_with_safe_aliases_and_sessions_inside_the_state_roo
     loaded config can never name a session file outside `sessions/`."""
     path = tmp_path / "config.toml"
     path.write_text(_config_text(accounts), encoding="utf-8")
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
+    monkeypatch.setenv("TELEX_CONFIG", str(path))
     capsys.readouterr()
 
     code = main(["accounts", "list", "--json"])
@@ -164,10 +164,10 @@ SWITCH_VALUES = st.one_of(
 )
 GATED = st.sampled_from(
     [
-        (["clone", "sync", "@source"], {"TGCLI_READONLY", "TGCLI_NO_SEND"}),
-        (["send", "@alice", "hi"], {"TGCLI_READONLY", "TGCLI_NO_SEND"}),
-        (["archive", "add", "@chat"], {"TGCLI_READONLY"}),
-        (["archive", "sync"], {"TGCLI_READONLY"}),
+        (["clone", "sync", "@source"], {"TELEX_READONLY", "TELEX_NO_SEND"}),
+        (["send", "@alice", "hi"], {"TELEX_READONLY", "TELEX_NO_SEND"}),
+        (["archive", "add", "@chat"], {"TELEX_READONLY"}),
+        (["archive", "sync"], {"TELEX_READONLY"}),
     ]
 )
 
@@ -180,7 +180,7 @@ _KILL_SWITCH_BASELINES: dict[tuple[str, ...], tuple[int, int]] = {}
 )
 @given(
     switch=SWITCH_VALUES,
-    variable=st.sampled_from(["TGCLI_READONLY", "TGCLI_NO_SEND"]),
+    variable=st.sampled_from(["TELEX_READONLY", "TELEX_NO_SEND"]),
     gated=GATED,
 )
 def test_a_kill_switch_is_never_read_as_off_unless_it_says_off(
@@ -199,7 +199,7 @@ def test_a_kill_switch_is_never_read_as_off_unless_it_says_off(
         yield
 
     monkeypatch.setattr(session, "client", record)
-    for name in ("TGCLI_READONLY", "TGCLI_NO_SEND"):
+    for name in ("TELEX_READONLY", "TELEX_NO_SEND"):
         monkeypatch.delenv(name, raising=False)
     key = tuple(argv)
     baseline = _KILL_SWITCH_BASELINES.get(key)
@@ -267,7 +267,7 @@ def test_everything_under_the_state_root_stays_private_under_any_umask(
     """#414 and the 0600 preview fix: a session, a phone, an api_hash or a
     preview is never readable by another user, whoever wrote it first."""
     root = tmp_path_factory.mktemp("state")
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(root))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(root))
     if loose:
         os.chmod(root, 0o755)
     previous = os.umask(umask)
@@ -342,9 +342,9 @@ def test_a_started_login_keeps_the_phone_out_of_everything_but_its_sidecar(
     """3.0.6: the phone is in `<login>.phone` (0600) and nowhere else: not
     the attempt json, the journal, the audit log or either stream."""
     root = tmp_path_factory.mktemp("login")
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(root / "state"))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(root / "state"))
     (root / "config.toml").write_text('[accounts.main]\napi_id = 1\napi_hash = "h"\n')
-    monkeypatch.setenv("TGCLI_CONFIG", str(root / "config.toml"))
+    monkeypatch.setenv("TELEX_CONFIG", str(root / "config.toml"))
     monkeypatch.setattr(desktop, "dialog_available", lambda: False)
 
     class Auth:
@@ -436,8 +436,8 @@ def test_removing_an_account_takes_exactly_that_account_or_nothing(
     sessions.mkdir(parents=True)
     for name in keys:
         (sessions / name).write_bytes(b"key")
-    monkeypatch.setenv("TGCLI_CONFIG", str(config))
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(root / "state"))
+    monkeypatch.setenv("TELEX_CONFIG", str(config))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(root / "state"))
     before = tomllib.loads(text)
 
     argv = ["accounts", "remove", victim, "--confirm", "--json"]

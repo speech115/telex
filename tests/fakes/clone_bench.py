@@ -1,7 +1,7 @@
 """A fixed channel for the `tg clone sync` benchmark, and the run that measures it.
 
 Each scenario is a source built the same way every time, synced through the
-real CLI (`tgcli.cli.main`) against a fake Telegram client. A run reports,
+real CLI (`telex.cli.main`) against a fake Telegram client. A run reports,
 per sync invocation ("phase"):
 
 - ``requests``: every call into the Telegram client, by raw request type or
@@ -37,8 +37,8 @@ from pathlib import Path
 
 from telethon.tl import functions, types
 
+from telex.clone import state
 from tests.fakes.clone import SAMPLE, CloneCommentsClient, anchor, message
-from tgcli.clone import state
 
 BASELINE = Path(__file__).with_name("clone_bench_baseline.json")
 PAGE = 100
@@ -314,7 +314,7 @@ def _seed(scenario: Scenario) -> None:
 @contextlib.contextmanager
 def _isolated(client: BenchClient) -> Iterator[None]:
     """A fresh config and state dir, and session.client routed to ``client``."""
-    from tgcli import pace, session
+    from telex import pace, session
 
     saved_env = dict(os.environ)
     saved_client = session.client
@@ -332,14 +332,14 @@ def _isolated(client: BenchClient) -> Iterator[None]:
     async def fake_session(account, *, mutation_safe=False, role=None):
         yield client
 
-    with tempfile.TemporaryDirectory(prefix="tgcli-bench-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="telex-bench-") as scratch:
         for name in list(os.environ):
-            if name.startswith("TGCLI_"):
+            if name.startswith("TELEX_"):
                 del os.environ[name]
         config = Path(scratch) / "config.toml"
         config.write_text(SAMPLE)
-        os.environ["TGCLI_CONFIG"] = str(config)
-        os.environ["TGCLI_STATE_DIR"] = str(Path(scratch) / "state")
+        os.environ["TELEX_CONFIG"] = str(config)
+        os.environ["TELEX_STATE_DIR"] = str(Path(scratch) / "state")
         session.client = fake_session  # type: ignore[assignment]
         state.save = counting_save
         pace.Pace = functools.partial(saved_pace, sleep=no_wait)  # type: ignore[assignment,misc]
@@ -355,7 +355,7 @@ def _isolated(client: BenchClient) -> Iterator[None]:
 
 
 def _sync(clock: Callable[[], float], *options: str) -> tuple[int, dict, float]:
-    from tgcli.cli import main
+    from telex.cli import main
 
     out = io.StringIO()
     started = clock()

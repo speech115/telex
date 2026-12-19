@@ -6,8 +6,8 @@ import asyncio
 
 from hypothesis import given, settings, strategies as st
 
+from telex import loop as loop_mod, pace as pace_mod
 from tests.models.concurrency_models import verify_mutation_safe_scope
-from tgcli import loop as loop_mod, pace as pace_mod
 
 
 def test_mutation_safe_scope_bfs_model_proves_isolation_and_catches_past_bug():

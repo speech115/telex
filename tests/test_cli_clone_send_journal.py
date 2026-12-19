@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 from telethon.tl import functions
 
+from telex.cli import main
+from telex.clone import state
 from tests.conftest import make_session_fake
 from tests.fakes.clone import CloneSyncClient, message, seed_clone
-from tgcli.cli import main
-from tgcli.clone import state
 
 
 class FirstForwardFails(CloneSyncClient):

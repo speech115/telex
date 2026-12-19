@@ -12,9 +12,9 @@ import pytest
 from telethon import errors as telethon_errors
 from telethon.tl import types
 
+from telex.clone import comments, state
+from telex.errors import PolicyError
 from tests.conftest import TRANSIENT_ERRORS
-from tgcli.clone import comments, state
-from tgcli.errors import PolicyError
 
 
 class FakeTg:
@@ -85,7 +85,7 @@ def test_privatized_source_degrades_on_a_cached_window(tmp_path, monkeypatch):
     group that turns private before window 2 surfaces on the window's own
     reads — it must degrade to comments: unavailable exactly like the
     first-window resolve guard, never escape as a raw traceback."""
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     clone_state = seed()
 
     class PrivatizedOnSecondWindow(FakeTg):
@@ -153,7 +153,7 @@ def test_a_transient_error_from_a_cached_window_read_still_escapes(
     """FloodWait must keep reaching the cooldown wrapper, and one
     Telegram 500 must not switch comments off for good: the degrade guard may
     swallow neither."""
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     clone_state = seed()
     error = make_error()
 
@@ -191,7 +191,7 @@ def test_a_transient_error_from_a_cached_window_read_still_escapes(
 def test_sync_phase_marks_unavailable_when_source_group_forbidden(
     tmp_path, monkeypatch
 ):
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     clone_state = seed()
     tg = FakeTg(entity_error=telethon_errors.ChatForbiddenError(request=None))
     more = run(tg, clone_state)
@@ -213,7 +213,7 @@ def test_sync_phase_maps_unreachable_discussion_destination_to_policy(
     """the CLI contract: an unavailable destination discussion group is exit 2.
     Only ValueError was mapped, so a destination the account was removed from
     escaped as a raw Telethon traceback."""
-    monkeypatch.setenv("TGCLI_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path))
     clone_state = seed()
 
     class DestinationGone(FakeTg):

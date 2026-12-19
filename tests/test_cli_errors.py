@@ -15,17 +15,17 @@ import sys
 
 import pytest
 
+from telex import cli, dispatch
+from telex.cli import main
+from telex.state_paths import state_dir
 from tests.conftest import SAMPLE_CONFIG as SAMPLE
-from tgcli import cli, dispatch
-from tgcli.cli import main
-from tgcli.state_paths import state_dir
 
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     path = tmp_path / "config.toml"
     path.write_text(SAMPLE)
-    monkeypatch.setenv("TGCLI_CONFIG", str(path))
+    monkeypatch.setenv("TELEX_CONFIG", str(path))
     return path
 
 
@@ -76,15 +76,15 @@ def test_closed_stdout_pipe_exits_quietly_with_a_truthful_journal(tmp_path):
     state = tmp_path / "state"
     child_env = {
         **os.environ,
-        "TGCLI_CONFIG": str(config),
-        "TGCLI_STATE_DIR": str(state),
+        "TELEX_CONFIG": str(config),
+        "TELEX_STATE_DIR": str(state),
     }
     read_fd, write_fd = os.pipe()
     process = subprocess.Popen(
         [
             sys.executable,
             "-c",
-            "from tgcli.cli import entrypoint; entrypoint()",
+            "from telex.cli import entrypoint; entrypoint()",
             "--json",
             "accounts",
             "list",
@@ -112,15 +112,15 @@ def test_closed_pipe_during_an_error_envelope_keeps_the_real_failure(tmp_path):
     state = tmp_path / "state"
     child_env = {
         **os.environ,
-        "TGCLI_CONFIG": str(config),
-        "TGCLI_STATE_DIR": str(state),
+        "TELEX_CONFIG": str(config),
+        "TELEX_STATE_DIR": str(state),
     }
     read_fd, write_fd = os.pipe()
     process = subprocess.Popen(
         [
             sys.executable,
             "-c",
-            "from tgcli.cli import entrypoint; entrypoint()",
+            "from telex.cli import entrypoint; entrypoint()",
             "--json",
             "accounts",
             "show",

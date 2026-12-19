@@ -3,10 +3,10 @@ import subprocess
 
 import pytest
 
+from telex.cli import main
+from telex.clone import state
 from tests.conftest import CLONE_REMOTE_CONFIG, SAMPLE_CONFIG, write_config
 from tests.fakes.clone import save_under
-from tgcli.cli import main
-from tgcli.clone import state
 
 
 def _seed(
@@ -38,7 +38,7 @@ def _seed(
 
 
 def _run(capsys, argv):
-    from tgcli.cli import main
+    from telex.cli import main
 
     code = main(argv)
     out = capsys.readouterr().out
@@ -80,7 +80,7 @@ def test_status_filters_by_kind_aware_source_token(capsys, kind, source):
 
 def test_status_filter_survives_digit_shaped_non_integers():
     """`--123` and superscript digits pass isdigit() but are not int()-able."""
-    from tgcli.commands import clone as clone_cmd
+    from telex.commands import clone as clone_cmd
 
     _seed(100000001, 111, "Alpha")
 
@@ -125,7 +125,7 @@ def test_status_flags_a_clone_whose_discussion_never_linked(capsys):
     half.discussion_source_peer_id = 777
     state.save(half)
 
-    from tgcli.cli import main
+    from telex.cli import main
 
     assert main(["clone", "status", "--json"]) == 0
     captured = capsys.readouterr()
@@ -142,7 +142,7 @@ def test_status_says_nothing_about_a_fully_linked_clone(capsys):
     linked.discussion_linked = True
     state.save(linked)
 
-    from tgcli.cli import main
+    from telex.cli import main
 
     assert main(["clone", "status", "--json"]) == 0
     captured = capsys.readouterr()
@@ -151,7 +151,7 @@ def test_status_says_nothing_about_a_fully_linked_clone(capsys):
 
 
 def test_status_reports_an_empty_slot_without_writing_a_schema_into_it(capsys):
-    """A slot file tgcli never wrote (0 bytes, e.g. left by another tool) is
+    """A slot file telex never wrote (0 bytes, e.g. left by another tool) is
     reported as empty; a read does not initialize it into a healthy-looking
     schema-3 database with no state in it."""
     directory = state.clones_dir()
@@ -261,7 +261,7 @@ SSH = [
         ),
         (
             ["clone", "verify", "@chan", "--readonly"],
-            {"TGCLI_READONLY": "1"},
+            {"TELEX_READONLY": "1"},
             "tg clone verify @chan --readonly",
         ),
     ],
@@ -290,8 +290,8 @@ def test_clone_commands_run_on_the_clone_remote_host(
 @pytest.mark.parametrize(
     ("argv", "env"),
     [
-        (["clone", "init", "@chan"], {"TGCLI_READONLY": "1"}),
-        (["clone", "sync", "--all"], {"TGCLI_NO_SEND": "1"}),
+        (["clone", "init", "@chan"], {"TELEX_READONLY": "1"}),
+        (["clone", "sync", "--all"], {"TELEX_NO_SEND": "1"}),
         (["--readonly", "clone", "sync", "@chan"], {}),
     ],
 )
