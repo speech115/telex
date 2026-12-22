@@ -178,12 +178,16 @@ def test_default_surface_budget_and_feature_gating(monkeypatch):
                 {"tools": payload}, ensure_ascii=False, separators=(",", ":")
             )
             names = {t.name for t in listed}
-            assert len(names) < 25
+            hidden_by_features = {
+                name
+                for name, meta in scoping.TOOL_REGISTRY.items()
+                if meta.toolset in {"archive", "clone"}
+            }
+            assert names == set(scoping.TOOL_REGISTRY) - hidden_by_features
             assert len(raw) // 4 < 6000
             assert "search_archive" not in names
             assert "read_archive" not in names
             assert "sync_clone" not in names
-            assert "ban_member" not in names
             for tool in listed:
                 props = tool.input_schema.get("properties") or {}
                 assert "account" not in props, (
@@ -207,7 +211,6 @@ def test_default_surface_budget_and_feature_gating(monkeypatch):
                 "search_archive",
                 "read_archive",
                 "sync_clone",
-                "ban_member",
                 "get_status to list configured account",
             ):
                 assert hidden not in instr
