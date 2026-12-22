@@ -31,7 +31,6 @@ logger = logging.getLogger(__name__)
 
 Toolset = Literal["core", "messaging", "archive", "admin", "clone"]
 ALL_TOOLSETS: tuple[Toolset, ...] = ("core", "messaging", "archive", "admin", "clone")
-DEFAULT_TOOLSETS: tuple[Toolset, ...] = ("core", "messaging", "archive")
 _TOOLSET_SET = frozenset(ALL_TOOLSETS)
 _WRITE_TOOLSETS = frozenset({"messaging", "admin", "clone"})
 _TELEX_SIMPLE_SCOPES = frozenset(
@@ -202,7 +201,7 @@ def detect_features() -> ServerFeatures:
 def _default_toolsets() -> frozenset[str]:
     raw = os.environ.get("TG_MCP_DEFAULT_TOOLSETS", "").strip()
     if not raw:
-        return frozenset(DEFAULT_TOOLSETS)
+        return _TOOLSET_SET
     parts = [p.strip().lower() for p in raw.split(",") if p.strip()]
     if "all" in parts:
         return _TOOLSET_SET

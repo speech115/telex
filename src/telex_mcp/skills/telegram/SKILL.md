@@ -91,6 +91,15 @@ size only; this connector cannot hand you those files.
 | Forward a message or file | `forward_message` |
 | Mute, pin, archive, or mark read/unread | `update_dialog` |
 | React, pin, vote, or click bot button | `react_message`, `pin_message`, `vote_poll`, `click_bot_button` |
+| Create, edit, join, or leave a chat | `create_chat`, `update_chat`, `join_chat`, `leave_chat` |
+| Add, ban, or unban members; answer join requests | `add_members`, `ban_member`, `unban_member`, `handle_join_request` |
+| Grant or revoke admin rights | `set_admin`, `revoke_admin` |
+| Create or revoke invite links | `create_invite`, `revoke_invite` |
+| Change the owner's name, bio, or username | `update_profile` |
+| Continue an existing channel clone | `sync_clone` |
+
+`list_members` and `list_invites` read the current state before a change. A
+server narrowed with `toolsets` or `read_only` offers only part of this table.
 
 - Show the owner the target chat and exact text (or message to edit/delete/forward)
   and wait for an explicit yes before calling a write tool, unless the owner
