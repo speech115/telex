@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest something tg or your agent should be able to do.
+description: Suggest something Telex or your agent should be able to do.
 labels: [enhancement]
 body:
   - type: textarea
@@ -13,7 +13,7 @@ body:
     id: today
     attributes:
       label: What happens today
-      description: How you do it now, or where tg falls short.
+      description: How you do it now, or where Telex falls short.
   - type: textarea
     id: idea
     attributes:

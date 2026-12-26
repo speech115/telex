@@ -1,0 +1,345 @@
+import asyncio
+import json
+import re
+
+import pytest
+from conftest import NOW, USERS, Fake, message
+from mcp.server.mcpserver import MCPServer
+from telethon._updates.messagebox import ENTRY_ACCOUNT
+from telethon.tl import functions as f
+from telethon.tl import types as t
+
+from telex import act, api, server
+
+
+class LiveFake(Fake):
+    def __init__(self):
+        super().__init__()
+        self._live_online = True
+        self._message_box.map[ENTRY_ACCOUNT] = object()
+        self.delay_search = 0.0
+        self.active_searches = 0
+        self.max_concurrent_searches = 0
+        self.chat_rows: dict[int, list[t.Message]] = {
+            101: [self._dated(i, 101, f"msg {i}") for i in range(60, 0, -1)],
+            102: [self._dated(i, 102, f"other {i}") for i in range(5, 0, -1)],
+        }
+        self.latest[101] = (self.chat_rows[101][0].date, 60, False)
+        self.latest[102] = (self.chat_rows[102][0].date, 5, False)
+        self.log.follow.update({101, 102})
+        self.tops = [self.chat_rows[101][0]]
+
+    @staticmethod
+    def _dated(i: int, peer: int, text: str) -> t.Message:
+        m = message(i, peer, text)
+        m.date = NOW.replace(day=1 + i // 4, hour=6 if i % 4 else 0)
+        return m
+
+    @property
+    def online(self) -> bool:
+        return self._live_online
+
+    async def __call__(self, request, ordered=False, flood_sleep_threshold=None):
+        if isinstance(request, f.messages.GetHistoryRequest):
+            self.sent.append(request)
+            peer = getattr(request.peer, "user_id", 101)
+            rows = list(self.chat_rows.get(peer, []))
+            if request.offset_date:
+                rows = [m for m in rows if m.date <= request.offset_date]
+            start = next((n for n, m in enumerate(rows) if not request.offset_id or m.id < request.offset_id), len(rows))
+            start = max(0, start + request.add_offset)
+            return t.messages.MessagesSlice(len(rows), rows[start : start + request.limit], [], [], USERS)
+        if isinstance(request, f.messages.SearchRequest | f.messages.SearchGlobalRequest):
+            self.sent.append(request)
+            self.active_searches += 1
+            self.max_concurrent_searches = max(self.max_concurrent_searches, self.active_searches)
+            try:
+                if self.delay_search:
+                    await asyncio.sleep(self.delay_search)
+                q = (request.q or "").lower()
+                rows = [m for m in self.chat_rows[101] if not q or q in m.message.lower()]
+                return t.messages.Messages(rows[: request.limit], [], [], USERS)
+            finally:
+                self.active_searches -= 1
+        if isinstance(request, f.messages.GetDialogsRequest):
+            self.sent.append(request)
+            top = [self.chat_rows[101][0]]
+            read = t.PeerNotifySettings()
+            dialogs = [t.Dialog(m.peer_id, m.id, 0, 0, 2, 0, 0, 0, read) for m in top]
+            return t.messages.Dialogs(dialogs, top, [], USERS)
+        return await super().__call__(request, ordered, flood_sleep_threshold)
+
+
+@pytest.fixture
+def ask():
+    account = LiveFake()
+    mcp = MCPServer("x")
+    server.register(mcp, server.Telex([account], "http://x"))
+
+    async def ask(name, **args):
+        [part] = (await mcp.call_tool(name, args)).content
+        return json.loads(re.sub(r"⟦/?\w+⟧", "", part.text))
+
+    ask.account = account
+    return ask
+
+
+async def test_read_historical_log_first_uses_zero_rpcs_and_respects_live_and_safety(ask):
+    a = ask.account
+    first = await ask("read", chat="101", limit=10)
+    assert [m["id"] for m in first["messages"]] == list(range(60, 50, -1))
+    assert "older" in first
+    assert len([r for r in a.sent if isinstance(r, f.messages.GetHistoryRequest)]) == 1
+
+    # Historical pagination inside covered span uses 0 RPCs
+    a.sent.clear()
+    page = await ask("read", chat="101", before_id=58, limit=5)
+    assert [m["id"] for m in page["messages"]] == [57, 56, 55, 54, 53]
+    assert "older" in page
+    assert a.sent == []
+
+    # Forced live=True hits Telegram even when span covers the page
+    forced = await ask("read", chat="101", before_id=58, limit=5, live=True)
+    assert [m["id"] for m in forced["messages"]] == [57, 56, 55, 54, 53]
+    assert len([r for r in a.sent if isinstance(r, f.messages.GetHistoryRequest)]) == 1
+
+    # Deleted message excluded from log-first historical read, kept in local=True
+    a.gone([56], 101)
+    a.sent.clear()
+    after_del = await ask("read", chat="101", before_id=58, limit=4)
+    assert [m["id"] for m in after_del["messages"]] == [57, 55, 54, 53]
+    assert a.sent == []
+    local_view = await ask("read", chat="101", before_id=58, limit=4, local=True)
+    assert 56 in [m["id"] for m in local_view["messages"]]
+
+    # Own edit via act.edit syncs into log so log-first historical read sees new text
+    async def fake_edit(chat, mid, text, parse_mode=None):
+        m = message(mid, 101, text)
+        m.date = a.chat_rows[101][0].date
+        m.edit_date = a.chat_rows[101][0].date
+        return m
+
+    a.edit_message = fake_edit
+    await ask("act", action="edit", args={"chat": "101", "message_id": 57, "text": "edited 57"})
+    a.sent.clear()
+    after_edit = await ask("read", chat="101", before_id=58, limit=2)
+    assert after_edit["messages"][0]["text"] == "edited 57"
+    assert a.sent == []
+
+    # When offline or torn, falls back to Telegram (no silent stale data)
+    a._live_online = False
+    a.sent.clear()
+    await ask("read", chat="101", before_id=58, limit=4)
+    assert len([r for r in a.sent if isinstance(r, f.messages.GetHistoryRequest)]) == 1
+
+
+async def test_read_whole_chat_serves_dates_and_around_with_zero_rpcs(ask):
+    a = ask.account
+    await ask("read", chat="101", limit=100)
+    a.sent.clear()
+
+    r1 = await ask("read", chat="101", since="2026-12-14")
+    r2 = await ask("read", chat="101", around_id=30, limit=5)
+    r3 = await ask("read", chat="101", before_id=10, limit=3)
+    assert [m["id"] for m in r1["messages"]] == list(range(60, 51, -1))
+    assert "older" not in r1
+    assert [m["id"] for m in r2["messages"]] == [32, 31, 30, 29, 28]
+    assert [m["id"] for m in r3["messages"]] == [9, 8, 7]
+    assert a.sent == []
+
+
+async def test_chats_messages_uses_zero_history_rpcs_when_fresh(ask):
+    a = ask.account
+    await ask("read", chat="101", limit=20)
+    a.sent.clear()
+
+    res = await ask("chats", unread=True, messages=5)
+    assert res["chats"][0]["id"] == 101
+    assert [m["id"] for m in res["chats"][0]["messages"]] == [60, 59, 58, 57, 56]
+    assert res["chats"][0]["seen"] == 60
+    assert [r for r in a.sent if isinstance(r, f.messages.GetHistoryRequest)] == []
+
+
+@pytest.mark.parametrize(("low", "top", "expected"), [
+    (None, 60, None), (41, 0, None), (41, 61, None), (41, 60, True), (1, 0, False),
+])
+def test_recent_page_requires_a_known_top_for_partial_history(low, top, expected):
+    log = LiveFake().log
+    log.add([dict(chat_id=101, id=i, date=NOW.isoformat(), text="item") for i in range(41, 61)])
+    if low is not None:
+        log.span(101, low, 60)
+    rows, more = log.fresh_read(101, 20, 0, 0, 0, "", "", top)
+    if expected is None:
+        assert (rows, more) == (None, False)
+    else:
+        assert [r["id"] for r in rows] == list(range(60, 40, -1))
+        assert more is expected
+
+
+async def test_chats_asks_for_history_when_the_partial_page_is_short(ask):
+    await ask("read", chat="101", limit=10)
+    ask.account.sent.clear()
+    result = await ask("chats", unread=True, messages=5)
+    assert [m["id"] for m in result["chats"][0]["messages"]] == [60, 59, 58, 57, 56]
+    assert len([r for r in ask.account.sent if isinstance(r, f.messages.GetHistoryRequest)]) == 1
+
+
+async def test_search_parallel_or_skips_fresh_confirm_and_counts(ask):
+    a = ask.account
+    await ask("read", chat="101", limit=100)
+    await ask("read", chat="102", limit=10)
+    a.sent.clear()
+
+    # Parallel OR branches run concurrently
+    a.delay_search = 0.05
+    res = await ask("search", chat="101", query="msg 10 OR msg 20 OR msg 30")
+    assert a.max_concurrent_searches >= 2
+    assert {m["id"] for m in res["messages"]} >= {10, 20, 30}
+    # Fresh spanned log rows do not trigger extra GetMessagesRequest confirm RPCs
+    assert [r for r in a.sent if isinstance(r, f.messages.GetMessagesRequest)] == []
+
+    # Counts requires a filter, returns full aggregation in one call with zero RPCs
+    a.sent.clear()
+    with pytest.raises(Exception, match="give a query"):
+        await ask("search", counts=True, local=True)
+    counted = await ask("search", since="2026-12-01", counts=True, local=True)
+    assert counted["total"] == 65
+    assert [(c["id"], c["count"]) for c in counted["chats"]] == [(101, 60), (102, 5)]
+    assert a.sent == []
+
+    # Empty search hints about OR
+    a.delay_search = 0.0
+    empty = await ask("search", query="zzzznonexistentword")
+    assert "a OR b" in empty["note"]
+
+
+async def test_search_checks_gaps_and_rechecks_coverage_after_confirmation(ask):
+    a = ask.account
+    a.log.follow.remove(102)
+    a.log.add([{"chat_id": peer, "id": i, "from_id": peer, "text": "item",
+                "date": f"2026-12-0{i}T06:00:00+00:00"}
+               for peer, i in [(101, n) for n in range(1, 8)] + [(102, 5)]])
+    a.log.deleted([7], 101)
+    a.log.span(101, 1, 2)
+    a.log.span(101, 4, 5)
+    a.log.span(102, 1, 7)
+    checks = []
+
+    async def confirm(rows):
+        checks.append([(r["chat_id"], r["id"]) for r in rows])
+        a.log.db.execute("DELETE FROM spans WHERE peer_id=101 AND low=4")
+        return set()
+
+    a.confirm = confirm
+    found = await ask("search", since="2026-12-01")
+    assert checks == [[(101, 6), (102, 5), (101, 3)], [(101, 5), (101, 4)]]
+    assert [r["id"] for r in found["messages"]] == [7, 6, 5, 5, 4, 3, 2, 1]
+
+
+async def test_log_first_marks_voice_asked_strips_volatile_and_invalidates_on_skip(ask):
+    a = ask.account
+    await ask("read", chat="101", limit=100)
+    voice_row = {
+        "id": 55, "chat_id": 101, "date": "2026-12-14T06:00:00+00:00",
+        "from_id": 101, "from": "Маша Фёдорова", "media": "voice",
+        "not_played": True, "reactions": [{"emoji": "👍", "count": 1}],
+    }
+    a.log.add([voice_row], asked=False)
+    assert a.log.db.execute(
+        "SELECT media_status FROM transcripts WHERE peer_id=101 AND message_id=55"
+    ).fetchone()[0] == "pending"
+
+    a.sent.clear()
+    res = await ask("read", chat="101", before_id=57, limit=3)
+    assert a.sent == []
+    m55 = next(m for m in res["messages"] if m["id"] == 55)
+    assert "not_played" not in m55 and "reactions" not in m55
+    assert a.log.db.execute(
+        "SELECT media_status FROM transcripts WHERE peer_id=101 AND message_id=55"
+    ).fetchone()[0] == "asked"
+
+    # Skip makes trusted_log False even if chat re-enters follow without being re-read whole
+    a._lost(0)
+    a.torn.clear()
+    a.log.db.execute("DELETE FROM facts WHERE name GLOB 'skipped *'")
+    a.log.follow.add(101)
+    a.sent.clear()
+    await ask("read", chat="101", before_id=57, limit=3)
+    assert len([r for r in a.sent if isinstance(r, f.messages.GetHistoryRequest)]) == 1
+
+
+async def test_opus56_findings_spans_own_updates_counts_and_until(ask):
+    a = ask.account
+    # 1. Non-followed chat (e.g. channel) gets log.add only, never a span
+    a.record_top_page(-1009999, [{"id": 10, "chat_id": -1009999, "date": "2026-12-10T00:00:00+00:00", "text": "ch"}], True)
+    assert a.log.top_span(-1009999) is None
+
+    # 2. record_top_page does not write a span when stale deleted rows remain inside [low, high]
+    a.log.add([{"id": 55, "chat_id": 101, "date": "2026-12-14T00:00:00+00:00", "text": "ghost"}])
+    live_rows = [
+        {"id": 57, "chat_id": 101, "date": "2026-12-15T00:00:00+00:00", "text": "a"},
+        {"id": 54, "chat_id": 101, "date": "2026-12-13T00:00:00+00:00", "text": "b"},
+    ]
+    a.record_top_page(101, live_rows, True)
+    assert a.log.top_span(101) is None
+
+    # 3. _record_own logs Updates, InvitedUsers, and UpdateShortSentMessage
+    a.log.span(101, 1, 60)
+    own_msg = message(61, 101, "poll created")
+    own_msg.out = True
+    a._record_own(None, t.Updates([t.UpdateNewMessage(own_msg, 1, 1)], USERS, [], NOW, 0))
+    assert a.log.has(101, 61)
+    assert a.log.top_span(101) == (1, 61)
+    assert a.latest[101][1] == 61 and a.waits[101] is False
+    a._record_own(None, t.messages.InvitedUsers(t.Updates([], [], [], NOW, 0), []))
+    req = f.messages.SendMessageRequest(peer=t.InputPeerUser(101, 1), message="via short")
+    short = t.UpdateShortSentMessage(id=64, pts=2, pts_count=1, date=NOW, out=True)
+    a._record_own(req, short)
+    assert a.log.has(101, 64)
+    assert a.log.top_span(101) == (1, 64)
+    assert a.latest[101][1] == 64 and a.waits[101] is False
+
+    # 4. DELETE_METHODS are all real layer methods; readHistory keeps spans; deleteTopicHistory invalidates only target
+    assert server.DELETE_METHODS <= api.METHODS.keys()
+
+    async def fake_invoke(method, args, write=False):
+        return {"pts": 1}
+
+    a.invoke = fake_invoke
+    await ask("do", method="messages.readHistory", args={"peer": "101"})
+    assert a.log.top_span(101) == (1, 64)
+    a.log.span(102, 1, 5)
+    await ask("do", method="messages.deleteTopicHistory", args={"peer": "101", "top_msg_id": 1})
+    assert a.log.top_span(101) is None
+    assert a.log.top_span(102) == (1, 5)
+    # "me" resolves via get_input_entity (not prefix-matching a contact name)
+    a.log.span(7, 1, 10)
+    a.log.span(102, 1, 5)
+    await ask("do", method="messages.deleteSavedHistory", args={})
+    assert a.log.top_span(7) is None
+    assert a.log.top_span(102) == (1, 5)
+
+    # 5. counts shows "the owner" for both out=true and the older outgoing=true
+    a.log.add([
+        {"id": 62, "chat_id": 101, "date": "2026-12-16T01:00:00+00:00", "from_id": 7, "from": "Я", "out": True, "text": "mine1"},
+        {"id": 63, "chat_id": 101, "date": "2026-12-16T02:00:00+00:00", "from_id": 7, "from": "Я", "outgoing": True, "text": "mine2"},
+    ])
+    counted = await ask("search", chat="101", query="mine1 OR mine2", counts=True)
+    assert counted["chats"][0]["by_sender"] == {"the owner": 2}
+
+    # 6. bare until rejected for normal search, allowed for counts=True
+    with pytest.raises(Exception, match="give a query"):
+        await ask("search", until="2026-12-20")
+    until_counted = await ask("search", until="2026-12-20", counts=True)
+    assert until_counted["total"] >= 2
+
+
+def test_compact_act_manual_is_shorter_and_keeps_hints():
+    full = act.manual()
+    short = act.manual(compact=True)
+    assert len(short) < len(full)
+    for name in act.ACTIONS:
+        assert f"{name}(" in short
+    assert "join/create/profile" in short
+    assert "take the reaction back" in short
+    assert "makes it a quiz" in short

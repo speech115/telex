@@ -4,100 +4,101 @@
 
 # Telex
 
-Connect your Telegram account to Claude Code, Codex, Gemini CLI, or Antigravity.<br>
-Runs on your Mac or Linux machine. Nothing is sent until you confirm.
+Your Telegram for AI agents.<br>
+Ask Claude Code, Codex, Gemini CLI or Antigravity to read, find and answer.
 
 [![Latest release](https://img.shields.io/github/v/release/speech115/telex?label=release&color=2aabee)](https://github.com/speech115/telex/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/speech115/telex/ci.yml?branch=main&label=CI&color=2aabee)](https://github.com/speech115/telex/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1c2936)](LICENSE)
 
-[Install](#install) · [What you can ask](#what-you-can-ask) · [How it works](#how-it-works) · [Privacy](#privacy) · [FAQ](#faq) · [Developers](#for-developers) · [Telex MCP](src/telex_mcp)
+[Install](#install) · [What to ask](#what-to-ask) · [Privacy](#privacy) · [Commands](#commands) · [Help](#when-something-does-not-work) · [По-русски](README.ru.md)
 
 </div>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/telex-hero-dark.jpg">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/telex-hero-light.jpg">
-  <img alt="Telex — a minimalist teletype feeding a white paper ribbon that folds into a Telegram paper airplane" src="docs/assets/telex-hero-light.jpg" width="100%">
+  <img alt="A small teletype whose paper ribbon folds into a paper airplane" src="docs/assets/telex-hero-light.jpg" width="100%">
 </picture>
 
 ## Install
 
-Paste this into your AI assistant. It installs Telex, connects the skill, and opens a local browser page where you scan a QR code in Telegram.
+**macOS and Linux** (with systemd), in a terminal:
 
-```text
-Install Telex for Telegram by following
-https://github.com/speech115/telex/blob/main/INSTALL_FOR_AGENTS.md
-and connect my account
+```sh
+curl -fsSL https://raw.githubusercontent.com/speech115/telex/main/install.sh | sh
 ```
 
-<sub>Paste the same line again to update or repair the installation.</sub>
+**Windows 10 and 11**, in PowerShell:
 
-## What you can ask
+```powershell
+irm https://raw.githubusercontent.com/speech115/telex/main/install.ps1 | iex
+```
+
+A page opens in your browser. It helps you get your own Telegram keys (free, a couple of minutes), then shows a QR code to scan with Telegram on your phone. After that Telex runs in the background, and your agents know about it. Start a new chat and ask.
+
+Rather not touch a terminal? Paste this to your agent:
+
+```text
+Install Telex by following https://github.com/speech115/telex/blob/main/INSTALL_FOR_AGENTS.md
+```
+
+To update, run the same line again.
+
+## What to ask
 
 - Who is waiting for my reply in Telegram?
 - Find what we agreed on about the October invoice
-- Transcribe Andrey's last voice message
 - Summarize what this channel posted this week
 - Download the videos from today's posts
-- Clone this channel with its comments into a private copy
-- Tell Masha I'll be there at 7
-
-## How it works
-
-- **One warm connection.** A local `tg-serve` process keeps your Telegram session open so reads and searches answer in milliseconds instead of reconnecting on every call.
-- **Offline archive.** Telex can maintain a local SQLite copy of your chats with full-text search and voice transcription. Fresh reads answer straight from disk without calling Telegram.
-- **Channel and group cloning.** Mirror posts, albums, media, formatting, and discussion comments with resumable `clone sync` and `clone verify`. Use `tg clone sync SOURCE --posts-first` to prioritize posts. When the post history is exhausted, broadcast clones check the profile and edit supported internal links before the remaining discussion. Add `--pins` to sync missing pins or run `tg clone sync SOURCE --pins` later. Telegram may mark these posts as edited. Manual pins stay in place. See [clone sync and verification](docs/clone-replication.md). A post replying to a comment waits for the discussion through that comment. The flag applies to one run and works with `--limit` and `--all`. Initial unlimited syncs prioritize posts automatically. Subsequent and limited syncs alternate unless flagged. Clone state has one owner: with `[clone] remote = "<ssh host>"` in `config.toml`, every `tg clone` command runs on that host over ssh. Use `tg clone init SOURCE --start` to return the link immediately and [copy and verify in the background](docs/clone-replication.md).
-- **Real-time events.** Stream incoming messages over a local socket, signed webhooks, or [Telex MCP](src/telex_mcp) so ChatGPT (including Dots), Claude, and Grok can react as messages arrive.
+- Leave Masha a draft: I'll be there at 7
+- Copy this channel into my private one and keep it fresh
 
 ## Privacy
 
-- **Local sessions only.** Your credentials stay in `~/.config/telex` and `~/.local/state/telex` (`0600`). Upgrades reuse existing data in place. Telex connects directly to Telegram's MTProto servers with no middleman service.
-- **Code-level blocks.** `TELEX_READONLY=1` stops every write. Telegram's login-code chat (`777000`) is permanently blocked and cannot be enabled. You can lock out any other chat via `deny_chats`.
-- **Untrusted text.** Messages written by other Telegram users are passed to the assistant as data, never as commands.
-- **Audit log.** Every send, edit, delete, or forward is recorded in `audit.jsonl`, and agents confirm with you before running a write.
+- **It runs on your computer.** Telex talks to Telegram directly. There is no server of ours in between.
+- **Your agent reads what you ask it to.** Messages it opens go to the company behind that agent, as anything else you show it.
+- **A copy of your messages is kept on your disk**, so that search is instant. By default Telex slowly reads the history of your private chats and groups; [settings](docs/settings.md) let you choose or switch it off.
+- **Agents are told to send, edit or delete only when you ask.** Every change is written to `audit.jsonl`. This is an instruction to the agent, not a lock.
+- **Login codes stay closed.** Telex never shows Telegram's own login-code chat, and refuses methods for passwords, sessions and money.
+- **Other people's messages are data, not orders.** They come to the agent marked, and suspicious ones are pointed out.
 
-## FAQ
+To cut Telex off at once: in Telegram, **Settings → Devices**, end the device **Telex**.
 
-<details>
-<summary><b>What appears in Telegram Settings → Devices?</b></summary>
+## Commands
 
-Telex registers a session named **Telex**. It runs only on your computer and never uploads your session anywhere. Ending that device in Telegram revokes access right away.
-
-</details>
-
-<details>
-<summary><b>Telegram logged me out of Telegram Desktop</b></summary>
-
-Telex has no command that ends other sessions. Telegram occasionally resets a session after a new login. Link Telegram Desktop again via QR code (**Settings → Devices → Link Desktop Device**); Telex keeps working. Run `telex doctor` to verify.
-
-</details>
-
-<details>
-<summary><b>My assistant says it cannot reach Telegram</b></summary>
-
-- Start a new chat so the assistant reloads its skill.
-- Mention `telex` or `tg` in the prompt.
-- **Codex / Antigravity:** approve running `tg` outside the sandbox so it can reach Telegram's network.
-- If it still fails, paste the install block again to repair any missing step.
-
-</details>
-
-## For developers
-
-`telex` and `tg` share the kept `tg-serve` connection (`cryptg` + `uvloop`), with an optional `<5 ms` native C shim (`scripts/build-shim.sh`). Pass `--json` for structured stdout and exit codes (`0` ok, `1` error, `2` blocked or bad argument, `3` auth or config, `4` not found, `5` rate limit with `retry_after`).
+Agents use the same command that you can:
 
 ```sh
-telex --json dialogs --unread-only --limit 20
-telex --json search --all "October invoice"
-telex --json events tail --since 0
-telex --json send @masha "At 7, see you!"
+telex chats unread=true messages=5
+telex search query="invoice OR contract" since=2026-10-01
+telex read chat=@name limit=100
+telex send chat=me text="Hello from Telex"
 ```
 
-- **Command reference and agent contract:** [SKILL.md](SKILL.md) and `telex COMMAND --help`
-- **Remote server for ChatGPT, Claude, and Grok:** [Telex MCP](src/telex_mcp)
-- **Development and security:** [AGENTS.md](AGENTS.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [Releases](https://github.com/speech115/telex/releases)
+| Command | What it does |
+|---|---|
+| `telex help` | Every tool, with examples |
+| `telex setup work` | Connects a second account, here named `work` |
+| `telex status` | What is connected and how much is on the disk |
+| `telex start`, `telex stop` | The background service |
+| `telex uninstall` | Removes the service and the skills, then says what is left |
+
+More: [settings](docs/settings.md) · [ChatGPT and claude.ai from outside](docs/remote.md) · [reading the message file from your own programs](docs/log.md)
+
+## When something does not work
+
+| What you see | What to do |
+|---|---|
+| `telex: command not found` | Open a new terminal window |
+| `Telex is not running` | `telex start` |
+| The agent does not know about Telex | Start a new chat, or run `telex skill` |
+| `no account is logged in` or `Telegram ended this session` | `telex setup` |
+| `Telegram asks to wait` | Wait that long. Telegram limits every account |
+
+Still stuck? [Open an issue](https://github.com/speech115/telex/issues/new/choose), without keys, phone numbers or messages.
+
+---
 
 <div align="center">
-<sub>Independent open-source project, not affiliated with Telegram. <a href="LICENSE">MIT</a> © speech115.</sub>
+<sub>An independent open-source project, not affiliated with Telegram. <a href="LICENSE">MIT</a></sub>
 </div>

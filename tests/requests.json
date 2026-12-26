@@ -1,0 +1,656 @@
+{
+ "edit {\"chat\": \"@masha\", \"message_id\": 5, \"text\": \"новый\"}": {
+  "_": "EditMessageRequest",
+  "peer": {
+   "_": "InputPeerUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "id": 5,
+  "no_webpage": false,
+  "invert_media": null,
+  "message": "новый",
+  "media": null,
+  "reply_markup": null,
+  "entities": [],
+  "schedule_date": null,
+  "schedule_repeat_period": null,
+  "quick_reply_shortcut_id": null,
+  "rich_message": null
+ },
+ "delete {\"chat\": \"@masha\", \"message_id\": [5, 6]}": {
+  "_": "DeleteMessagesRequest",
+  "id": [
+   5,
+   6
+  ],
+  "revoke": true
+ },
+ "delete {\"chat\": \"@masha\", \"message_id\": 5, \"only_for_me\": true}": {
+  "_": "DeleteMessagesRequest",
+  "id": [
+   5
+  ],
+  "revoke": false
+ },
+ "delete {\"chat\": -1000000000500, \"message_id\": 5}": {
+  "_": "DeleteMessagesRequest",
+  "channel": {
+   "_": "InputChannel",
+   "channel_id": 500,
+   "access_hash": 4
+  },
+  "id": [
+   5
+  ]
+ },
+ "forward {\"chat\": \"@masha\", \"message_id\": 5, \"to\": -1000000000500, \"copy\": true}": {
+  "_": "ForwardMessagesRequest",
+  "from_peer": {
+   "_": "InputPeerUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "id": [
+   5
+  ],
+  "to_peer": {
+   "_": "InputPeerChannel",
+   "channel_id": 500,
+   "access_hash": 4
+  },
+  "silent": false,
+  "background": null,
+  "with_my_score": null,
+  "drop_author": true,
+  "drop_media_captions": null,
+  "noforwards": false,
+  "allow_paid_floodskip": false,
+  "from_ephemeral": null,
+  "top_msg_id": null,
+  "reply_to": null,
+  "schedule_date": null,
+  "schedule_repeat_period": null,
+  "send_as": null,
+  "quick_reply_shortcut": null,
+  "effect": null,
+  "video_timestamp": null,
+  "allow_paid_stars": null,
+  "suggested_post": null
+ },
+ "react {\"chat\": \"@masha\", \"message_id\": 5, \"emoji\": \"👍\"}": {
+  "_": "SendReactionRequest",
+  "peer": {
+   "_": "InputPeerUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "msg_id": 5,
+  "big": false,
+  "add_to_recent": null,
+  "reaction": [
+   {
+    "_": "ReactionEmoji",
+    "emoticon": "👍"
+   }
+  ]
+ },
+ "react {\"chat\": \"@masha\", \"message_id\": 5}": {
+  "_": "SendReactionRequest",
+  "peer": {
+   "_": "InputPeerUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "msg_id": 5,
+  "big": false,
+  "add_to_recent": null,
+  "reaction": []
+ },
+ "pin {\"chat\": \"@masha\", \"message_id\": 5, \"silent\": true}": {
+  "_": "UpdatePinnedMessageRequest",
+  "peer": {
+   "_": "InputPeerUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "id": 5,
+  "silent": true,
+  "unpin": null,
+  "pm_oneside": false
+ },
+ "unpin {\"chat\": \"@masha\", \"message_id\": 5}": {
+  "_": "UpdatePinnedMessageRequest",
+  "peer": {
+   "_": "InputPeerUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "id": 5,
+  "silent": null,
+  "unpin": true,
+  "pm_oneside": null
+ },
+ "vote {\"chat\": \"@masha\", \"message_id\": 5, \"answers\": [\"завтра\"]}": {
+  "_": "SendVoteRequest",
+  "peer": {
+   "_": "InputPeerUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "msg_id": 5,
+  "options": [
+   "b'\\n'"
+  ]
+ },
+ "vote {\"chat\": \"@masha\", \"message_id\": 5, \"answers\": [0]}": {
+  "_": "SendVoteRequest",
+  "peer": {
+   "_": "InputPeerUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "msg_id": 5,
+  "options": [
+   "b'\\t'"
+  ]
+ },
+ "mark_read {\"chat\": \"@masha\"}": {
+  "_": "ReadHistoryRequest",
+  "peer": {
+   "_": "InputPeerUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "max_id": 0
+ },
+ "mark_unread {\"chat\": \"@masha\"}": {
+  "_": "MarkDialogUnreadRequest",
+  "peer": {
+   "_": "InputDialogPeer",
+   "peer": {
+    "_": "InputPeerUser",
+    "user_id": 101,
+    "access_hash": 1
+   }
+  },
+  "unread": true,
+  "parent_peer": null
+ },
+ "mute {\"chat\": \"@masha\"}": {
+  "_": "UpdateNotifySettingsRequest",
+  "peer": {
+   "_": "InputNotifyPeer",
+   "peer": {
+    "_": "InputPeerUser",
+    "user_id": 101,
+    "access_hash": 1
+   }
+  },
+  "settings": {
+   "_": "InputPeerNotifySettings",
+   "show_previews": null,
+   "silent": null,
+   "mute_until": "2038-01-19 03:14:07+00:00",
+   "sound": null,
+   "stories_muted": null,
+   "stories_hide_sender": null,
+   "stories_sound": null
+  }
+ },
+ "unmute {\"chat\": \"@masha\"}": {
+  "_": "UpdateNotifySettingsRequest",
+  "peer": {
+   "_": "InputNotifyPeer",
+   "peer": {
+    "_": "InputPeerUser",
+    "user_id": 101,
+    "access_hash": 1
+   }
+  },
+  "settings": {
+   "_": "InputPeerNotifySettings",
+   "show_previews": null,
+   "silent": null,
+   "mute_until": "1970-01-01 00:00:00+00:00",
+   "sound": null,
+   "stories_muted": null,
+   "stories_hide_sender": null,
+   "stories_sound": null
+  }
+ },
+ "pin_chat {\"chat\": \"@masha\"}": {
+  "_": "ToggleDialogPinRequest",
+  "peer": {
+   "_": "InputDialogPeer",
+   "peer": {
+    "_": "InputPeerUser",
+    "user_id": 101,
+    "access_hash": 1
+   }
+  },
+  "pinned": true
+ },
+ "archive {\"chat\": \"@masha\", \"on\": false}": {
+  "_": "EditPeerFoldersRequest",
+  "folder_peers": [
+   {
+    "_": "InputFolderPeer",
+    "peer": {
+     "_": "InputPeerUser",
+     "user_id": 101,
+     "access_hash": 1
+    },
+    "folder_id": 0
+   }
+  ]
+ },
+ "join {\"link\": \"https://t.me/+AbCdEf123456\"}": {
+  "_": "ImportChatInviteRequest",
+  "hash": "AbCdEf123456"
+ },
+ "leave {\"chat\": -1000000000500}": {
+  "_": "LeaveChannelRequest",
+  "channel": {
+   "_": "InputChannel",
+   "channel_id": 500,
+   "access_hash": 4
+  }
+ },
+ "create {\"title\": \"Новый\"}": {
+  "_": "CreateChannelRequest",
+  "title": "Новый",
+  "about": "",
+  "broadcast": true,
+  "megagroup": false,
+  "for_import": null,
+  "forum": null,
+  "geo_point": null,
+  "address": null,
+  "ttl_period": null
+ },
+ "create {\"title\": \"Г\", \"kind\": \"supergroup\"}": {
+  "_": "CreateChannelRequest",
+  "title": "Г",
+  "about": "",
+  "broadcast": false,
+  "megagroup": true,
+  "for_import": null,
+  "forum": null,
+  "geo_point": null,
+  "address": null,
+  "ttl_period": null
+ },
+ "rename {\"chat\": -1000000000500, \"title\": \"Имя\"}": {
+  "_": "EditTitleRequest",
+  "channel": {
+   "_": "InputChannel",
+   "channel_id": 500,
+   "access_hash": 4
+  },
+  "title": "Имя"
+ },
+ "rename {\"chat\": -300, \"title\": \"Имя\"}": {
+  "_": "EditChatTitleRequest",
+  "chat_id": 300,
+  "title": "Имя"
+ },
+ "rename {\"chat\": -1000000000500, \"about\": \"\"}": {
+  "_": "EditChatAboutRequest",
+  "peer": {
+   "_": "InputPeerChannel",
+   "channel_id": 500,
+   "access_hash": 4
+  },
+  "about": ""
+ },
+ "invite {\"chat\": -1000000000500, \"uses\": 3}": {
+  "_": "ExportChatInviteRequest",
+  "peer": {
+   "_": "InputPeerChannel",
+   "channel_id": 500,
+   "access_hash": 4
+  },
+  "legacy_revoke_permanent": null,
+  "request_needed": false,
+  "expire_date": null,
+  "usage_limit": 3,
+  "title": null,
+  "subscription_pricing": null
+ },
+ "add {\"chat\": -1000000000500, \"users\": [\"@masha\"]}": {
+  "_": "InviteToChannelRequest",
+  "channel": {
+   "_": "InputChannel",
+   "channel_id": 500,
+   "access_hash": 4
+  },
+  "users": [
+   {
+    "_": "InputUser",
+    "user_id": 101,
+    "access_hash": 1
+   }
+  ]
+ },
+ "add {\"chat\": -300, \"users\": \"@masha\"}": {
+  "_": "AddChatUserRequest",
+  "chat_id": 300,
+  "user_id": {
+   "_": "InputUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "fwd_limit": 100
+ },
+ "ban {\"chat\": -1000000000500, \"user\": \"@masha\"}": {
+  "_": "EditBannedRequest",
+  "channel": {
+   "_": "InputChannel",
+   "channel_id": 500,
+   "access_hash": 4
+  },
+  "participant": {
+   "_": "InputPeerUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "banned_rights": {
+   "_": "ChatBannedRights",
+   "until_date": null,
+   "view_messages": true,
+   "send_messages": false,
+   "send_media": false,
+   "send_stickers": false,
+   "send_gifs": false,
+   "send_games": false,
+   "send_inline": false,
+   "embed_links": false,
+   "send_polls": false,
+   "change_info": false,
+   "invite_users": false,
+   "pin_messages": false,
+   "manage_topics": null,
+   "send_photos": null,
+   "send_videos": null,
+   "send_roundvideos": null,
+   "send_audios": null,
+   "send_voices": null,
+   "send_docs": null,
+   "send_plain": null,
+   "edit_rank": null,
+   "send_reactions": null,
+   "manage_linked_peers": null
+  }
+ },
+ "unban {\"chat\": -1000000000500, \"user\": \"@masha\"}": {
+  "_": "EditBannedRequest",
+  "channel": {
+   "_": "InputChannel",
+   "channel_id": 500,
+   "access_hash": 4
+  },
+  "participant": {
+   "_": "InputPeerUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "banned_rights": {
+   "_": "ChatBannedRights",
+   "until_date": null,
+   "view_messages": false,
+   "send_messages": false,
+   "send_media": false,
+   "send_stickers": false,
+   "send_gifs": false,
+   "send_games": false,
+   "send_inline": false,
+   "embed_links": false,
+   "send_polls": false,
+   "change_info": false,
+   "invite_users": false,
+   "pin_messages": false,
+   "manage_topics": null,
+   "send_photos": null,
+   "send_videos": null,
+   "send_roundvideos": null,
+   "send_audios": null,
+   "send_voices": null,
+   "send_docs": null,
+   "send_plain": null,
+   "edit_rank": null,
+   "send_reactions": null,
+   "manage_linked_peers": null
+  }
+ },
+ "admin {\"chat\": -300, \"user\": \"@masha\", \"rights\": \"none\"}": {
+  "_": "EditChatAdminRequest",
+  "chat_id": 300,
+  "user_id": {
+   "_": "InputUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "is_admin": false
+ },
+ "admin {\"chat\": -1000000000500, \"user\": \"@masha\", \"rights\": [\"pin_messages\"], \"title\": \"редактор\"}": {
+  "_": "EditAdminRequest",
+  "channel": {
+   "_": "InputChannel",
+   "channel_id": 500,
+   "access_hash": 4
+  },
+  "user_id": {
+   "_": "InputUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "admin_rights": {
+   "_": "ChatAdminRights",
+   "change_info": null,
+   "post_messages": null,
+   "edit_messages": null,
+   "delete_messages": null,
+   "ban_users": null,
+   "invite_users": null,
+   "pin_messages": true,
+   "add_admins": null,
+   "anonymous": null,
+   "manage_call": null,
+   "other": null,
+   "manage_topics": null,
+   "post_stories": null,
+   "edit_stories": null,
+   "delete_stories": null,
+   "manage_direct_messages": null,
+   "manage_ranks": null,
+   "manage_linked_peers": null,
+   "manage_welcome_messages": null
+  },
+  "rank": "редактор"
+ },
+ "answer_request {\"chat\": -1000000000500, \"user\": \"@masha\", \"approve\": true}": {
+  "_": "HideChatJoinRequestRequest",
+  "peer": {
+   "_": "InputPeerChannel",
+   "channel_id": 500,
+   "access_hash": 4
+  },
+  "user_id": {
+   "_": "InputUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "approved": true
+ },
+ "revoke_invite {\"chat\": -1000000000500, \"link\": \"https://t.me/+x\"}": {
+  "_": "EditExportedChatInviteRequest",
+  "peer": {
+   "_": "InputPeerChannel",
+   "channel_id": 500,
+   "access_hash": 4
+  },
+  "link": "https://t.me/+x",
+  "revoked": true,
+  "expire_date": null,
+  "usage_limit": null,
+  "request_needed": null,
+  "title": null
+ },
+ "profile {\"about\": \"о себе\"}": {
+  "_": "UpdateProfileRequest",
+  "first_name": null,
+  "last_name": null,
+  "about": "о себе"
+ },
+ "profile {\"username\": \"@new\"}": {
+  "_": "UpdateUsernameRequest",
+  "username": "new"
+ },
+ "new_poll {\"chat\": \"@masha\", \"question\": \"?\", \"answers\": [\"а\", \"б\"], \"correct\": 1}": {
+  "_": "SendMediaRequest",
+  "peer": {
+   "_": "InputPeerUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "media": {
+   "_": "InputMediaPoll",
+   "poll": {
+    "_": "Poll",
+    "id": 0,
+    "question": {
+     "_": "TextWithEntities",
+     "text": "?",
+     "entities": []
+    },
+    "answers": [
+     {
+      "_": "PollAnswer",
+      "text": {
+       "_": "TextWithEntities",
+       "text": "а",
+       "entities": []
+      },
+      "option": "b'\\x00'",
+      "media": null,
+      "added_by": null,
+      "date": null
+     },
+     {
+      "_": "PollAnswer",
+      "text": {
+       "_": "TextWithEntities",
+       "text": "б",
+       "entities": []
+      },
+      "option": "b'\\x01'",
+      "media": null,
+      "added_by": null,
+      "date": null
+     }
+    ],
+    "hash": 0,
+    "closed": null,
+    "public_voters": false,
+    "multiple_choice": false,
+    "quiz": true,
+    "open_answers": null,
+    "revoting_disabled": null,
+    "shuffle_answers": null,
+    "hide_results_until_close": null,
+    "creator": null,
+    "subscribers_only": null,
+    "close_period": null,
+    "close_date": null,
+    "countries_iso2": []
+   },
+   "correct_answers": [
+    1
+   ],
+   "attached_media": null,
+   "solution": null,
+   "solution_entities": [],
+   "solution_media": null
+  },
+  "message": "",
+  "silent": null,
+  "background": null,
+  "clear_draft": false,
+  "noforwards": null,
+  "update_stickersets_order": null,
+  "invert_media": null,
+  "allow_paid_floodskip": null,
+  "reply_to": null,
+  "reply_markup": null,
+  "entities": [],
+  "schedule_date": null,
+  "schedule_repeat_period": null,
+  "send_as": null,
+  "quick_reply_shortcut": null,
+  "effect": null,
+  "allow_paid_stars": null,
+  "suggested_post": null
+ },
+ "mute {\"chat\": \"@masha\", \"until\": \"2027-01-01T04:00+04:00\"}": {
+  "_": "UpdateNotifySettingsRequest",
+  "peer": {
+   "_": "InputNotifyPeer",
+   "peer": {
+    "_": "InputPeerUser",
+    "user_id": 101,
+    "access_hash": 1
+   }
+  },
+  "settings": {
+   "_": "InputPeerNotifySettings",
+   "show_previews": null,
+   "silent": null,
+   "mute_until": "2027-01-01 04:00:00+04:00",
+   "sound": null,
+   "stories_muted": null,
+   "stories_hide_sender": null,
+   "stories_sound": null
+  }
+ },
+ "ban {\"chat\": -1000000000500, \"user\": \"@masha\", \"until\": \"2027-01-01T04:00+04:00\"}": {
+  "_": "EditBannedRequest",
+  "channel": {
+   "_": "InputChannel",
+   "channel_id": 500,
+   "access_hash": 4
+  },
+  "participant": {
+   "_": "InputPeerUser",
+   "user_id": 101,
+   "access_hash": 1
+  },
+  "banned_rights": {
+   "_": "ChatBannedRights",
+   "until_date": "2027-01-01 04:00:00+04:00",
+   "view_messages": true,
+   "send_messages": false,
+   "send_media": false,
+   "send_stickers": false,
+   "send_gifs": false,
+   "send_games": false,
+   "send_inline": false,
+   "embed_links": false,
+   "send_polls": false,
+   "change_info": false,
+   "invite_users": false,
+   "pin_messages": false,
+   "manage_topics": null,
+   "send_photos": null,
+   "send_videos": null,
+   "send_roundvideos": null,
+   "send_audios": null,
+   "send_voices": null,
+   "send_docs": null,
+   "send_plain": null,
+   "edit_rank": null,
+   "send_reactions": null,
+   "manage_linked_peers": null
+  }
+ }
+}

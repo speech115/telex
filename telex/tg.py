@@ -1,0 +1,1204 @@
+import asyncio
+import base64
+import contextlib
+import json
+import os
+import re
+import secrets
+import sqlite3
+import sys
+import time
+import unicodedata
+from contextvars import ContextVar
+from datetime import UTC, datetime, timedelta
+from enum import Enum
+from importlib.metadata import version
+from pathlib import Path
+
+from telethon import TelegramClient, errors, events, utils
+from telethon._updates import MessageBox
+from telethon._updates.messagebox import ENTRY_ACCOUNT
+from telethon.network import ConnectionTcpFull
+from telethon.tl import custom, functions, types
+
+from . import api, call
+from .memory import PICTURE, ROW_OF_PLACE, Memory, first_place
+from .view import CLOSED, brief, sort
+
+SCHEMA = """
+PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, peer_id INTEGER,
+  message_id INTEGER, date TEXT, from_id INTEGER, text TEXT, edited_at TEXT,
+  deleted_at TEXT, payload TEXT, seq INTEGER, came INTEGER, UNIQUE(peer_id, message_id));
+CREATE INDEX IF NOT EXISTS by_message ON messages(message_id);
+CREATE TABLE IF NOT EXISTS owner(id INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS revisions(peer_id INTEGER, message_id INTEGER, edited_at TEXT,
+  payload TEXT, recorded_at TEXT, UNIQUE(peer_id, message_id, edited_at, payload));
+CREATE TABLE IF NOT EXISTS tombstones(peer_id INTEGER, message_id INTEGER, deleted_at TEXT,
+  PRIMARY KEY(peer_id, message_id));
+CREATE TABLE IF NOT EXISTS transcripts(peer_id INTEGER, message_id INTEGER, text TEXT,
+  model TEXT, model_version TEXT, status TEXT, attempts INTEGER, updated_at TEXT,
+  media_path TEXT, media_kind TEXT, media_attempts INTEGER, media_status TEXT,
+  last_error TEXT, PRIMARY KEY(peer_id, message_id));
+CREATE TABLE IF NOT EXISTS voice_retry(peer_id INTEGER, message_id INTEGER, retry_at REAL, failures INTEGER,
+  PRIMARY KEY(peer_id, message_id)) WITHOUT ROWID;
+"""
+SPOKEN = ("voice", "video_note")
+VOLATILE = ("reactions", "views", "forwards", "comments", "not_played")
+ATTEMPTS = 5
+PIECE, LANES = 512 * 1024, 4
+BIG = 10 * 1024 * 1024  # above it only saveBigFilePart is taken: https://core.telegram.org/api/files#uploading-files
+STUBBORN = 5
+WAITS = errors.FloodWaitError | errors.FloodPremiumWaitError
+ALL_CHATS = 0
+FILES = Path(call.STATE) / "files"
+
+
+def norm(text: str) -> str:
+    whole = unicodedata.normalize("NFC", text)  # an accent written as a sign of its own is not a gap
+    return re.sub(r"[\W_]+", " ", whole.casefold().replace("ё", "е")).strip()
+
+
+def same(asked: str, name: str) -> bool:
+    asked, name = (" ".join(unicodedata.normalize("NFC", x).casefold().replace("ё", "е").split()) for x in (asked, name))
+    return asked == name
+
+
+def addresses(entity) -> set[str]:
+    names = [getattr(entity, "username", None), getattr(entity, "phone", None)]
+    names += [u.username for u in getattr(entity, "usernames", None) or [] if u.active]
+    return {n.lower() for n in names if n}
+
+
+class Line(ConnectionTcpFull):
+    """A server that takes the line and drops it at once would be dialled a hundred times a second."""
+
+    PAUSES = (0, 0, 0.1, 0.5, 1, 2, 5)
+    dialled, quick = -99.0, 0
+
+    @classmethod
+    def of_one(cls) -> type:
+        return type("Line", (cls,), {})
+
+    async def connect(self, timeout=None, ssl=None):
+        mine = type(self)
+        mine.quick = min(mine.quick + 1, len(self.PAUSES) - 1) if time.monotonic() - mine.dialled < 10 else 0
+        await asyncio.sleep(self.PAUSES[mine.quick])
+        mine.dialled = time.monotonic()
+        await super().connect(timeout, ssl)
+
+
+class News(MessageBox):
+    """Telethon moves its place forward and only then looks at what it had missed, so it takes
+    the corrections and deletions among it for old ones and drops them. Here they are kept."""
+
+    lost = staticmethod(lambda channel: None)
+
+    KEPT = (types.UpdateEditMessage, types.UpdateDeleteMessages,
+            types.UpdateEditChannelMessage, types.UpdateDeleteChannelMessages)  # fmt: skip
+
+    def kept(self, diff, result):
+        updates, *who = result
+        dropped = [u for u in getattr(diff, "other_updates", ()) if isinstance(u, self.KEPT)
+                   and not any(u is x for x in updates)]  # fmt: skip
+        return [*updates, *dropped], *who
+
+    def try_begin_get_diff(self, entry, reason):
+        if isinstance(entry, int) and entry not in self.map:  # nothing to count from: Telethon lets it go in silence
+            self.lost(entry)
+        super().try_begin_get_diff(entry, reason)
+
+    def get_channel_difference(self, hashes):
+        known = set(self.map) if self.getting_diff_for else ()
+        asked = super().get_channel_difference(hashes)
+        for entry in known - self.map.keys() if known else ():
+            self.lost(entry)
+        return asked
+
+    def apply_difference(self, diff, hashes):
+        if isinstance(diff, types.updates.DifferenceTooLong):
+            self.lost(ALL_CHATS)
+        return self.kept(diff, super().apply_difference(diff, hashes))
+
+    def apply_channel_difference(self, request, diff, hashes):
+        if isinstance(diff, types.updates.ChannelDifferenceTooLong):
+            self.lost(request.channel.channel_id)
+        return self.kept(diff, super().apply_channel_difference(request, diff, hashes))
+
+
+PICKED: ContextVar[list | None] = ContextVar("picked", default=None)
+Errand = Enum("Errand", "UNKNOWN READ CHANGE BACKGROUND")
+ERRAND: ContextVar[Errand] = ContextVar("errand", default=Errand.UNKNOWN)
+VOICE_PARTS = ContextVar("voice_parts", default=None)
+
+
+class Log(Memory):
+    def __init__(self, path: Path | str):
+        self.db = sqlite3.connect(path, uri=True)
+        self.db.executescript(SCHEMA)
+        self.prepare(norm)
+
+    def add(self, rows: list[dict], *, asked: bool = False, live: bool = False) -> None:
+        with self.db:
+            self.put(rows, asked=asked, live=live)
+            if live:
+                [self.grown(m["chat_id"], m["id"]) for m in rows]
+
+    def put(self, rows: list[dict], *, asked: bool = False, live: bool = False) -> None:
+        touched = []
+        for m in rows:
+            key = (m["chat_id"], m["id"])
+            old = self.db.execute("SELECT id, text, edited_at, payload FROM messages "
+                                  "WHERE peer_id=? AND message_id=?", key).fetchone()  # fmt: skip
+            text, payload = m.get("text", ""), json.dumps(m, ensure_ascii=False)
+            if not old:
+                n, recent = self.tick(), millis(m["date"]) >= self.begun
+                came = n if recent else 0 if live and m.get("edited") else n if live else -n
+                touched += self.db.execute(
+                    "INSERT INTO messages(peer_id, message_id, date, from_id, text, edited_at, payload, seq, came) "
+                    "VALUES(?,?,?,?,?,?,?,?,?) RETURNING id",
+                    (*key, m["date"], m.get("from_id"), text, m.get("edited"), payload, n, came)).fetchone()  # fmt: skip
+            elif old[3] != payload and millis(old[2]) <= millis(m.get("edited")):
+                reworded = (old[1] or "") != text
+                if reworded:
+                    self.db.execute("INSERT OR IGNORE INTO revisions VALUES(?,?,?,?,datetime('now'))",
+                                    (*key, old[2] or "", old[3]))  # fmt: skip
+                self.db.execute("UPDATE messages SET text=?, edited_at=?, payload=? WHERE id=?",
+                                (text, m.get("edited"), payload, old[0]))  # fmt: skip
+                if old[2] != m.get("edited"):
+                    self.db.execute("DELETE FROM pictures WHERE peer_id=? AND message_id=?", key)
+                if reworded or old[2] != m.get("edited"):
+                    self.bump(old[:1], quiet=millis(m.get("edited") or m["date"]) < self.begun)
+                touched.append(old[0])
+            if m.get("media") in SPOKEN:
+                self.db.execute("INSERT OR IGNORE INTO transcripts(peer_id, message_id, status, attempts, updated_at, "
+                                "media_kind, media_attempts, media_status) "
+                                "VALUES(?,?,'pending',0,datetime('now'),?,0,'pending')", (*key, m["media"]))  # fmt: skip
+                if asked:
+                    self.db.execute("UPDATE transcripts SET media_status='asked' WHERE peer_id=? AND message_id=?", key)
+        self.index(touched)
+
+    def has(self, chat_id: int, id: int) -> bool:
+        return bool(self.db.execute(
+            "SELECT 1 FROM messages WHERE peer_id=? AND message_id=?", (chat_id, id)).fetchone())
+
+    def own(self, me: int) -> None:
+        with self.db:
+            if (known := self.owner()) not in (None, me):
+                raise api.Refused(f"its log belongs to another Telegram user, {known}")
+            self.db.execute("INSERT OR IGNORE INTO owner VALUES(?)", (me,))
+            self.index([i for (i,) in self.db.execute(
+                "UPDATE messages SET from_id=? WHERE from_id IS NULL AND peer_id>0 "
+                "AND coalesce(json_extract(payload, '$.out', '$.outgoing'), '') LIKE '%true%' RETURNING id",
+                (me,),
+            ).fetchall()])  # fmt: skip
+
+    def owner(self) -> int | None:
+        return (self.db.execute("SELECT id FROM owner").fetchone() or [None])[0]
+
+    def missing(self, rows: list[dict]) -> list[dict]:
+        if not rows:
+            return []
+        keys = [(m["chat_id"], m["id"]) for m in rows]
+        return [rows[i] for (i,) in self.db.execute(
+            "SELECT key FROM json_each(?) AS pair WHERE NOT EXISTS ("
+            "SELECT 1 FROM messages WHERE peer_id=pair.value->>0 AND message_id=pair.value->>1) ORDER BY key",
+            (json.dumps(keys),),
+        )]
+
+    def last_word_theirs(self) -> list[int]:
+        return [peer for (peer,) in self.db.execute(
+            "SELECT m.peer_id FROM (SELECT DISTINCT peer_id FROM messages WHERE peer_id>0) p "
+            "JOIN messages m ON m.id=(SELECT id FROM messages x WHERE x.peer_id=p.peer_id "
+            "AND x.deleted_at IS NULL ORDER BY x.message_id DESC LIMIT 1) "
+            "WHERE m.from_id=m.peer_id AND m.peer_id<>? ORDER BY m.date DESC", (api.SERVICE_PEER,)
+        )]  # fmt: skip
+
+    def unheard(self, limit: int, *, for_worker: bool = False, since: str = "") -> list[tuple[int, int]]:
+        eligible = (
+            "SELECT t.peer_id, t.message_id FROM transcripts t JOIN messages m "
+            "USING(peer_id, message_id) LEFT JOIN voice_retry r USING(peer_id, message_id) "
+            "WHERE t.status IN ('pending', 'retryable') AND (NOT ? OR r.retry_at IS NULL OR r.retry_at<=?) "
+            "AND t.attempts < ? AND (t.peer_id > -1000000000000 OR t.media_status='asked') "
+            "AND m.date>=? "
+        )
+        params = for_worker, time.time(), ATTEMPTS, since
+        order = "r.retry_at IS NOT NULL, r.retry_at, m.date DESC" if for_worker else "m.date DESC"
+        rows = self.db.execute(eligible + f"ORDER BY {order} LIMIT ?", (*params, limit)).fetchall()
+        if for_worker and len(rows) == limit and limit > 1:
+            oldest = self.db.execute(
+                eligible + "ORDER BY coalesce(r.retry_at, unixepoch(t.updated_at), 0), t.rowid LIMIT 1", params
+            ).fetchone()
+            if oldest in rows:
+                rows.remove(oldest)
+            rows = [oldest, *rows[:limit - 1]]
+        return rows
+
+    def defer_voice(self, key: tuple[int, int], delay: float, wait: int = 0) -> None:
+        now = time.time()
+        with self.db:
+            self.db.execute(
+                "INSERT INTO voice_retry VALUES(?,?,?,1) ON CONFLICT(peer_id,message_id) DO UPDATE SET "
+                "retry_at=max(excluded.retry_at, ? + ? * (1 << min(failures, 4))), failures=failures+1",
+                (*key, now + max(delay, wait), now, delay),
+            )
+            if wait:
+                self.db.execute("INSERT OR REPLACE INTO facts VALUES('voice_wait',?)", (now + wait,))
+
+    def heard(self, key: tuple[int, int], text: str, model: str) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM voice_retry WHERE peer_id=? AND message_id=?", key)
+            self.db.execute(
+                "UPDATE transcripts SET text=?, model=?, status='done', last_error=NULL, "
+                "updated_at=datetime('now') WHERE peer_id=? AND message_id=?",
+                (text, model, *key),
+            )
+            self.found_out(key)
+
+    def found_out(self, key: tuple[int, int]) -> None:
+        ids = self.db.execute("SELECT id FROM messages WHERE peer_id=? AND message_id=?", key).fetchone() or ()
+        self.bump(ids, quiet=True)
+        self.index(ids)
+
+    def misheard(self, key: tuple[int, int], error: str, *, final: bool) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM voice_retry WHERE peer_id=? AND message_id=?", key)
+            self.db.execute(
+                "UPDATE transcripts SET attempts=attempts+1, last_error=?, "
+                "updated_at=datetime('now'), status=CASE WHEN ? OR attempts+1>=? "
+                "THEN 'no_transcript' ELSE 'retryable' END WHERE peer_id=? AND message_id=?",
+                (error, final, ATTEMPTS, *key),
+            )
+
+    def deleted(self, ids: list[int], chat_id: int | None, *, quiet: bool = False) -> None:
+        # Outside channels Telegram names only the ids, which are unique per account.
+        where = "peer_id = ?1" if chat_id else "peer_id > -1000000000000 AND ?1 IS NULL"
+        sql = (f"UPDATE messages SET deleted_at=datetime('now') WHERE {where} AND message_id=?2 "
+               "AND deleted_at IS NULL RETURNING id")  # fmt: skip
+        with self.db:
+            for i in ids:
+                found = [row for (row,) in self.db.execute(sql, (chat_id, i)).fetchall()]
+                self.bump(found, quiet=quiet)
+                if not found:
+                    self.db.execute("INSERT OR IGNORE INTO tombstones VALUES(?,?,datetime('now'))", (chat_id or 0, i))
+
+    def voiced(self, rows: list[dict]) -> list[dict]:
+        media = [m for m in rows if m.get("media")]
+        if not media:
+            return rows
+        keys = [(m["chat_id"], m["id"]) for m in media]
+        for i, transcript, picture in self.db.execute(
+            "WITH m AS (SELECT key, value->>0 AS peer_id, value->>1 AS message_id FROM json_each(?)) "
+            f"SELECT m.key, t.text, {PICTURE} FROM m LEFT JOIN transcripts t USING(peer_id, message_id)",
+            (json.dumps(keys),),
+        ):
+            if transcript:
+                media[i]["transcript"] = transcript
+            if picture:
+                media[i]["picture_text"] = picture
+        return rows
+
+    def read(self, chat_id: int, limit: int, before: int = 0, after: int = 0,
+             since: str = "", until: str = "", *, live_only: bool = False) -> list[dict]:  # fmt: skip
+        limits = {"m.message_id<?": before, "m.message_id>?": after,
+                  "m.date>=?": since, "m.date<?": until}  # fmt: skip
+        limits = {rule: value for rule, value in limits.items() if value}
+        alive = " AND m.deleted_at IS NULL" if live_only else ""
+        rows = self.db.execute(
+            f"SELECT m.peer_id, m.from_id, m.payload, m.deleted_at, t.text, {PICTURE} FROM messages m "
+            "LEFT JOIN transcripts t USING(peer_id, message_id) "
+            f"WHERE m.peer_id=? AND m.peer_id<>{api.SERVICE_PEER}{alive}"
+            + "".join(f" AND {rule}" for rule in limits)
+            + " ORDER BY m.message_id DESC LIMIT ?", (chat_id, *limits.values(), limit)
+        ).fetchall()  # fmt: skip
+        return [recall(*row) for row in rows]
+
+    def mark_asked(self, rows: list[dict]) -> None:
+        keys = [(m["chat_id"], m["id"]) for m in rows if m.get("media") in SPOKEN]
+        if keys:
+            with self.db:
+                self.db.executemany(
+                    "UPDATE transcripts SET media_status='asked' WHERE peer_id=? AND message_id=? "
+                    "AND media_status<>'asked'", keys,
+                )
+
+    def after(self, chat_id: int, id: int, limit: int, since: str = "", until: str = "",
+              *, live_only: bool = False) -> list[dict]:  # fmt: skip
+        limits = {"date>=?": since, "date<?": until}
+        limits = {rule: value for rule, value in limits.items() if value}
+        alive = " AND deleted_at IS NULL" if live_only else ""
+        found = self.db.execute(
+            f"SELECT max(message_id) FROM (SELECT message_id FROM messages WHERE peer_id=?{alive} "
+            "AND message_id>?"
+            + "".join(f" AND {rule}" for rule in limits)
+            + " ORDER BY message_id LIMIT ?)", (chat_id, id, *limits.values(), limit)
+        ).fetchone()[0]  # fmt: skip
+        return self.read(chat_id, limit, found + 1, id, since, until, live_only=live_only) if found else []
+
+    @staticmethod
+    def _clean_live(rows: list[dict]) -> list[dict] | None:
+        if any(r.get("media") == "poll" for r in rows):
+            return None
+        return [{k: v for k, v in r.items() if k not in VOLATILE} for r in rows]
+
+    def fresh_read(self, chat_id: int, limit: int, before: int, after: int, around: int,
+                   since: str, until: str, top_id: int) -> tuple[list[dict] | None, bool]:  # fmt: skip
+        top = self.top_span(chat_id)
+        if self.whole_span(top, top_id):
+            if around:
+                newer = limit // 2
+                rows = self.read(chat_id, limit - newer, around + 1, after, since, until, live_only=True)
+                head = self.after(chat_id, max(around, after), newer, since, until, live_only=True)
+                cleaned = self._clean_live(head + rows)
+                return (cleaned, False) if cleaned is not None else (None, False)
+            rows = self.read(chat_id, limit + 1, before, after, since, until, live_only=True)
+            cleaned = self._clean_live(rows[:limit])
+            return (cleaned, len(rows) > limit) if cleaned is not None else (None, False)
+        if after or around or since or until:
+            return None, False
+        if not before:
+            if not top or top[1] < top_id or (top_id == 0 and top[0] > 1):
+                return None, False
+            low = top[0]
+            rows = self.read(chat_id, limit + 1, live_only=True)
+            if len(rows) >= limit and rows[limit - 1]["id"] >= low:
+                cleaned = self._clean_live(rows[:limit])
+                return (cleaned, True) if cleaned is not None else (None, False)
+            return None, False
+        span = self.span_containing(chat_id, before - 1)
+        if not span:
+            return None, False
+        low = span[0]
+        rows = self.read(chat_id, limit + 1, before=before, live_only=True)
+        if low == 1:
+            cleaned = self._clean_live(rows[:limit])
+            return (cleaned, len(rows) > limit) if cleaned is not None else (None, False)
+        if len(rows) >= limit and rows[limit - 1]["id"] >= low:
+            cleaned = self._clean_live(rows[:limit])
+            return (cleaned, True) if cleaned is not None else (None, False)
+        return None, False
+
+    def counts(self, query: str, chat_id: int | None, sender: int | None = None,
+               since: str = "", until: str = "", kind: str = "") -> list[tuple[int, int | None, str, int, int]]:  # fmt: skip
+        if not norm(query) and query.strip():
+            return []
+        sender_expr = "coalesce(m.payload->>'$.from.name', m.payload->>'$.from', '')"
+        out_expr = "CASE WHEN coalesce(m.payload->>'$.out', m.payload->>'$.outgoing', 0) THEN 1 ELSE 0 END"
+        if query.strip() or kind:
+            match = self.match(query, c=chat_id, s=sender, k=SPOKEN if kind == "voice" else kind)
+            low, high = first_place(millis(since) // 1000), first_place(millis(until) // 1000) if until else 1 << 62
+            return self.db.execute(
+                f"SELECT m.peer_id, m.from_id, MAX({sender_expr}), {out_expr}, COUNT(*) FROM "
+                f"(SELECT rowid AS place FROM word_index WHERE {'word_index MATCH :match AND' if match else ''} "
+                "rowid>=:low AND rowid<:high) CROSS JOIN messages m "
+                f"ON m.id={ROW_OF_PLACE} WHERE m.deleted_at IS NULL AND m.peer_id<>{api.SERVICE_PEER} "
+                "GROUP BY m.peer_id, m.from_id, 4",
+                {"match": match, "low": low, "high": high},
+            ).fetchall()  # fmt: skip
+        filters = {"m.peer_id=?": chat_id, "m.from_id=?": sender, "m.date>=?": since, "m.date<?": until}
+        filters = {k: v for k, v in filters.items() if v}
+        return self.db.execute(
+            f"SELECT m.peer_id, m.from_id, MAX({sender_expr}), {out_expr}, COUNT(*) FROM messages m "
+            f"WHERE m.deleted_at IS NULL AND m.peer_id<>{api.SERVICE_PEER}"
+            + "".join(f" AND {k}" for k in filters)
+            + " GROUP BY m.peer_id, m.from_id, 4",
+            tuple(filters.values()),
+        ).fetchall()  # fmt: skip
+
+    def search(self, query: str, chat_id: int | None, limit: int, sender: int | None = None,
+               since: str = "", until: str = "", kind: str = "") -> list[dict]:  # fmt: skip
+        if not norm(query) and (query.strip() or not (chat_id or sender or since or kind)):
+            return []
+        match = self.match(query, c=chat_id, s=sender, k=SPOKEN if kind == "voice" else kind)
+        low, high = first_place(millis(since) // 1000), first_place(millis(until) // 1000) if until else 1 << 62
+        rows = self.db.execute(
+            f"SELECT m.peer_id, m.from_id, m.payload, m.deleted_at, t.text, {PICTURE} FROM "
+            f"(SELECT rowid AS place FROM word_index WHERE {'word_index MATCH :match AND' if match else ''} "
+            "rowid>=:low AND rowid<:high ORDER BY rowid DESC LIMIT :limit) CROSS JOIN messages m "
+            f"ON m.id={ROW_OF_PLACE} LEFT JOIN transcripts t "
+            "ON t.peer_id=m.peer_id AND t.message_id=m.message_id ORDER BY place DESC",
+            {"match": match, "low": low, "high": high, "limit": limit},
+        ).fetchall()  # fmt: skip
+        return [recall(*row) for row in rows]
+
+
+def millis(date: str | None) -> int:
+    with contextlib.suppress(ValueError):
+        return int(moment(date).timestamp()) * 1000 if date else 0
+    return 0
+
+
+WIRE: ContextVar[list | None] = ContextVar("wire", default=None)
+PATIENCE = 30
+CHANGED: ContextVar[list | None] = ContextVar("changed", default=None)
+LINK = re.compile(r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.(?:me|dog))/", re.IGNORECASE)
+SILENCE = 20
+CROWD = 1000
+SHUT = types.ChannelForbidden | types.ChatForbidden
+PAGE = 100  # how many chats Telegram lists at once
+EPOCH = api.datetime.min.replace(tzinfo=UTC)
+FILTERS = {"photo": types.InputMessagesFilterPhotos, "video": types.InputMessagesFilterVideo,
+           "voice": types.InputMessagesFilterRoundVoice, "audio": types.InputMessagesFilterMusic,
+           "video_note": types.InputMessagesFilterRoundVideo, "gif": types.InputMessagesFilterGif,
+           "document": types.InputMessagesFilterDocument}  # fmt: skip
+
+
+def moment(text: str, *, end: bool = False):
+    if not text:
+        return None
+    found = api.datetime.fromisoformat(text)
+    if end and len(text) == 10:
+        found += timedelta(days=1)
+    return found.astimezone(UTC) if found.tzinfo else found.replace(tzinfo=UTC)
+
+
+def recall(peer_id, from_id, payload, deleted, spoken, pictured=None) -> dict:
+    row = json.loads(payload)
+    if "chat_id" not in row:
+        sender = row.get("from") or {}
+        row |= {"chat_id": peer_id, "from_id": from_id, "from": sender.get("name")}
+    back = row.get("reply_to")
+    if api.SERVICE_PEER in (row.get("reply_to_chat"), back.get("peer") if isinstance(back, dict) else None):
+        row |= {k: CLOSED for k in ("quote", "quote_text") if row.get(k)}
+    first = row.get("forwarded_from")
+    if isinstance(first, dict) and first.get("id") == api.SERVICE_PEER:
+        row["text"] = CLOSED
+    row |= {"deleted": deleted, "transcript": spoken, "picture_text": pictured}
+    return {k: v for k, v in row.items() if v not in (None, False, [])}
+
+
+# How it looks in Telegram under Settings > Devices; every client on this login must say it.
+DEVICE = {"device_model": "Telex", "system_version": {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux"),
+          "app_version": ".".join(version("telex").split(".")[:2])}
+
+
+class Account(TelegramClient):
+    def __init__(self, alias, session, api_id, api_hash, log: Log, **extra):
+        extra.setdefault("flood_sleep_threshold", 0)
+        super().__init__(session, api_id, api_hash, catch_up=True, raise_last_call_error=True,
+                         connection=Line.of_one(), **DEVICE, **extra)
+        self._message_box = News(self._log["messagebox"])
+        self._message_box.lost = self._lost
+        self.torn: set[int] = set()
+        self.on_lost = lambda chat: None
+        self.on_own = lambda chat, message: None
+        self.mending = asyncio.Lock()
+        self.busy, self.quiet = 0, 0.0
+        self.crowds: set[int] = set()
+        self.alias, self.log = alias, log
+        self.names: dict[int, tuple[str, str]] = {}
+        self.former: dict[int, tuple[str, str]] = {}
+        self.usernames: dict[int, str] = {}
+        self.read_up_to: dict[int, dict[str, int]] = {}
+        self.latest: dict[int, tuple] = {}
+        self.kinds: dict[int, str] = {}
+        self.waits: dict[int, bool] = {}
+        self.pinned: set[int] = set()
+        self.flagged: set[int] = set()
+        self.returning = False
+        self.breaks = 0
+        self.named_at = 0.0
+        self.add_event_handler(self._seen, events.NewMessage())
+        self.add_event_handler(self._seen, events.MessageEdited())
+        self.add_event_handler(self._served, events.Raw((types.UpdateNewMessage, types.UpdateNewChannelMessage)))
+        self.add_event_handler(self._gone, events.MessageDeleted())
+        self.add_event_handler(self._read, events.MessageRead(inbox=True))
+        self.add_event_handler(self._read, events.MessageRead(inbox=False))
+        self.add_event_handler(self._pin, events.Raw(types.UpdateDialogPinned))
+        self.add_event_handler(self._flag, events.Raw(types.UpdateDialogUnreadMark))
+        self.add_event_handler(self._changed, events.Raw(types.UpdateChannel))
+
+    @property
+    def _request_retries(self) -> int:
+        return 0 if ERRAND.get() is Errand.CHANGE else self._tries
+
+    @_request_retries.setter
+    def _request_retries(self, tries: int) -> None:
+        self._tries = tries
+
+    def _iter_download(self, *args, **kwargs):
+        parts = super()._iter_download(*args, **kwargs)
+        wrap = VOICE_PARTS.get()
+        return wrap(parts) if wrap else parts
+
+    async def _call(self, sender, request, ordered=False, flood_sleep_threshold=None):
+        if ERRAND.get() is Errand.BACKGROUND:
+            return await self._patiently(sender, request, ordered, flood_sleep_threshold)
+        self.busy += 1
+        try:
+            return await self._patiently(sender, request, ordered, flood_sleep_threshold)
+        finally:
+            self.busy, self.quiet = self.busy - 1, time.monotonic()
+
+    async def _patiently(self, sender, request, ordered, flood_sleep_threshold):
+        trail = WIRE.get()
+        trail = [] if trail is None else trail
+        for r in request if isinstance(request, list) else [request]:
+            what = api.name_of(type(r))
+            if CHANGED.get() is not None and not api.is_read(what) and not what.startswith(("upload.", "messages.uploadMedia")):
+                CHANGED.get().append(what)
+        while True:
+            started = time.perf_counter()
+            try:
+                if ERRAND.get() is not Errand.READ:
+                    result = await super()._call(sender, request, ordered, flood_sleep_threshold)
+                    for chat in getattr(result, "chats", None) or ():
+                        if isinstance(chat, SHUT):
+                            self._learn(chat)
+                    self._record_own(request, result)
+                    return result
+                async with asyncio.timeout(2 * SILENCE):
+                    async with asyncio.timeout(SILENCE):
+                        while sender is self._sender and not self.online:
+                            await asyncio.sleep(0.1)
+                    return await super()._call(sender, request, ordered, flood_sleep_threshold)
+            except errors.RPCError as e:
+                waits = isinstance(e, WAITS)
+                if isinstance(request, functions.updates.GetDifferenceRequest) and (waits or abs(e.code or 500) >= 500):
+                    await asyncio.sleep(e.seconds if waits else 5)  # Telethon would call it done, with the news missing
+                    continue
+                if not waits or e.seconds > PATIENCE or ERRAND.get() is Errand.BACKGROUND:
+                    if abs(e.code or 500) < 500 and CHANGED.get() and CHANGED.get()[-1] == api.name_of(type(request)):
+                        CHANGED.get().pop()
+                    raise
+                trail.append(("wait", e.seconds * 1000))
+                await asyncio.sleep(e.seconds)
+            finally:
+                name = "many" if isinstance(request, list) else type(request).__name__[:-7]
+                trail.append((name, 1000 * (time.perf_counter() - started)))
+
+    async def _handle_auto_reconnect(self) -> None:
+        await self._return(super()._handle_auto_reconnect)
+
+    async def _return(self, dial) -> None:
+        """Telegram does not repeat what it said while nobody listened, and Telethon does not ask."""
+        if self.returning:
+            return
+        self.returning = True
+        self.breaks += 1
+        try:
+            await dial()
+            await self.catch_up()
+        finally:
+            self.returning = False
+
+    async def stay(self) -> None:
+        """Telethon dials for some minutes and then gives up for good."""
+        while True:
+            try:
+                await self.disconnected
+                why = self._updates_error
+            except Exception as e:  # noqa: BLE001
+                why = e
+            if isinstance(why, errors.UnauthorizedError | errors.AuthKeyError | errors.AuthKeyNotFound):
+                print(f"{self.alias}: Telegram ended this session: {type(why).__name__}", file=sys.stderr)
+                return
+            try:
+                await self._return(self.connect)
+                print(f"{self.alias}: the line is back; it had ended with {why and type(why).__name__}", file=sys.stderr)
+            except Exception as e:  # noqa: BLE001
+                print(f"{self.alias}: no line yet: {type(e).__name__}", file=sys.stderr)
+            await asyncio.sleep(5)
+
+    async def caught_up(self) -> None:
+        async with asyncio.timeout(SILENCE):
+            while (not self.online or self.returning or not self._updates_queue.empty() or self._event_handler_tasks
+                   or ENTRY_ACCOUNT in self._message_box.getting_diff_for):  # fmt: skip
+                await asyncio.sleep(0.05)
+        if ALL_CHATS in self.torn or self.mending.locked():
+            await self.mend()
+
+    async def mend(self) -> None:
+        async with self.mending:
+            torn, self.torn = self.torn, set()
+            try:
+                if ALL_CHATS in torn:
+                    await self.learn_names()
+                async for _ in self.confirmed([p for p in torn - {ALL_CHATS} if p in self.log.channels or self.kinds.get(p) != "channel"], 100):
+                    pass
+            except BaseException:
+                self.torn |= torn
+                raise
+
+    @property
+    def online(self) -> bool:
+        return self.is_connected() and self._sender._transport_connected()
+
+    def can_follow(self, chat_id: int) -> bool:
+        if not (self.online and not self.returning and not self.torn and not self.mending.locked()):
+            return False
+        if self._updates_queue.qsize() or self._event_handler_tasks or self._message_box.is_empty():
+            return False
+        if ENTRY_ACCOUNT in self._message_box.getting_diff_for:
+            return False
+        skipped = self.log.news_were_skipped_in()
+        if ALL_CHATS in skipped or chat_id in skipped:
+            return False
+        if self.kinds.get(chat_id) == "channel" and chat_id not in self.log.channels:
+            return False
+        if chat_id < -1000000000000:
+            cid = -chat_id - 1000000000000
+            if cid not in self._message_box.map or cid in self._message_box.getting_diff_for:
+                return False
+        return True
+
+    def log_is_fresh(self, chat_id: int) -> bool:
+        return chat_id in self.log.follow and self.can_follow(chat_id)
+
+    def _record_message(self, m, entities: dict) -> None:
+        if not isinstance(m, (types.Message, types.MessageService)):
+            return
+        m._finish_init(self, entities, None)
+        cid = m.chat_id
+        if not cid or cid == api.SERVICE_PEER:
+            return
+        kept = (not getattr(m, "post", False)
+                or getattr(m, "edit_date", None) and self.log.has(cid, m.id)
+                or cid in self.log.channels)
+        if kept:
+            self.log.add([brief(m)], live=True)
+        if isinstance(m, types.Message) and m.id > self.latest.get(cid, (EPOCH, 0))[1]:
+            self.latest[cid] = (m.date, m.id, bool(m.out))
+            self.waits[cid] = cid > 0 and not m.out
+
+    def _record_own(self, request, result) -> None:
+        if isinstance(result, types.UpdateShortSentMessage) and isinstance(request, functions.messages.SendMessageRequest):
+            peer_id = None
+            if isinstance(request.peer, types.InputPeerSelf):
+                peer_id = types.PeerUser(self._self_id) if self._self_id else None
+            else:
+                with contextlib.suppress(TypeError, ValueError):
+                    peer_id = utils.get_peer(request.peer)
+            if peer_id:
+                m = types.Message(
+                    id=result.id, peer_id=peer_id, message=request.message, date=result.date,
+                    out=result.out, media=result.media, entities=result.entities,
+                    reply_markup=request.reply_markup, ttl_period=result.ttl_period,
+                    reply_to=request.reply_to,
+                )
+                self._record_message(m, {})
+            return
+        updates = getattr(result, "updates", None)
+        if updates is not None and not isinstance(updates, list):
+            result, updates = updates, getattr(updates, "updates", None)
+        if not isinstance(updates, list):
+            return
+        entities = {utils.get_peer_id(e): e for e in (
+            *(getattr(result, "users", None) or ()),
+            *(getattr(result, "chats", None) or ()),
+        )}
+        for u in updates:
+            if isinstance(u, (types.UpdateNewMessage, types.UpdateNewChannelMessage,
+                              types.UpdateEditMessage, types.UpdateEditChannelMessage)):
+                self._record_message(u.message, entities)
+                if isinstance(u, types.UpdateNewChannelMessage):  # Telethon raises no event for what this session sent
+                    self.on_own(u.message.chat_id, u.message)
+            elif isinstance(u, types.UpdateDeleteMessages):
+                self.gone(u.messages, None)
+            elif isinstance(u, types.UpdateDeleteChannelMessages):
+                self.gone(u.messages, utils.get_peer_id(types.PeerChannel(u.channel_id)))
+
+    def record_top_page(self, chat_id: int, rows: list[dict], more: bool, *, asked: bool = True) -> None:
+        if chat_id not in self.log.follow or (not rows and more):
+            self.log.add(rows, asked=asked)
+            return
+        high = rows[0]["id"] if rows else 0
+        exact_whole = not more and (chat_id > -1000000000000 or not rows)
+        low = 1 if exact_whole else rows[-1]["id"]
+        if high >= low and set(self.log.within(chat_id, low, high)) - {r["id"] for r in rows}:
+            self.log.add(rows, asked=asked)
+            return
+        self.log.page(chat_id, rows, low, high, asked=asked)
+
+    async def answers(self) -> bool:
+        """Asked, not assumed: is_connected() stays true while Telethon dials again and nobody replies."""
+        with contextlib.suppress(TimeoutError, ConnectionError):
+            async with asyncio.timeout(3):
+                await self(functions.PingRequest(time.time_ns()))
+                return True
+        return False
+
+    async def _pin(self, event) -> None:
+        if isinstance(event.peer, types.DialogPeer):
+            change = self.pinned.add if event.pinned else self.pinned.discard
+            change(utils.get_peer_id(event.peer.peer))
+
+    async def _flag(self, event) -> None:
+        if isinstance(event.peer, types.DialogPeer):
+            change = self.flagged.add if event.unread else self.flagged.discard
+            change(utils.get_peer_id(event.peer.peer))
+
+    async def _changed(self, event) -> None:
+        for chat in getattr(event, "_entities", {}).values():
+            if not getattr(chat, "left", False):
+                self._learn(chat)
+
+    async def _seen(self, event) -> None:
+        m = event.message
+        if m.id > self.latest.get(event.chat_id, (0, 0))[1]:
+            self.latest[event.chat_id] = (m.date, m.id, m.out)
+            self.waits[event.chat_id] = event.chat_id > 0 and not m.out
+        if chat := getattr(event, "chat", None):
+            self._learn(chat)
+        kept = not m.post or m.edit_date and self.log.has(event.chat_id, m.id) or event.chat_id in self.log.channels
+        if event.chat_id != api.SERVICE_PEER and kept:
+            self.log.add([brief(m)], live=True)
+
+    async def _served(self, event) -> None:
+        """Calls, joins, pins: Telethon does not count them as messages, and without them the log has holes."""
+        m = event.message
+        if not isinstance(m, types.MessageService):
+            return
+        m._finish_init(self, event._entities, None)
+        if m.chat_id != api.SERVICE_PEER and (not m.post or m.chat_id in self.log.channels):
+            self.log.add([brief(m)], live=True)
+
+    def _lost(self, channel: int) -> None:
+        chat = utils.get_peer_id(types.PeerChannel(channel)) if channel else ALL_CHATS
+        self.torn.add(chat)
+        self.on_lost(chat)
+        self.log.follow = set() if chat == ALL_CHATS else self.log.follow - {chat}
+        self.log.remember(f"skipped {chat}", 1)
+        self.log.remember(f"unchecked {chat}", datetime.now(UTC).isoformat(timespec="seconds"))
+
+    async def _gone(self, event) -> None:
+        self.gone(event.deleted_ids, event.chat_id)
+
+    def gone(self, ids: list[int], chat_id: int | None) -> None:
+        self.log.deleted(ids, chat_id)
+        gone = set(ids) if not chat_id else ()
+        for peer, (_, last, _) in self.latest.items():
+            if peer > 0 and last in gone:
+                self.waits[peer] = True
+
+    async def _read(self, event) -> None:
+        who = "them" if event.outbox else "owner"
+        self.read_up_to.setdefault(event.chat_id, {})[who] = event.max_id
+
+    async def learn_names(self) -> None:
+        tops = []
+        async for d in self.iter_dialogs():
+            self._learn(d.entity)
+            self._note(d)
+            if d.is_user and d.message and d.id != api.SERVICE_PEER:
+                tops.append(brief(d.message))
+        tops = [m for m in tops if millis(m["date"]) < self.log.begun]
+        self.log.add(self.log.missing(tops))
+        for user in (await self(functions.contacts.GetContactsRequest(hash=0))).users:
+            self._learn(user)
+        if not self._message_box.is_empty():
+            await self._save_states_and_entities()
+        self.session.save()
+        self.named_at = time.time()
+
+    def _note(self, d) -> None:
+        marks = {"owner": d.dialog.read_inbox_max_id, "them": d.dialog.read_outbox_max_id}
+        self.read_up_to[d.id] = {k: v for k, v in marks.items() if v is not None}
+        self.kinds[d.id], self.waits[d.id] = sort(d.entity), unanswered(d)
+        (self.pinned.add if d.dialog.pinned else self.pinned.discard)(d.id)
+        (self.flagged.add if d.dialog.unread_mark else self.flagged.discard)(d.id)
+        if d.message:
+            self.latest[d.id] = (d.message.date, d.message.id, d.message.out)
+
+    def _learn(self, entity) -> None:
+        if isinstance(entity, SHUT):
+            marked = utils.get_peer_id(entity)
+            self.usernames.pop(marked, None)
+            if marked in self.names:
+                self.former[marked] = self.names.pop(marked)
+            return
+        name = utils.get_display_name(entity)
+        if name and entity.id != api.SERVICE_PEER:
+            marked = utils.get_peer_id(entity)
+            self.kinds[marked] = sort(entity)
+            if getattr(entity, "username", None) or (getattr(entity, "participants_count", 0) or 0) > CROWD:
+                self.crowds.add(marked)
+            self.names[marked] = (norm(name), name)
+            self.former.pop(marked, None)
+            if getattr(entity, "username", None):
+                self.usernames[marked] = entity.username.lower()
+            elif not getattr(entity, "min", False):
+                self.usernames.pop(marked, None)
+
+    def candidates(self, ref: str) -> list[int]:
+        if not (want := norm(ref)):
+            return [i for i, (_, name) in self.names.items() if ref.strip() == name.strip() != ""]
+        exact = [i for i, (n, _) in self.names.items() if n == want]
+        words = want.split()
+        return exact or [i for i, (n, _) in self.names.items() if all(any(p.startswith(w) for p in n.split()) for w in words)]
+
+    async def get_input_entity(self, peer):
+        if isinstance(peer, str):
+            text, picked = peer.strip(), PICKED.get()
+            must_be_exact = picked is None
+            link = LINK.match(text)
+            path = text[link.end():] if link else ""
+            if re.search(r"[?&](comment|thread)=", path):
+                raise api.Refused("a comment lies in the discussion group, not in the channel of this link. To read it: chat is the "
+                                  "channel, topic the number of the post. To answer: chat is the group")  # fmt: skip
+            if post := re.fullmatch(r"(?:c/(\d+)|@?(?!joinchat/)(\w+))(?:/s)?(?:/\d+)?(/\d+)?/?(?:\?(?:single|t=\w+|&)*)?", path):
+                channel, username, topic = post.groups()
+                if topic and must_be_exact:
+                    raise api.Refused("this link names a topic too: give the chat alone, and what to answer in `reply_to`")
+                text = str(-1000000000000 - int(channel)) if channel else f"@{username}"
+            if re.fullmatch(r"-?\d+", text):
+                peer = int(text)
+            elif re.match(r"@\w|\+\d", text):
+                peer = await self.holder(text)
+            elif text.lower() in ("me", "self", "я", "избранное", "saved messages"):
+                peer = "me"
+            elif not link and not re.match(r"@|\+\d|https?://", text):
+                found = self.candidates(text)
+                if not found and time.time() - self.named_at > 60:
+                    await self.learn_names()
+                    found = self.candidates(text)
+                if not found:
+                    if shut := [i for i, (name, _) in self.former.items() if name == norm(text)]:
+                        raise api.Refused(f"{text!r} is closed to this account now. What the log kept of it: read with local, "
+                                          "by id", [self.introduced(i) for i in shut])  # fmt: skip
+                    raise api.Refused(f"{text!r} matches no chat")
+                alike = all(self.names[i][0] == norm(text) for i in found)
+                if must_be_exact:
+                    alike = alike and same(text, self.names[found[0]][1])
+                if len(found) > 1 or must_be_exact and not alike:
+                    found.sort(key=lambda i: self.latest.get(i, (EPOCH,))[0], reverse=True)
+                    rows = [self.introduced(i) for i in found[:10]]
+                    if len(found) == 1:
+                        raise api.Refused(f"nobody is called just {text!r}; if this is the one, pass the id", {"chats": rows})
+                    if picked is None or not alike or found[0] not in self.latest:
+                        raise api.Refused(f"{text!r} is not one chat; pass an id", {"chats": rows})
+                    picked.append({"asked": text, "taken": rows[0], "others": rows[1:]})
+                peer = found[0]
+        try:
+            entity = await self._addressed(peer)
+        except ValueError:
+            if not isinstance(peer, int):
+                raise
+            raise api.Refused(f"no chat {peer} is known to this account; look for it by name in `chats`") from None
+        if getattr(entity, "user_id", None) == api.SERVICE_PEER:
+            raise api.Refused("Telegram's login-code chat is closed")
+        return entity
+
+    async def _addressed(self, peer):
+        """Numbers of people, groups and channels overlap, and Telethon's memory looks at the bare number alone."""
+        entity = await super().get_input_entity(peer)
+        plain = isinstance(peer, types.PeerUser | types.PeerChat | types.PeerChannel)
+        if not plain and (isinstance(peer, bool) or not isinstance(peer, int)) or isinstance(entity, types.InputPeerSelf):
+            return entity
+        marked = utils.get_peer_id(peer) if plain else peer
+        if utils.get_peer_id(entity) == marked:
+            return entity
+        if -1000000000000 < marked < 0:
+            return types.InputPeerChat(-marked)
+        entity = await utils.maybe_async(self.session.get_input_entity(marked))
+        if utils.get_peer_id(entity) != marked:
+            raise ValueError(f"another chat has the number {marked}")
+        return entity
+
+    async def holder(self, address: str):
+        """Who has this @name or phone now. Both change hands, so the one who had it when last seen
+        is looked at first: that is cheap, and Telegram limits how often a name may be looked up."""
+        phone = utils.parse_phone(address) if address.startswith("+") else None
+        bare = phone or address.removeprefix("@").lower()
+        with contextlib.suppress(ValueError, errors.BadRequestError, errors.ForbiddenError):
+            who = await self.get_entity(self.session.get_input_entity(phone and f"+{phone}" or bare))
+            self._learn(who)
+            if bare in addresses(who):
+                return utils.get_input_peer(who)
+        ask = functions.contacts
+        try:
+            found = await self(ask.ResolvePhoneRequest(phone) if phone else ask.ResolveUsernameRequest(bare))
+        except (errors.UsernameNotOccupiedError, errors.UsernameInvalidError, errors.PhoneNotOccupiedError):
+            raise api.Refused(f"nobody has the address {address}") from None
+        who = next(e for e in (*found.users, *found.chats)
+                   if utils.get_peer_id(e) == utils.get_peer_id(found.peer))  # fmt: skip
+        self._learn(who)
+        return utils.get_input_peer(who)
+
+    def introduced(self, chat_id: int) -> dict:
+        place, last = self.place(chat_id), self.latest.get(chat_id)
+        row = {"id": chat_id, "name": place.get("name"), "username": place.get("username"),
+               "last": last[0].isoformat(timespec="seconds") if last else None}  # fmt: skip
+        return {k: v for k, v in row.items() if v}
+
+    async def marked(self, peer) -> int:
+        if not isinstance(peer, types.InputPeerSelf):
+            return utils.get_peer_id(peer)
+        return self._self_id or (await self.get_me()).id
+
+    def place(self, chat_id: int) -> dict:
+        handle = self.usernames.get(chat_id)
+        link = f"https://t.me/{handle}/" if handle and chat_id < 0 else None
+        if not link and chat_id < -1000000000000:
+            link = f"https://t.me/c/{-1000000000000 - chat_id}/"
+        row = {"name": (self.names.get(chat_id) or self.former.get(chat_id, ("", None)))[1], "username": handle, "link": link}
+        return {k: v for k, v in row.items() if v}
+
+    async def confirm(self, rows: list[dict], *, quiet: bool = False) -> set:
+        places, lost = {}, set()
+        for r in rows:  # outside channels the ids are unique per account and one question will do
+            places.setdefault(r["chat_id"] if r["chat_id"] < -1000000000000 else None, []).append(r)
+
+        async def ask(place, rows):
+            ids = [r["id"] for r in rows]
+            try:
+                now = [m for i in range(0, len(ids), 100)
+                       for m in await self.get_messages(place, ids=ids[i : i + 100])]  # fmt: skip
+            except (ValueError, errors.BadRequestError, errors.ForbiddenError):
+                lost.update((r["chat_id"], r["id"]) for r in rows)
+                return
+            self.log.add([brief(m) for m in now if m])
+            self.log.deleted([i for i, m in zip(ids, now, strict=True) if not m], place, quiet=quiet)
+
+        await asyncio.gather(*(ask(*x) for x in places.items()))
+        return lost
+
+    async def page(self, peer, limit: int, since=None, **how) -> tuple[list, bool]:
+        found, rows = self.iter_messages(peer, limit, **how), []
+        async for m in found:
+            if since and m.date < since:
+                return rows, False
+            rows.append(m)
+            drained = found.index == len(found.buffer)
+            if drained and len(rows) >= min(found.total, limit * 0.9):
+                break
+        if how.get("offset_id") or how.get("offset_date") or how.get("min_id"):  # the total counts newer ones too
+            return rows, found.left > 0 or len(rows) >= limit
+        return rows, len(rows) < (found.total or 0)
+
+    async def waiting(self, limit: int):
+        begun = time.monotonic()
+        while True:
+            await self.caught_up()
+            breaks = self.breaks
+            found = []
+            async for d in self._waiting(limit):
+                found.append(d)
+                if len(found) > limit:
+                    break
+            if (found or await self.answers()) and breaks == self.breaks:
+                break
+            if time.monotonic() - begun > 2 * SILENCE:
+                raise TimeoutError
+        for d in found:
+            yield d
+
+    async def _waiting(self, limit: int):
+        peers = [p for p, owner_must_answer in self.waits.items() if owner_must_answer
+                 and p != api.SERVICE_PEER and self.kinds.get(p) != "bot"]  # fmt: skip
+        peers = peers if self.named_at else self.log.last_word_theirs()
+        async for d in self.confirmed(sorted(peers, key=self._when, reverse=True), limit):
+            if unanswered(d):
+                yield d
+
+    def _when(self, peer: int):
+        return peer in self.pinned, *self.latest.get(peer, (EPOCH, 0))[:2]
+
+    async def listed(self, kind: str, *, unread: bool, limit: int):
+        """Dialogs of one kind or with something unread, newest first. Telegram cannot filter, and
+        listing every chat makes it ask for a pause: the newest are listed, and only if memory
+        knows of more that fit are those asked for by name."""
+        def fits(d) -> bool:
+            return (not kind or sort(d.entity) == kind) and (not unread or unread_in(d))
+
+        def likely(peer) -> bool:
+            _, last, out = self.latest[peer]
+            seen = self.read_up_to.get(peer, {}).get("owner", 0)
+            return peer != api.SERVICE_PEER and (not kind or self.kinds.get(peer, kind) == kind) and (
+                not unread or peer in self.flagged or (last > seen and not out))  # fmt: skip
+
+        seen = set()
+        async for d in self.iter_dialogs():
+            seen.add(d.id)
+            if d.id != api.SERVICE_PEER and fits(d):
+                yield d
+            if self.named_at and len(seen) >= PAGE and len(seen) % PAGE == 0:
+                await self.caught_up()
+                left = [p for p in self.latest if p not in seen and likely(p)]
+                if len(left) <= PAGE:
+                    break
+        else:
+            return
+        async for d in self.confirmed(sorted(left, key=self._when, reverse=True), limit):
+            if fits(d):
+                yield d
+
+    async def _asked(self, peers: list) -> list:
+        """One chat that was left or closed fails them all: halve until only it is missing."""
+        try:
+            return [await self(functions.messages.GetPeerDialogsRequest(peers))]
+        except errors.BadRequestError:
+            half = len(peers) // 2
+            return await self._asked(peers[:half]) + await self._asked(peers[half:]) if half else []
+
+    async def confirmed(self, peers: list[int], limit: int):
+        size = min(100, limit + 10)
+        for start in range(0, len(peers), size):
+            asked = []
+            for peer in peers[start : start + size]:
+                with contextlib.suppress(ValueError):
+                    known = self._mb_entity_cache.get(peer)
+                    asked.append(types.InputDialogPeer(
+                        known._as_input_peer() if known else self.session.get_input_entity(peer)
+                    ))  # fmt: skip
+            if not asked:
+                continue
+            rows = []
+            for r in await self._asked(asked):
+                entities = {utils.get_peer_id(e): e for e in (*r.users, *r.chats)}
+                tops = {}
+                for m in r.messages:
+                    m._finish_init(self, entities, None)
+                    tops[m.chat_id] = m
+                rows += [custom.Dialog(self, d, entities, tops.get(utils.get_peer_id(d.peer)))
+                         for d in r.dialogs if utils.get_peer_id(d.peer) in entities]  # fmt: skip
+            rows = [d for d in rows if d.message and not getattr(d.entity, "left", False)
+                    and not getattr(d.entity, "deactivated", False)]  # fmt: skip
+            for d in rows:
+                self._note(d)
+            for d in sorted(rows, key=lambda d: self._when(d.id), reverse=True):
+                yield d
+
+    async def fetch(self, m, path: Path) -> None:
+        media = m.photo or m.document
+        if isinstance(media, types.Photo):
+            size = max(media.sizes, key=weight)
+            total, location = weight(size), types.InputPhotoFileLocation(
+                media.id, media.access_hash, media.file_reference, getattr(size, "type", ""))  # fmt: skip
+        else:
+            total, location = getattr(media, "size", 0), media
+        with path.open("wb") as sink:
+            async def lane(at: int) -> int:
+                got = 0
+                pieces = self.iter_download(location, offset=at, stride=LANES * PIECE,
+                                            request_size=PIECE, dc_id=media.dc_id)  # fmt: skip
+                try:
+                    async for piece in pieces:
+                        sink.seek(at), sink.write(piece)  # Windows has no pwrite
+                        got, at = got + len(piece), at + LANES * PIECE
+                        if at >= total:
+                            break
+                finally:
+                    await pieces.close()
+                return got
+
+            try:
+                async with asyncio.TaskGroup() as group:
+                    lanes = [group.create_task(lane(at))
+                             for at in range(0, min(total, LANES * PIECE), PIECE)]  # fmt: skip
+                if total and sum(t.result() for t in lanes) == total:
+                    return
+            except* errors.FloodWaitError as e:
+                raise e.exceptions[0] from None
+            except* Exception as e:  # noqa: BLE001
+                print(f"fetch: {type(e.exceptions[0]).__name__}, the slow way", file=sys.stderr)
+            sink.seek(0), sink.truncate()
+            await self.download_media(m, sink)
+
+    async def invoke(self, name: str, args: dict, *, write: bool):
+        request = await api.build(self, api.allowed(name, write=write), args)
+        if api.touches_service(request):
+            raise api.Refused("Telegram's login-code chat is closed")
+        return api.dump(await self(request))
+
+    async def uploaded(self, source: dict, kind: str = "InputFile"):
+        if ERRAND.get() is Errand.READ:
+            raise api.Refused("reading takes no file: use `do`")
+        if kind not in ("InputFile", "InputMedia"):
+            raise api.Refused(f"an upload cannot fill {kind}")
+        data, name = file_bytes(source)
+        if isinstance(data, str) and os.path.getsize(data) > BIG:
+            file = await self.sent_up(Path(data), name)
+        else:
+            file = await self.upload_file(data, file_name=name)
+        if kind == "InputFile":
+            return file
+        _, media, _ = await self._file_to_media(file, force_document=True)
+        return media
+
+    async def sent_up(self, path: Path, name: str) -> types.InputFileBig:
+        """Telethon sends one piece at a time, and gives the whole file up when one of them is lost."""
+        with path.open("rb", buffering=0) as source:
+            before = os.fstat(source.fileno())
+            number, parts = secrets.randbits(63), -(-before.st_size // PIECE)
+
+            async def lane(first: int) -> None:
+                ERRAND.set(Errand.READ)  # a piece that is sent twice is still one piece
+                for at in range(first, parts, LANES):
+                    source.seek(at * PIECE)
+                    data = source.read(PIECE)
+                    await self._insist(functions.upload.SaveBigFilePartRequest(number, at, parts, data))
+
+            lanes = [asyncio.create_task(lane(n)) for n in range(LANES)]
+            try:
+                await asyncio.gather(*lanes)
+            finally:
+                for task in lanes:
+                    task.cancel()
+                await asyncio.gather(*lanes, return_exceptions=True)
+            after = os.fstat(source.fileno())
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise api.Refused(f"{name} changed while it was read: nothing was sent")
+        return types.InputFileBig(number, parts, name)
+
+    async def _insist(self, request) -> None:
+        for left in reversed(range(STUBBORN)):
+            try:
+                await self(request)
+                return
+            except (TimeoutError, ConnectionError, errors.ServerError, errors.TimedOutError):
+                if not left:
+                    raise
+                await asyncio.sleep(2)
+
+
+def weight(size) -> int:
+    return max(getattr(size, "sizes", None) or [getattr(size, "size", 0)])
+
+
+def unread_in(dialog) -> bool:
+    return bool(dialog.unread_count or dialog.dialog.unread_mark)
+
+
+def unanswered(dialog) -> bool:
+    last, who = dialog.message, dialog.entity
+    if not dialog.is_user or not last or last.out or who.bot or who.is_self or who.deleted:
+        return False
+    return not isinstance(getattr(last, "action", None), types.MessageActionContactSignUp)
+
+
+def file_bytes(source: dict) -> tuple[bytes | str, str]:
+    name = Path(source.get("name") or "file").name
+    if "text" in source:
+        return source["text"].encode(), name
+    if "base64" in source:
+        return base64.b64decode(source["base64"], validate=True), name
+    token = source.get("token", "")
+    if not re.fullmatch(r"[\w-]{43}", token) or not (path := FILES / token).is_file():
+        raise api.Refused("unknown or expired upload token")
+    return str(path), name
+
+
+async def start(accounts: list[Account]) -> None:
+    await asyncio.gather(*(a.connect() for a in accounts))
+    for account in list(accounts):
+        if not await account.is_user_authorized():
+            print(f"{account.alias}: not logged in, left out", file=sys.stderr)
+            await account.disconnect()
+            accounts.remove(account)
+    taken = set()
+    for account in list(accounts):
+        me = (await account.get_me()).id
+        try:
+            account.log.own(me)
+            if me in taken:
+                raise api.Refused("the same Telegram user is here under another name")
+            taken.add(me)
+        except api.Refused as e:
+            print(f"{account.alias}: signed in as {me}, but {e}; left out", file=sys.stderr)
+            await account.disconnect()
+            accounts.remove(account)
+    if not accounts:  # stay and say so: a service that falls is started again for ever
+        print("no account is logged in", file=sys.stderr)
+        return
+    await asyncio.gather(*(a.learn_names() for a in accounts))
