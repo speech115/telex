@@ -79,6 +79,7 @@ async def adopt(client, state: Path, old: Path) -> dict:
                 continue
             if leg == "posts" or "here_already" in result["posts"]:  # comments alone: a takeover was cut off
                 raise clone.Stop("this clone is here already")
+            here.db.close()
         above = top["source"] if leg == "comments" else None
         source = await lookup.every_id(client, part["source"], at_least=max(part["pairs"], default=0))
         copy = await lookup.every_id(client, part["copy"])
