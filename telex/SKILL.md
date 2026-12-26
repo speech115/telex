@@ -22,6 +22,8 @@ description: Read, search and answer the user's own Telegram with the `telex` co
 | Copy a channel | `telex --plain clone_run source=CHANNEL copy=MY_EMPTY_PRIVATE_CHANNEL`, then `clone_status` |
 | Anything else in Telegram | `telex schema query=folder`, then `get` (reads) or `do` (changes) with `method=` and `args={json}` |
 
+- Windows PowerShell 5.1 turns letters outside ASCII into `?` on the way to stdin. Give the text as an argument there,
+  `text="..."`, or run `$OutputEncoding = [Text.UTF8Encoding]::new($false)` first in the same command.
 - A chat is a name, `@username`, link, `+phone`, id or `me`. When a name may fit several, take the id from `chats`.
 - Several accounts: add `account=NAME`; `telex status` names them.
 - `more`, `older` or `truncated` in an answer means that it is not everything: go on before you count or conclude.

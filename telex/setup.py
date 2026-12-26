@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import time
 import tomllib
 import webbrowser
 from datetime import UTC, datetime
@@ -20,6 +21,7 @@ from . import api, locks, server, service, setup_web, skill, tg
 
 ENDED = {"done", "cancelled"}
 LINGER = 10
+AWAY = 900
 ALIAS = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 
 
@@ -61,6 +63,7 @@ def put(name: str, value) -> None:
     """One setting at the top of the file; what the owner wrote there himself stays."""
     old = server.CONFIG.read_text() if server.CONFIG.exists() else ""
     line = f"{name} = {json.dumps(value)}\n"
+    old += "\n" * (old[-1:] not in ("", "\n"))
     top, table, rest = re.match(r"(.*?)(^\[|\Z)(.*)", old, re.DOTALL | re.MULTILINE).groups()
     top, n = re.subn(rf"^{name}\s*=\s*(\[[^\]]*\]|.*)\n?", lambda _: line, top, count=1, flags=re.MULTILINE)
     text = (top if n else top + line) + table + rest
@@ -352,7 +355,11 @@ async def browser(alias: str) -> bool:
             print(f"Finish on this page: {site.url}", flush=True)
             with contextlib.suppress(webbrowser.Error):
                 webbrowser.open(site.url)
-            await flow.finished.wait()
+            while not flow.finished.is_set():
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(flow.finished.wait(), AWAY / 60)
+                if time.monotonic() - site.asked > AWAY:
+                    await flow.act("cancel", {})
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(site.final_delivered.wait(), LINGER)
     finally:
@@ -415,10 +422,11 @@ def setup(alias: str = "main", in_terminal: bool = False) -> None:
                 done = True
             else:
                 done = asyncio.run(browser(alias))
+            if done:
+                skill.install()
         finally:
             if config().get("accounts"):
                 service.start()
         if not done:
             print("Cancelled: nothing was changed.", file=sys.stderr)
             raise SystemExit(2)
-    skill.install()

@@ -22,7 +22,7 @@ Ask Claude Code, Codex, Gemini CLI or Antigravity to read, find and answer.
 
 ## Install
 
-**macOS and Linux**, in a terminal:
+**macOS and Linux** (with systemd), in a terminal:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/speech115/telex/main/install.sh | sh

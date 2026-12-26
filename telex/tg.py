@@ -1074,7 +1074,7 @@ class Account(TelegramClient):
                                             request_size=PIECE, dc_id=media.dc_id)  # fmt: skip
                 try:
                     async for piece in pieces:
-                        os.pwrite(sink.fileno(), piece, at)
+                        sink.seek(at), sink.write(piece)  # Windows has no pwrite
                         got, at = got + len(piece), at + LANES * PIECE
                         if at >= total:
                             break
@@ -1092,7 +1092,7 @@ class Account(TelegramClient):
                 raise e.exceptions[0] from None
             except* Exception as e:  # noqa: BLE001
                 print(f"fetch: {type(e.exceptions[0]).__name__}, the slow way", file=sys.stderr)
-            sink.truncate(0)
+            sink.seek(0), sink.truncate()
             await self.download_media(m, sink)
 
     async def invoke(self, name: str, args: dict, *, write: bool):
@@ -1118,14 +1118,15 @@ class Account(TelegramClient):
 
     async def sent_up(self, path: Path, name: str) -> types.InputFileBig:
         """Telethon sends one piece at a time, and gives the whole file up when one of them is lost."""
-        with path.open("rb") as source:
+        with path.open("rb", buffering=0) as source:
             before = os.fstat(source.fileno())
             number, parts = secrets.randbits(63), -(-before.st_size // PIECE)
 
             async def lane(first: int) -> None:
                 ERRAND.set(Errand.READ)  # a piece that is sent twice is still one piece
                 for at in range(first, parts, LANES):
-                    data = os.pread(source.fileno(), PIECE, at * PIECE)
+                    source.seek(at * PIECE)
+                    data = source.read(PIECE)
                     await self._insist(functions.upload.SaveBigFilePartRequest(number, at, parts, data))
 
             lanes = [asyncio.create_task(lane(n)) for n in range(LANES)]

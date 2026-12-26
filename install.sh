@@ -33,8 +33,8 @@ main() {
 
   [ -z "${TELEX_NO_SETUP:-}" ] || return 0
   if [ -f "${TELEX_CONFIG:-$HOME/.config/telex.toml}" ]; then
-    "$telex" start
     "$telex" skill
+    "$telex" start
   elif (: </dev/tty) 2>/dev/null; then
     "$telex" setup </dev/tty
   else

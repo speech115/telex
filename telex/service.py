@@ -9,13 +9,14 @@ import sys
 import time
 from pathlib import Path
 
-from . import call
+from . import call, locks
 
 LABEL = "telex"
 WINDOWS = os.name == "nt"
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 PAUSE = 30
 READY = 90
+PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 
 def program() -> str:
@@ -38,7 +39,7 @@ def log() -> Path:
 
 def plist() -> bytes:
     return plistlib.dumps({
-        "Label": LABEL, "ProgramArguments": [program(), "serve"], "EnvironmentVariables": places(), "RunAtLoad": True,
+        "Label": LABEL, "ProgramArguments": [program(), "serve"], "EnvironmentVariables": {"PATH": PATH} | places(), "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30, "ProcessType": "Background",
         "StandardOutPath": str(log()), "StandardErrorPath": str(log()),
     })  # fmt: skip
@@ -69,9 +70,35 @@ def answers() -> bool:
     return call.ask(["help"])[0] == 0
 
 
+def watched() -> bool:
+    """Whether `tended` is at work. Its lock ends with it, however it ends."""
+    try:
+        with (Path(call.STATE) / "tended.lock").open("a") as lock:
+            locks.hold(lock)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
+
+
+def halt_on_windows() -> None:
+    heard = call.ask(["--leave"])[0] != 3
+    for _ in range(200 if heard else 0):
+        if not watched():
+            return
+        time.sleep(0.1)
+    if watched():  # it is still connecting, or waits to start a fallen service again
+        tell("taskkill", "/T", "/F", "/PID", (Path(call.STATE) / "tended.pid").read_text())
+        for _ in range(100):
+            if not watched():
+                return
+            time.sleep(0.1)
+
+
 def halt() -> None:
     if WINDOWS:
-        call.ask(["--leave"])
+        halt_on_windows()
     elif sys.platform == "darwin":
         tell("launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}")
     elif shutil.which("systemctl"):
@@ -85,6 +112,12 @@ def halt() -> None:
 
 def tended() -> None:
     """Windows has nobody who would start a fallen program again."""
+    lock = (Path(call.STATE) / "tended.lock").open("a")
+    try:
+        locks.hold(lock)
+    except BlockingIOError:
+        return
+    (Path(call.STATE) / "tended.pid").write_text(str(os.getpid()))
     while True:
         with log().open("ab") as out:
             done = subprocess.run([sys.executable, "-X", "utf8", "-m", "telex.call", "serve"], stdin=subprocess.DEVNULL,

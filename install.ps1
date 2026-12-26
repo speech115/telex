@@ -4,6 +4,7 @@
 
 function Install-Telex {
     $ErrorActionPreference = 'Stop'
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)  # uv names folders in UTF-8
     $repo = 'https://github.com/speech115/telex'
     $env:Path = "$HOME\.local\bin;$env:Path"
 
@@ -35,8 +36,8 @@ function Install-Telex {
 
     if ($env:TELEX_NO_SETUP) { return }
     if (Test-Path $config) {
-        & $telex start
         & $telex skill
+        & $telex start
     } else {
         & $telex setup
     }

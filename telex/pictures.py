@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import hashlib
 import secrets
+import shutil
 import sys
 
 from telethon import errors
@@ -75,6 +76,8 @@ async def keep(lane, settings: dict | None) -> None:
     tg.ERRAND.set(tg.Errand.BACKGROUND)
     while True:
         try:
+            if not shutil.which(settings["command"][0]):  # before any picture is fetched
+                raise FileNotFoundError(settings["command"][0])
             if await look(lane, settings["command"], history=bool(settings.get("history"))) == LIMIT:
                 continue
         except errors.FloodWaitError as e:

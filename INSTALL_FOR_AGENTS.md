@@ -30,7 +30,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 - It prints the address of the page. If no browser opened, give the person that address.
 - It was stopped before the person finished: run `telex setup` alone.
-- `Cancelled`: the person closed the setup. Ask whether they want to try again; do not start it by yourself.
+- `Cancelled`: the person pressed Cancel, or the page was closed for 15 minutes. Ask whether they want to try again; do not start it by yourself.
 - `No browser here`: the computer has no screen. The person has to run `telex setup` in a terminal on it.
 
 If `telex` is not found afterwards, it is `~/.local/bin/telex`, on Windows `%USERPROFILE%\.local\bin\telex.exe`.

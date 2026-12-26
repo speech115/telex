@@ -8,8 +8,7 @@ from pathlib import Path
 
 from . import service
 
-CHANGES = ["send", "act", "do", "draft_message", "clone_run", "run"]
-MANAGES = ["setup", "login", "start", "stop", "uninstall", "remote"]
+READS = ["chats", "read", "search", "about", "schema", "get", "batch", "read_draft", "clone_status", "history", "status", "help"]
 
 
 def home(name: str, usual: str) -> Path:
@@ -32,11 +31,10 @@ def rule() -> Path:
 
 def rules(command: str) -> str:
     names = json.dumps(["telex", command])
-    asks = json.dumps(CHANGES + MANAGES)
-    why = 'decision="prompt", justification="this can change something in Telegram or in Telex")'
-    return (f'prefix_rule(pattern=[{names}], decision="allow", justification="Telex reads Telegram through its own service")\n'
-            f"prefix_rule(pattern=[{names}, {asks}], {why}\n"
-            f'prefix_rule(pattern=[{names}, "--plain", {asks}], {why}\n')  # fmt: skip
+    reads = json.dumps(READS)
+    why = 'decision="allow", justification="this only reads Telegram, through the service of Telex")'
+    return (f"prefix_rule(pattern=[{names}, {reads}], {why}\n"
+            f'prefix_rule(pattern=[{names}, "--plain", {reads}], {why}\n')  # fmt: skip
 
 
 def install() -> None:

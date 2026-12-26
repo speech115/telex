@@ -15,6 +15,7 @@ import functools
 import json
 import re
 import secrets
+import time
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from importlib import resources
@@ -101,6 +102,7 @@ class Site:
     flow: Flow
     token: str
     port: int = 0
+    asked: float = field(default_factory=time.monotonic)
     final_delivered: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
@@ -117,6 +119,7 @@ class Site:
         route = self._route(request.path)
         if route is None:
             return Response(403)
+        self.asked = time.monotonic()
         if route in ("", "state"):
             if request.method != "GET":
                 return Response(405)

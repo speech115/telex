@@ -3,6 +3,8 @@ import json
 import os
 import plistlib
 import re
+import subprocess
+import sys
 import tomllib
 import urllib.error
 import urllib.request
@@ -171,6 +173,21 @@ async def test_an_account_that_works_is_kept(world):
     assert flow.step == "connected" and await flow.act("keep", {}) == "ok" and flow.step == "done"
 
 
+async def test_a_page_that_was_closed_ends_the_setup(world, monkeypatch):
+    setup.remember("main", (17, HASH))
+    monkeypatch.setattr(setup, "AWAY", 0.2)
+    monkeypatch.setattr(setup, "LINGER", 0.1)
+    monkeypatch.setattr(setup.webbrowser, "open", lambda _: True)
+    async with asyncio.timeout(10):
+        assert not await setup.browser("main")
+
+
+def test_a_last_line_without_an_end_is_no_trouble(world):
+    server.CONFIG.write_text('accounts = ["main"]')
+    setup.put("public_url", "https://x.example")
+    assert setup.config() == {"accounts": ["main"], "public_url": "https://x.example"}
+
+
 def test_what_the_owner_wrote_in_the_settings_stays(world):
     server.CONFIG.write_text('# mine\naccounts = [\n  "main",\n]\n[history]\napi_id = 3\n')
     setup.remember("work", (17, HASH))
@@ -198,7 +215,7 @@ def test_the_service_comes_back_however_the_login_ends(world, monkeypatch, ends)
     else:
         with pytest.raises((SystemExit, OSError)):
             setup.setup()
-    assert done == ["halt", "start"] + ["skill"] * (ends == "done")
+    assert done == ["halt"] + ["skill"] * (ends == "done") + ["start"]
 
 
 def test_the_skill_goes_to_every_agent_that_is_here_and_away_again(tmp_path, monkeypatch):
@@ -212,6 +229,31 @@ def test_the_skill_goes_to_every_agent_that_is_here_and_away_again(tmp_path, mon
     assert here == [".agents/skills/telex/SKILL.md", ".claude/skills/telex/SKILL.md", ".codex/rules/telex.rules"]
     skill.remove()
     assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+
+
+def test_codex_may_only_read_without_a_question():
+    [plain, marked] = skill.rules("/x/telex").splitlines()
+    for rule in plain, marked:
+        words = set(re.findall(r'"([^"]+)"', rule))
+        assert not words & {"send", "act", "do", "draft_message", "clone_run", "run", "file", "watch", "launcher", "setup"}
+        assert {"chats", "batch"} <= words
+
+
+def test_windows_stops_a_service_that_does_not_answer(tmp_path, monkeypatch):
+    monkeypatch.setattr(call, "STATE", str(tmp_path))
+    monkeypatch.setattr(service, "WINDOWS", True)
+    monkeypatch.setattr(call, "ask", lambda words: (3, b""))
+    code = f"import sys; from telex import service, call; call.STATE = {str(tmp_path)!r}; service.subprocess.run = " \
+           "lambda *a, **k: (print('up', flush=True), service.time.sleep(60)); service.subprocess.CREATE_NO_WINDOW = 0; service.tended()"
+    with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True) as one:
+        assert one.stdout.readline() == "up\n" and service.watched()
+
+        def kill(*words):
+            assert words[0] == "taskkill" and words[-1] == str(one.pid)
+            one.kill(), one.wait()
+        monkeypatch.setattr(service, "tell", kill)
+        service.halt()
+    assert not service.watched()
 
 
 def test_the_files_of_the_service_name_this_program(monkeypatch):

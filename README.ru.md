@@ -18,7 +18,7 @@
 
 ## Установка
 
-**macOS и Linux**, в терминале:
+**macOS и Linux** (с systemd), в терминале:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/speech115/telex/main/install.sh | sh
