@@ -22,7 +22,7 @@ Homepage = "https://github.com/speech115/telex"
 telex = "telex.call:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "pytest-xdist>=3.6", "ruff>=0.16"]
+dev = ["pytest>=9.1", "pytest-asyncio>=0.24", "pytest-xdist>=3.6", "ruff>=0.16"]
 
 [build-system]
 requires = ["hatchling"]
@@ -46,3 +46,5 @@ ignore = ["B904", "B905", "E501", "E731"]
 asyncio_mode = "auto"
 pythonpath = [".", "tests"]
 testpaths = ["tests"]
+faulthandler_timeout = 60
+faulthandler_exit_on_timeout = true
