@@ -900,7 +900,7 @@ name = "telex"
 version = "1.0.0"
 source = { editable = "." }
 dependencies = [
-    { name = "cryptg", marker = "platform_machine == 'arm64' or sys_platform != 'darwin'" },
+    { name = "cryptg", marker = "platform_machine == 'arm64' or (platform_machine != 'ARM64' and platform_machine != 'arm64' and sys_platform != 'darwin')" },
     { name = "httpx2" },
     { name = "mcp" },
     { name = "pyotp" },
@@ -918,7 +918,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "cryptg", marker = "platform_machine == 'arm64' or sys_platform != 'darwin'", specifier = ">=0.6" },
+    { name = "cryptg", marker = "platform_machine == 'arm64' or (platform_machine != 'ARM64' and platform_machine != 'arm64' and sys_platform != 'darwin')", specifier = ">=0.6" },
     { name = "httpx2", specifier = ">=2.10.0" },
     { name = "mcp", specifier = ">=2.3.0" },
     { name = "pyotp", specifier = ">=2.10.0" },

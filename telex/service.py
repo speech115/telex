@@ -136,6 +136,7 @@ def begin() -> None:
 
 def start() -> None:
     halt()
+    log().parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with contextlib.suppress(OSError):
         log().unlink(missing_ok=True)
     begin()
