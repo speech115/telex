@@ -1,0 +1,347 @@
+import asyncio
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+import types
+
+import pytest
+from conftest import NOW, Fake, message
+from telethon import errors
+from telethon.tl import functions as f
+from telethon.tl import types as t
+
+from telex import auth, call, local, tg
+from telex import server as srv
+
+
+@pytest.fixture(params=["windows"] if os.name == "nt" else ["socket", "windows"])
+async def door(request, socket_dir, monkeypatch):
+    for module in (local, call):
+        monkeypatch.setattr(module, "WINDOWS", request.param == "windows")
+    monkeypatch.setattr(srv, "STATE", socket_dir)
+    monkeypatch.setattr(call, "STATE", str(socket_dir))
+    monkeypatch.setattr(tg, "FILES", socket_dir / "files")
+    account = Fake()
+    mcp, app = local.Server("Telex"), srv.Telex([account], "http://x")
+    mcp.state = socket_dir
+    srv.register(mcp, app)
+    async with await local.listen(mcp, app):
+        yield account, socket_dir
+
+
+async def run(monkeypatch, *words, stdin=""):
+    monkeypatch.setattr(sys, "argv", ["telex", *words])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
+    return await asyncio.to_thread(call.main)
+
+
+
+def calls(state):
+    return [json.loads(x) for x in (state / "calls.jsonl").read_text().splitlines()]
+
+
+async def test_read_and_its_trace(door, monkeypatch, capsys):
+    account, state = door
+    assert await run(monkeypatch, "read", "chat=@masha", "limit=2", "--plain") == 0
+    assert json.loads(capsys.readouterr().out)["messages"]
+    [line] = calls(state)
+    assert (line["tool"], line["via"], line["error"]) == ("read", "local", "")
+    assert "masha" not in (state / "calls.jsonl").read_text()
+
+
+async def test_a_stranger_does_not_get_in(door, monkeypatch, capsys):
+    account, state = door
+    if not call.WINDOWS:
+        assert (state / "telex.sock").stat().st_mode & 0o077 == 0
+        return
+    port = (state / "telex.door").read_text().split()[0]
+    (state / "telex.door").write_text(f"{port} guessed")
+    assert await run(monkeypatch, "send", "chat=@masha", "text=hi") == 1
+    assert not account.sent
+
+
+async def test_the_answer_is_whole(door, monkeypatch, capsys):
+    monkeypatch.setattr(srv, "MAX_CHARS", 50)
+    await run(monkeypatch, "read", "chat=@masha", "--plain")
+    assert "truncated" not in json.loads(capsys.readouterr().out)
+
+
+async def test_a_word_it_does_not_know_stops_the_call(door, monkeypatch, capsys):
+    account, state = door
+    assert await run(monkeypatch, "send", "chat=@masha", "text=да", "replyto=5") == 1
+    assert "send has no replyto; it takes chat, text" in capsys.readouterr().err
+    assert not account.sent and calls(state)[-1]["error"]
+
+
+async def test_text_from_stdin_stays_text(door, monkeypatch, capsys):
+    account, _ = door
+    assert await run(monkeypatch, "send", "chat=@masha", "text=-", stdin="12345") == 0
+    assert account.sent[-1].message == "12345"
+
+
+async def test_an_action(door, monkeypatch, capsys):
+    account, _ = door
+    assert await run(monkeypatch, "act", "react", "chat=@masha", "message_id=5", "emoji=👍") == 0
+    assert account.sent[-1].msg_id == 5
+
+
+async def test_a_change_repeated_by_an_impatient_caller_happens_once(door, monkeypatch, capsys):
+    account, _ = door
+    gate, plain = asyncio.Event(), account.send_message
+
+    async def slow(*a, **k):
+        await gate.wait()
+        return await plain(*a, **k)
+    monkeypatch.setattr(account, "send_message", slow)
+    monkeypatch.setattr(local, "PATIENCE", 0.05)
+    words = "send", "chat=@masha", "text=раз"
+    assert await run(monkeypatch, *words) == 1
+    assert "not be done twice" in capsys.readouterr().err
+    gate.set()
+    assert await run(monkeypatch, *words) == 0 and len(account.done) == 1
+    assert await run(monkeypatch, *words) == 0 and len(account.done) == 2
+
+
+SEND = "send", "chat=@masha", "text=раз"
+
+
+UNIX = pytest.mark.skipif(os.name == "nt", reason="there are no Unix sockets in Python on Windows")
+
+
+def dies_before_it_reads(state):
+    with socket.socket(socket.AF_UNIX) as wire:
+        wire.connect(str(state / "telex.sock"))
+        wire.sendall("\0".join([os.getcwd(), *SEND]).encode())
+        wire.shutdown(socket.SHUT_WR)
+        assert wire.recv(1, socket.MSG_PEEK) == b"0"
+
+
+def dies_before_it_tells(state):
+    unread, stdout = os.pipe()
+    os.close(unread)
+    with os.fdopen(stdout, "wb") as nobody:
+        done = subprocess.run([sys.executable, "-m", "telex.call", *SEND], stdout=nobody, stderr=subprocess.PIPE,
+                              env=os.environ | {"TELEX_STATE": str(state)}, check=False)
+    assert done.returncode and b"BrokenPipe" in done.stderr
+
+
+@pytest.mark.parametrize("dies", [dies_before_it_reads, dies_before_it_tells])
+async def test_a_change_whose_answer_nobody_took_is_not_done_again(door, monkeypatch, capsys, dies):
+    account, state = door
+    if call.WINDOWS:
+        pytest.skip("these two speak to a Unix socket")
+    await asyncio.to_thread(dies, state)
+    assert len(account.done) == 1
+    assert await run(monkeypatch, *SEND) == 0 and len(account.done) == 1
+    assert '"id":77' in capsys.readouterr().out
+    assert await run(monkeypatch, *SEND) == 0 and len(account.done) == 2
+
+
+async def test_a_named_change_happens_once_even_when_its_answer_was_read(door, monkeypatch, capsys):
+    account, _ = door
+    account.fail = errors.ChatWriteForbiddenError(None)
+    assert await run(monkeypatch, *SEND, "--once=a") == 1
+    account.fail, account.sent = None, []
+    assert [await run(monkeypatch, *SEND, "--once=a") for _ in range(3)] == [0] * 3 and len(account.done) == 1
+    [first, *others] = capsys.readouterr().out.splitlines()
+    assert others == [first] * 2
+    assert await run(monkeypatch, *SEND, "--once=b") == 0 and len(account.done) == 2
+    assert await run(monkeypatch, *SEND) == 0 and len(account.done) == 3
+    assert await run(monkeypatch, *SEND, "--once=") == 1 and len(account.done) == 3
+    assert "needs a key" in capsys.readouterr().err
+
+
+@UNIX
+async def test_a_change_that_was_done_stays_done_when_the_service_leaves_before_the_receipt(socket_dir, monkeypatch, capsys):
+    monkeypatch.setattr(call, "STATE", str(socket_dir))
+    asked = []
+
+    async def leaves(reader, writer):
+        asked.append(await reader.read(-1) if not asked else await reader.read(1))
+        if len(asked) == 1:
+            writer.write(b"0 r1\nsent")
+            writer.close()
+        else:
+            writer.transport.abort()
+    async with await asyncio.start_unix_server(leaves, socket_dir / "telex.sock"):
+        assert await run(monkeypatch, *SEND) == 0
+    assert capsys.readouterr().out == "sent" and len(asked) == 2
+
+
+async def test_a_withdrawn_key_takes_its_pair_along(tmp_path):
+    (tmp_path / "owner.json").write_text("{}")
+    owner = auth.Owner("http://x", tmp_path)
+    client = types.SimpleNamespace(client_id="c")
+    one, other = owner.issue("c", [], None), owner.issue("c", [], None)
+    await owner.revoke_token(await owner.load_access_token(one.access_token))
+    assert await owner.load_refresh_token(client, one.refresh_token) is None
+    assert await owner.load_refresh_token(client, other.refresh_token)
+    await owner.revoke_token(await owner.load_refresh_token(client, other.refresh_token))
+    assert await owner.load_access_token(other.access_token) is None
+
+
+async def test_a_used_key_is_dead(tmp_path):
+    (tmp_path / "owner.json").write_text("{}")
+    owner = auth.Owner("http://x", tmp_path)
+    used = await owner.load_refresh_token(types.SimpleNamespace(client_id="c"), owner.issue("c", [], None).refresh_token)
+    await owner.exchange_refresh_token(types.SimpleNamespace(client_id="c"), used, [])
+    with pytest.raises(auth.TokenError):
+        await owner.exchange_refresh_token(types.SimpleNamespace(client_id="c"), used, [])
+
+
+@UNIX
+async def test_a_service_that_dies_is_no_success(socket_dir, monkeypatch, capsys):
+    monkeypatch.setattr(call, "STATE", str(socket_dir))
+
+    async def dies(reader, writer):
+        await reader.read(-1)
+        writer.close()
+    async with await asyncio.start_unix_server(dies, socket_dir / "telex.sock"):
+        assert await run(monkeypatch, "send", "chat=@masha", "text=x") == 1
+    assert "look at the chat" in capsys.readouterr().err
+
+
+async def test_a_script_given_again_joins_the_one_at_work(door, monkeypatch):
+    account, _ = door
+    gate, plain = asyncio.Event(), account.send_message
+
+    async def slow(*a, **k):
+        await gate.wait()
+        return await plain(*a, **k)
+    monkeypatch.setattr(account, "send_message", slow)
+    lines = '{"tool": "send", "args": {"chat": "@masha", "text": "раз"}}'
+    both = [asyncio.create_task(asyncio.to_thread(call.ask, ["run", lines])) for _ in range(2)]
+    await asyncio.sleep(0.2)
+    gate.set()
+    assert [code for code, _ in await asyncio.gather(*both)] == [0, 0] and len(account.done) == 1
+
+
+async def test_failures_have_codes(door, monkeypatch, capsys):
+    account, state = door
+    assert await run(monkeypatch, "read", "chat=777000") == 1
+
+    async def flood(*a, **k):
+        raise errors.FloodWaitError(None, 9)
+    monkeypatch.setattr(account, "page", flood)
+    assert await run(monkeypatch, "read", "chat=@masha") == 5
+    assert "wait 9 s" in capsys.readouterr().err
+    assert [c["error"] for c in calls(state)] == ["Refused", "FloodWaitError"]
+
+
+async def test_batch_from_stdin_returns_each_result_and_refuses_changes(door, monkeypatch, capsys):
+    account, _ = door
+    assert await run(monkeypatch, "help") == 0
+    assert "batch calls=-" in capsys.readouterr().out
+    requests = [
+        {"tool": "read", "args": {"chat": "101", "limit": 1}},
+        {"tool": "send", "args": {"chat": "101", "text": "нет"}},
+        {"tool": "read", "args": {"chat": "102", "limit": 1}},
+    ]
+    assert await run(monkeypatch, "--plain", "batch", "calls=-", stdin=json.dumps(requests)) == 0
+    first, refused, last = json.loads(capsys.readouterr().out)["answers"]
+    assert first["result"]["chat"]["id"] == 101 and first["result"]["seen"] == 2
+    assert refused["tool"] == "send" and "a batch only reads" in refused["error"]
+    assert not any(isinstance(r, f.messages.SendMessageRequest) for r in account.sent)
+    assert last["result"]["chat"]["id"] == 102 and last["result"]["messages"] == []
+
+
+async def test_many_calls_in_one_run(door, monkeypatch, capsys):
+    lines = [{"tool": "read", "args": {"chat": "@masha"}}, {"tool": "nope"}]
+    assert await run(monkeypatch, "run", stdin="\n".join(map(json.dumps, lines))) == 1
+    first, second = map(json.loads, capsys.readouterr().out.splitlines())
+    assert first["messages"] and "nope" in second["error"]
+    assert await run(monkeypatch, "run", stdin=json.dumps(lines[0])) == 0
+    capsys.readouterr()
+    await run(monkeypatch, "status")
+    status = json.loads(capsys.readouterr().out)
+    assert status["calls_7_days"]["read"]["calls"] == 2 and status["calls_7_days"]["unknown"]
+
+
+async def test_a_file_is_saved_and_the_spool_is_empty(door, monkeypatch, capsys):
+    account, state = door
+
+    async def fetched(*asked):
+        (state / "files").mkdir(exist_ok=True)
+        (state / "files" / "t").write_bytes(b"x\xff")
+        return [(state / "files" / "t", "../a.bin", "")]
+    monkeypatch.setattr(srv.Telex, "fetched", lambda self, *a: fetched(*a))
+    assert await run(monkeypatch, "file", "chat=@masha", "message_id=5", f"to={state}") == 0
+    assert (state / "a.bin").read_bytes() == b"x\xff" and not list((state / "files").iterdir())
+    (state / "a.bin").write_bytes(b"the owner's own")
+    assert await run(monkeypatch, "file", "chat=@masha", "message_id=5", f"to={state}") == 0
+    assert (state / "a-2.bin").read_bytes() == b"x\xff"
+    assert await run(monkeypatch, "file", "chat=@masha", "message_id=5", f"to={state}/a.bin") == 1
+    assert (state / "a.bin").read_bytes() == b"the owner's own" and not (state / "a-3.bin").exists()
+
+
+async def test_help_names_the_arguments(door, monkeypatch, capsys):
+    assert await run(monkeypatch, "help", "act") == 0
+    assert "react" in capsys.readouterr().out
+
+
+async def test_service_down(socket_dir, monkeypatch, capsys):
+    monkeypatch.setattr(call, "STATE", str(socket_dir))
+    assert await run(monkeypatch, "status") == 3
+
+
+def test_the_command_starts_light():
+    code = "import sys; sys.path.insert(0, '.'); import telex.call; print([m for m in ('telethon', 'mcp', 'json', 're') if m in sys.modules])"
+    assert subprocess.check_output([sys.executable, "-IS", "-c", code], text=True).strip() == "[]"
+
+
+async def test_local_files_are_sent(door, monkeypatch, capsys):
+    account, state = door
+    (state / "отчет.txt").write_text("привет")
+    _, args, _ = local.meaning(["send", "chat=me", "files=отчет.txt"], state)
+    with local.lent(args) as args:
+        [f] = args["files"]
+        assert f["name"] == "отчет.txt" and tg.file_bytes(f)[0].endswith(f["token"])
+
+
+async def test_an_album_comes_whole(door, monkeypatch, capsys):
+    account, state = door
+
+    def photo(i, album):
+        m = message(i, 101, "")
+        m.grouped_id = album
+        m.media = t.MessageMediaPhoto(photo=t.Photo(i, 2, b"", NOW, [t.PhotoSize("x", 5, 6, 7)], 4))
+        return m
+
+    here = {i: photo(i, a) for i, a in ((4, 1), (5, 8), (6, 8), (7, None))}
+
+    async def get(peer, ids):
+        return [here.get(i) for i in ids] if isinstance(ids, list) else here[ids]
+
+    async def fetch(m, path):
+        path.write_bytes(bytes([m.id]))
+    monkeypatch.setattr(account, "get_messages", get)
+    monkeypatch.setattr(account, "fetch", fetch)
+    goal = state / "new"
+    assert await run(monkeypatch, "file", "chat=@masha", "message_id=6", "album=true",
+                     f"to={goal}") == 0
+    assert sorted(p.read_bytes() for p in goal.iterdir()) == [b"\5", b"\6"]
+    assert await run(monkeypatch, "file", "chat=@masha", "message_id=6", f"to={goal}") == 0
+    assert len(list(goal.iterdir())) == 2 and not list((state / "files").iterdir())
+
+
+@UNIX
+def test_the_launcher_runs_the_command(socket_dir, monkeypatch):
+    from telex import cli
+
+    monkeypatch.setenv("HOME", str(socket_dir))
+    (socket_dir / ".local/bin").mkdir(parents=True)
+    cli.launcher()
+    done = subprocess.run([socket_dir / ".local/bin/telex", "status"], capture_output=True,
+                          text=True, check=False)
+    assert done.returncode == 3 and "not running" in done.stderr
+
+
+async def test_a_text_cannot_name_another_chat(door, monkeypatch, capsys):
+    account, _ = door
+    assert await run(monkeypatch, "send", "chat=@masha", "text=-", stdin="hi\0chat=300") == 2
+    assert await run(monkeypatch, "send", "chat=@masha", "text=hi", "chat=300") == 1
+    said = capsys.readouterr().err
+    assert "NUL" in said and "twice" in said

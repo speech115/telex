@@ -1,36 +1,25 @@
-# Contributing to Telex
-
-Thanks for helping. Telex (`telex`) signs in as a real Telegram account, so changes are
-small, tested, and reviewed one at a time.
-
-## Before you start
-
-- **Bugs:** open an issue with the [bug form](https://github.com/speech115/telex/issues/new?template=bug_report.yml).
-  Include `tg --version` and the exact command. Never paste session files,
-  `api_id` / `api_hash`, phone numbers or real message text.
-- **New features:** open a [feature request](https://github.com/speech115/telex/issues/new?template=feature_request.yml)
-  first. New user-facing behavior, dependencies and subsystems are agreed
-  before any code.
-- **Security problems:** report privately, as [SECURITY.md](SECURITY.md) explains.
-- **Questions:** use [Discussions](https://github.com/speech115/telex/discussions).
-
-## Development
+# Contributing
 
 ```sh
-git clone https://github.com/speech115/telex && cd telex
 uv sync
-./scripts/gate.sh          # ruff, project checks, ty, pytest
-./scripts/gate.sh --static # the fast checks only
+uv run ruff check .
+uv run pytest -q -n auto
 ```
 
-The rules every change follows are in [AGENTS.md](AGENTS.md). In short:
+The tests never talk to Telegram. CI runs them on Linux, macOS and Windows, and installs Telex anew on each.
 
-- Keep `TELEX_READONLY=1` while developing. Tests never touch a live account.
-- Test at the CLI seam: `main(argv)` with `FakeClient`. A bug fix starts with a
-  test that fails on `main`.
-- One change per pull request to `main`, from a branch. Prefix the title with
-  `Breaking:` when a JSON field or flag is removed or renamed.
-- Code, docs, commit messages and CLI output are in English.
+- One change in one pull request. A fix starts with a test that failed before it.
+- Ask in an issue first about a new tool, a new dependency or a change of what people see.
+- Never put real messages, names, numbers, keys or sessions into code, tests or issues.
 
-By contributing you agree that your work is released under the [MIT License](LICENSE)
-and that you follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+| Where | What |
+|---|---|
+| `call.py`, `local.py` | The command, and the private line to the service |
+| `cli.py`, `setup.py`, `setup_web.py`, `service.py`, `skill.py` | Setup, the page, the background service, the skills |
+| `server.py`, `act.py`, `api.py` | The tools, everyday changes, any other Telegram method |
+| `tg.py`, `memory.py`, `history.py`, `news.py`, `words.py` | Connections, the file of messages, search |
+| `clone.py`, `clones.py`, `proof.py`, `match.py`, `carry.py` | Copies of channels, checked message by message |
+| `auth.py`, `events.py` | The public address, for ChatGPT and claude.ai |
+
+To try your checkout by hand without touching your own Telex, set `TELEX_STATE` and `TELEX_CONFIG` to other places and run
+`uv run telex serve`.

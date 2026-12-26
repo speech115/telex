@@ -1,6 +1,0 @@
-#!/usr/bin/env bash
-while read -r _ local_sha _ _; do
-  if [[ "$local_sha" != 0000000000000000000000000000000000000000 ]]; then
-    exec "$(git rev-parse --show-toplevel)/scripts/gate.sh" --static
-  fi
-done

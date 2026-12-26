@@ -1,623 +1,108 @@
-import functools
-import json
+import base64
 import os
-import shutil
-import subprocess
-import tempfile
-from contextlib import asynccontextmanager, contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
-from types import SimpleNamespace
+from tempfile import TemporaryDirectory
 
 import pytest
-from telethon import errors as telethon_errors
-from telethon.tl import types as tl_types
+from telethon.sessions import MemorySession
+from telethon.tl import functions as f
+from telethon.tl import types as t
+
+from telex import tg
+
+NOW = datetime(2026, 12, 22, 6, 0, tzinfo=UTC)
+MASHA = t.User(id=101, first_name="Маша", last_name="Фёдорова", access_hash=1, username="masha")
+MASHA2 = t.User(id=102, first_name="Маша", last_name="Иванова", access_hash=2)
+SERVICE = t.User(id=777000, first_name="Telegram", access_hash=3)
+TEAM = t.Channel(id=500, title="Команда", photo=t.ChatPhotoEmpty(), date=NOW, access_hash=4,
+                 megagroup=True)
+USERS = [MASHA, MASHA2, SERVICE]
 
 
-class FakeClient:
-    """Duck-typed stand-in for TelegramClient used by command tests."""
-
-    def __init__(
-        self,
-        dialogs=(),
-        messages=(),
-        entities=None,
-        me=None,
-        search_messages=None,
-        message_total=None,
-        participants=(),
-        participants_count=None,
-        participant_search=None,
-        replies=None,
-        resolve_phone_result=None,
-        common_chats_result=None,
-        peer_dialogs=None,
-        outbox_read_date=None,
-        read_participants=None,
-    ):
-        self._dialogs = list(dialogs)
-        self._messages = list(messages)
-        self._entities = entities or {}
-        self._me = me
-        self._search_messages = search_messages or {}
-        self._message_total = message_total
-        self._participants = list(participants)
-        self._participants_count = participants_count
-        self._participant_search = participant_search
-        self._replies = dict(replies or {})
-        self._resolve_phone_result = resolve_phone_result
-        self._common_chats_result = common_chats_result
-        self._peer_dialogs = peer_dialogs
-        self._outbox_read_date = outbox_read_date
-        self._read_participants = read_participants
-        self.session = ns(
-            takeout_id=None,
-            get_entity_rows_by_username=lambda username: None,
-            get_entity_rows_by_name=lambda name: None,
-        )
-        self.iter_messages_calls = []
-        self.iter_messages_reverse_calls = []
-        self.iter_dialogs_calls = []
-        self.get_messages_calls = []
-        self.event_handlers = []
-        self.iter_participants_calls = []
-        self.takeout_calls = []
-        self.takeout_error = None
-        self.iter_messages_error = None
-        self.call_requests = []
-
-    async def iter_dialogs(
-        self,
-        limit=None,
-        *,
-        offset_date=None,
-        offset_id=0,
-        offset_peer=None,
-        **_kwargs,
-    ):
-        self.iter_dialogs_calls.append(
-            {
-                "limit": limit,
-                "offset_date": offset_date,
-                "offset_id": offset_id,
-                "offset_peer": offset_peer,
-            }
-        )
-        dialogs = list(self._dialogs)
-        if offset_peer is not None:
-            start = 0
-            target = getattr(offset_peer, "user_id", None)
-            if target is None:
-                target = getattr(offset_peer, "channel_id", None)
-            if target is None:
-                target = getattr(offset_peer, "chat_id", None)
-            if target is None and isinstance(offset_peer, int):
-                target = offset_peer
-            if target is not None:
-                for index, dialog in enumerate(dialogs):
-                    entity = getattr(dialog, "entity", dialog)
-                    entity_id = getattr(entity, "id", None)
-                    if entity_id == target:
-                        start = index + 1
-                        break
-                dialogs = dialogs[start:]
-        for dialog in dialogs[:limit]:
-            yield dialog
-
-    async def iter_messages(
-        self,
-        entity,
-        search=None,
-        limit=None,
-        reverse=False,
-        min_id=0,
-        offset_id=0,
-        offset_date=None,
-        reply_to=None,
-        from_user=None,
-        wait_time=None,
-    ):
-        self.iter_messages_calls.append((entity, search, limit))
-        self.iter_messages_reverse_calls.append(reverse)
-        self.iter_messages_kwargs = {
-            "min_id": min_id,
-            "offset_id": offset_id,
-            "offset_date": offset_date,
-            "reply_to": reply_to,
-            "from_user": from_user,
-            "wait_time": wait_time,
-        }
-        if self.iter_messages_error is not None:
-            raise self.iter_messages_error
-        messages = self._search_messages.get(search, self._messages)
-        if from_user is not None:
-            wanted = str(from_user).lstrip("@")
-            messages = [
-                message
-                for message in messages
-                if getattr(getattr(message, "sender", None), "username", None) == wanted
-            ]
-        messages = [message for message in messages if message.id > min_id]
-        if offset_id:
-            messages = [message for message in messages if message.id < offset_id]
-        if offset_date is not None:
-            messages = [
-                message
-                for message in messages
-                if message.date and message.date < offset_date
-            ]
-        if reply_to is not None:
-            messages = [
-                message
-                for message in messages
-                if getattr(message, "topic", None) == reply_to
-            ]
-        if reverse:
-            messages = list(reversed(messages))
-        for message in messages[:limit]:
-            yield message
-
-    @asynccontextmanager
-    async def takeout(self, **kwargs):
-        self.takeout_calls.append(kwargs)
-        if self.takeout_error is not None:
-            raise self.takeout_error
-        yield self
-
-    async def iter_participants(self, entity, limit=None):
-        self.iter_participants_calls.append((entity, limit))
-        for participant in self._participants[:limit]:
-            yield participant
-
-    async def get_entity(self, key):
-        if key not in self._entities:
-            raise ValueError(f"no entity {key!r}")
-        return self._entities[key]
-
-    async def get_input_entity(self, key):
-        from telethon.tl import types
-
-        if isinstance(key, types.Channel):
-            return types.InputPeerChannel(
-                channel_id=key.id, access_hash=key.access_hash
-            )
-        if isinstance(key, types.User):
-            return types.InputPeerUser(user_id=key.id, access_hash=key.access_hash)
-        if isinstance(key, types.Chat):
-            return types.InputPeerChat(chat_id=key.id)
-        return key
-
-    def add_event_handler(self, callback, event):
-        self.event_handlers.append((callback, event))
-
-    def remove_event_handler(self, callback, event=None):
-        """Mirror Telethon: match the callback and, if given, the event type."""
-        if event is not None and not isinstance(event, type):
-            event = type(event)
-        kept = [
-            (cb, ev)
-            for (cb, ev) in self.event_handlers
-            if not (cb == callback and (event is None or isinstance(ev, event)))
-        ]
-        found = len(self.event_handlers) - len(kept)
-        self.event_handlers = kept
-        return found
-
-    def fire_update(self, update):
-        """Deliver an update to every registered raw handler, awaited."""
-        import asyncio
-
-        for callback, _ in self.event_handlers:
-            asyncio.get_event_loop().create_task(callback(update))
-
-    async def get_me(self):
-        return self._me
-
-    async def get_messages(self, entity, ids=None, limit=None, reply_to=None):
-        self.get_messages_calls.append((entity, ids, limit, reply_to))
-        if reply_to is not None:
-            messages = list(self._replies.get(reply_to, ()))
-            return messages[:limit] if limit is not None else messages
-        if limit == 0:
-            return ns(total=self._message_total)
-        if isinstance(ids, list):
-            return [
-                next(
-                    (message for message in self._messages if message.id == item), None
-                )
-                for item in ids
-            ]
-        return next((message for message in self._messages if message.id == ids), None)
-
-    async def __call__(self, request):
-
-        from telethon.tl import functions
-
-        self.call_requests.append(request)
-        if isinstance(request, functions.contacts.ResolvePhoneRequest):
-            if self._resolve_phone_result is None:
-                raise AssertionError(
-                    "FakeClient received ResolvePhoneRequest but no "
-                    "resolve_phone_result was configured"
-                )
-            return self._resolve_phone_result
-        if isinstance(request, functions.channels.GetFullChannelRequest):
-            if self._participants_count is None:
-                raise AssertionError(
-                    "FakeClient received GetFullChannelRequest but no "
-                    "participants_count was configured"
-                )
-            return ns(full_chat=ns(participants_count=self._participants_count))
-        if isinstance(request, functions.channels.GetParticipantsRequest):
-            if self._participant_search is None:
-                raise AssertionError(
-                    "FakeClient received GetParticipantsRequest but no "
-                    "participant_search was configured"
-                )
-            query = getattr(request.filter, "q", "")
-            users = list(self._participant_search.get(query, ()))
-            return ns(users=users, count=len(users))
-        if isinstance(request, functions.messages.GetCommonChatsRequest):
-            if self._common_chats_result is None:
-                raise AssertionError(
-                    "FakeClient received GetCommonChatsRequest but no "
-                    "common_chats_result was configured"
-                )
-            return self._common_chats_result
-        if isinstance(request, functions.messages.GetPeerDialogsRequest):
-            if self._peer_dialogs is None:
-                return ns(dialogs=[], messages=[], chats=[], users=[])
-            if isinstance(self._peer_dialogs, BaseException):
-                raise self._peer_dialogs
-            if callable(self._peer_dialogs):
-                return self._peer_dialogs(request)
-            return self._peer_dialogs
-        if isinstance(request, functions.messages.GetOutboxReadDateRequest):
-            if self._outbox_read_date is None:
-                raise AssertionError(
-                    "FakeClient received GetOutboxReadDateRequest but no "
-                    "outbox_read_date was configured"
-                )
-            if isinstance(self._outbox_read_date, BaseException):
-                raise self._outbox_read_date
-            if callable(self._outbox_read_date):
-                return self._outbox_read_date(request)
-            return self._outbox_read_date
-        if isinstance(request, functions.messages.GetMessageReadParticipantsRequest):
-            if self._read_participants is None:
-                raise AssertionError(
-                    "FakeClient received GetMessageReadParticipantsRequest but no "
-                    "read_participants was configured"
-                )
-            if isinstance(self._read_participants, BaseException):
-                raise self._read_participants
-            if callable(self._read_participants):
-                return self._read_participants(request)
-            return self._read_participants
-        if isinstance(
-            request,
-            (
-                functions.messages.MarkDialogUnreadRequest,
-                functions.messages.ToggleDialogPinRequest,
-                functions.folders.EditPeerFoldersRequest,
-                functions.account.UpdateNotifySettingsRequest,
-            ),
-        ):
-            return True
-        raise AssertionError(f"FakeClient received unexpected raw request: {request!r}")
+def message(id, user, text):
+    return t.Message(id=id, peer_id=t.PeerUser(user), message=text, date=NOW)
 
 
-@pytest.fixture(autouse=True)
-def state_dir_env(request, tmp_path, monkeypatch):
-    """Each test sees only the telex environment it sets itself.
-
-    A `TELEX_READONLY=1` or `TELEX_ACCOUNT` exported in the developer's shell
-    turned hundreds of tests red, and a test without `TELEX_CONFIG` read the
-    real `~/.config/telex/config.toml`. Live smoke is the exception: it runs
-    against the real config on purpose.
-    """
-    monkeypatch.setenv("TELEX_STATE_DIR", str(tmp_path / "state"))
-    if request.node.path.parent.name == "live":
-        return
-    for name in list(os.environ):
-        if name.startswith(("TELEX_", "TGCLI_")) and name != "TELEX_STATE_DIR":
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("TELEX_CONFIG", str(tmp_path / "no-config.toml"))
+HISTORY = {101: [message(2, 101, "оплатим счёт завтра"), message(1, 101, "привет")]}
 
 
-class PaceClock:
-    """Fake time for every `pace.Pace`: a wait advances it instead of sleeping."""
+class Fake(tg.Account):
+    def __init__(self, log=None):
+        super().__init__("main", MemorySession(), 1, "x", log or tg.Log(":memory:"))
+        self.sent, self.fail = [], None
+        self.now: dict[int, t.Message | None] = {}
+        self.tops, self.team = [HISTORY[101][0]], TEAM
+        self._mb_entity_cache.extend(USERS, [TEAM])
+        self.session.process_entities(t.contacts.Found([], [], [TEAM], USERS))
+        for entity in (*USERS, TEAM):
+            self._learn(entity)
 
-    def __init__(self):
-        self.now = 0.0
-        self.sleeps = []
+    @property
+    def done(self):
+        return [r for r in self.sent if not isinstance(r, f.users.GetUsersRequest)]
 
-    def clock(self) -> float:
-        return self.now
+    async def caught_up(self):
+        pass
 
-    async def sleep(self, seconds: float) -> None:
-        self.sleeps.append(seconds)
-        self.now += seconds
-
-
-@pytest.fixture(autouse=True)
-def pace_clock(monkeypatch):
-    """Paced loops run on fake time; `.sleeps` lists the waits they asked for.
-
-    Each test is its own invocation, so the `--max-runtime` cap starts unset.
-    """
-    from telex import pace
-
-    fake = PaceClock()
-    monkeypatch.setattr(
-        pace, "Pace", functools.partial(pace.Pace, sleep=fake.sleep, clock=fake.clock)
-    )
-    pace.reset()
-    return fake
+    async def __call__(self, request, ordered=False, flood_sleep_threshold=None):
+        await request.resolve(self, tg.utils)
+        bytes(request)
+        self.sent.append(request)
+        if self.fail:
+            raise self.fail
+        match request:
+            case f.messages.GetHistoryRequest():
+                rows = HISTORY.get(getattr(request.peer, "user_id", 101), [])
+                rows = [m for m in rows if not request.offset_id or m.id < request.offset_id]
+                if len(rows) > request.limit > 0:
+                    return t.messages.MessagesSlice(len(rows), rows[: request.limit], [], [], USERS)
+                return t.messages.Messages(rows, [], [], USERS)
+            case f.messages.GetMessagesRequest():
+                ids = [getattr(x, "id", 1) for x in request.id]
+                rows = [self.now.get(i, message(i, 101, "а")) or t.MessageEmpty(i, None) for i in ids]
+                return t.messages.Messages(rows, [], [], USERS)
+            case f.messages.SearchGlobalRequest() | f.messages.SearchRequest():
+                rows = [message(9, 777000, "Login code: 12345"), HISTORY[101][0]]
+                return t.messages.Messages(rows, [], [], USERS)
+            case f.messages.GetDialogsRequest():
+                top = [message(9, 777000, "Login code: 12345"), HISTORY[101][0]]
+                read = t.PeerNotifySettings()
+                dialogs = [
+                    t.Dialog(m.peer_id, m.id, 0, 0, 3, 0, 0, 0, read) for m in top
+                ]
+                return t.messages.Dialogs(dialogs, top, [], USERS)
+            case f.messages.GetPeerDialogsRequest():
+                asked = {tg.utils.get_peer_id(p.peer) for p in request.peers}
+                top = [m for m in self.tops if tg.utils.get_peer_id(m.peer_id) in asked]
+                return t.messages.PeerDialogs(
+                    [t.Dialog(m.peer_id, m.id, 0, 0, 3, 0, 0, 0, t.PeerNotifySettings())
+                     for m in top], top, [self.team], USERS, None)
+            case f.contacts.GetContactsRequest():
+                return t.contacts.Contacts([], 0, USERS)
+            case f.messages.SendMessageRequest():
+                return t.UpdateShortSentMessage(id=77, pts=1, pts_count=1, date=NOW, out=True)
+            case f.contacts.ResolveUsernameRequest():
+                return t.contacts.ResolvedPeer(t.PeerUser(101), [], USERS)
+            case f.users.GetUsersRequest() if not isinstance(request.id[0], t.InputUserSelf):
+                return [u for u in USERS if u.id == request.id[0].user_id]
+            case f.users.GetUsersRequest():
+                return [t.User(id=7, is_self=True, first_name="Я", access_hash=5)]
+            case f.upload.SaveFilePartRequest():
+                return True
+        return t.Updates([], [], [], NOW, 0)
 
 
 @pytest.fixture
-def wide_umask():
-    """Worst-case umask 0o000 so nothing masks state modes for the code."""
-    previous = os.umask(0o000)
-    try:
-        yield
-    finally:
-        os.umask(previous)
-
-
-def make_session_fake(monkeypatch, fake_client):
-    """Route session.client(...) to a FakeClient for every caller."""
-    from telex import session
-
-    @asynccontextmanager
-    async def fake_session(account, *, mutation_safe=False, role=None):
-        fake_client.session_mutation_safe = mutation_safe
-        yield fake_client
-
-    monkeypatch.setattr(session, "client", fake_session)
-
-
-def ns(**kwargs) -> SimpleNamespace:
-    return SimpleNamespace(**kwargs)
-
-
-TRANSIENT_ERRORS = [
-    pytest.param(
-        lambda: telethon_errors.FloodWaitError(request=None, capture=30), id="flood"
-    ),
-    pytest.param(
-        lambda: telethon_errors.FloodPremiumWaitError(request=None, capture=30),
-        id="premium-flood",
-    ),
-    pytest.param(
-        lambda: telethon_errors.ServerError(request=None, message="INTERNAL", code=500),
-        id="internal",
-    ),
-    pytest.param(
-        lambda: telethon_errors.TimedOutError(
-            request=None, message="TIMEOUT", code=-503
-        ),
-        id="timeout",
-    ),
-    pytest.param(
-        lambda: telethon_errors.rpc_message_to_error(
-            tl_types.RpcError(error_code=500, error_message="RPC_CALL_FAIL"), None
-        ),
-        id="rpc-call-fail",
-    ),
-    pytest.param(
-        lambda: ConnectionError("Connection to Telegram failed 5 time(s)"),
-        id="connection",
-    ),
-]
-
-
-def transient_exit_code(error: Exception) -> int:
-    flood = (telethon_errors.FloodWaitError, telethon_errors.FloodPremiumWaitError)
-    return 5 if isinstance(error, flood) else 1
-
-
-@pytest.fixture(autouse=True)
-def _fast_test_io(request, monkeypatch):
-    """Avoid WAL sidecars and disk fsyncs in tests unless explicitly opted out."""
-    if request.node.get_closest_marker("real_sqlite") is None:
-        from telex.archive import schema as archive_schema
-        from telex.clone import statedb
-
-        monkeypatch.setattr(archive_schema, "_JOURNAL_MODE", "MEMORY")
-        monkeypatch.setattr(archive_schema, "_SYNCHRONOUS", "OFF")
-        monkeypatch.setattr(statedb, "_JOURNAL_MODE", "MEMORY")
-        monkeypatch.setattr(statedb, "_SYNCHRONOUS", "OFF")
-    if request.node.get_closest_marker("real_fsync") is None:
-        from telex import atomic
-
-        monkeypatch.setattr(os, "fsync", lambda _fd: None)
-        monkeypatch.setattr(atomic, "fsync_directory", lambda _path: None)
-
-
-SAMPLE_CONFIG = """
-default_account = "main"
-
-[accounts.main]
-api_id = 12345
-api_hash = "abcdef0123456789"
-"""
-
-
-def write_config(
-    root: Path,
-    monkeypatch,
-    text: str = SAMPLE_CONFIG,
-    *,
-    state_dir: bool = False,
-    session: bool = False,
-) -> Path:
-    path = root / "config.toml"
-    path.write_text(text)
-    monkeypatch.setenv("TELEX_CONFIG", str(path))
-    if state_dir or session:
-        state = root / "state"
-        monkeypatch.setenv("TELEX_STATE_DIR", str(state))
-        if session:
-            (state / "sessions").mkdir(parents=True, exist_ok=True)
-            (state / "sessions" / "main.session").write_bytes(b"x")
-        else:
-            state.mkdir(parents=True, exist_ok=True)
-        return state
-    return path
-
-
-@contextmanager
-def short_env(
-    monkeypatch,
-    *,
-    config: str = SAMPLE_CONFIG,
-    prefix: str = "tg",
-    session: bool = False,
-):
-    """Short `/tmp` root so Unix socket paths stay under macOS's 104-byte cap."""
-    root = Path(tempfile.mkdtemp(prefix=prefix))
-    try:
-        state = write_config(root, monkeypatch, config, state_dir=True, session=session)
-        yield root, state
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
+def socket_dir():
+    with TemporaryDirectory(dir=None if os.name == "nt" else "/tmp", ignore_cleanup_errors=True) as directory:
+        yield Path(directory)
 
 
 @pytest.fixture
-def config_env(tmp_path, monkeypatch):
-    write_config(tmp_path, monkeypatch)
+def account():
+    return Fake()
 
 
-@pytest.fixture
-def archive_config_env(tmp_path, monkeypatch):
-    return write_config(
-        tmp_path, monkeypatch, SAMPLE_CONFIG + 'session = "main"\n', session=True
-    )
-
-
-CLONE_REMOTE_CONFIG = SAMPLE_CONFIG + '\n[clone]\nremote = "clone-host.invalid"\n'
-
-
-class FakeSsh:
-    """Stands in for `subprocess.run` inside `telex.remote` only, so a test can
-    still start real processes: records each ssh argv and answers with
-    `result` (a CompletedProcess, or raises it)."""
-
-    def __init__(self) -> None:
-        self.calls: list[list[str]] = []
-        self.kwargs: list[dict] = []
-        self.result: object = subprocess.CompletedProcess([], 0, "", "")
-
-    def __call__(self, command, **kwargs):
-        self.calls.append(command)
-        self.kwargs.append(kwargs)
-        if isinstance(self.result, BaseException):
-            raise self.result
-        return self.result
-
-
-@pytest.fixture
-def fake_ssh(monkeypatch):
-    from telex import remote
-
-    fake = FakeSsh()
-    monkeypatch.setattr(
-        remote, "subprocess", SimpleNamespace(**{**vars(subprocess), "run": fake})
-    )
-    return fake
-
-
-@pytest.fixture
-def run_json(capsys):
-    from telex.cli import main
-
-    def _run(argv: list[str], *, code: int = 0):
-        assert main(argv) == code
-        return json.loads(capsys.readouterr().out)
-
-    return _run
-
-
-@pytest.fixture(autouse=True)
-def _shift_wall_clock_for_timebomb_guard(monkeypatch):
-    raw = os.environ.get("TELEX_TEST_FUTURE_DAYS")
-    if not raw:
-        return
-    days = int(raw)
-    if days == 0:
-        return
-    import sys
-    import time as time_mod
-    from datetime import datetime as real_datetime, timedelta
-
-    from telex import login_state
-    from telex.archive import dialogs_cache, fast_read, media as archive_media
-    from telex.clone import state as clone_state
-    from telex.commands import status as status_cmd
-
-    delta = timedelta(days=days)
-    offset_seconds = delta.total_seconds()
-    real_time = time_mod.time
-    monkeypatch.setattr(time_mod, "time", lambda: real_time() + offset_seconds)
-
-    class _ShiftedMeta(type):
-        def __instancecheck__(cls, instance):
-            return isinstance(instance, real_datetime)
-
-    class _ShiftedDateTime(real_datetime, metaclass=_ShiftedMeta):
-        @classmethod
-        def now(cls, tz=None):
-            return real_datetime.now(tz) + delta
-
-    targets = [
-        fast_read,
-        archive_media,
-        dialogs_cache,
-        status_cmd,
-        login_state,
-        clone_state,
-    ]
-    seen = {id(mod) for mod in targets}
-    for name, mod in list(sys.modules.items()):
-        if mod is None or id(mod) in seen:
-            continue
-        if (name.startswith("telex.") or name.startswith("tests.")) and getattr(
-            mod, "datetime", None
-        ) is real_datetime:
-            targets.append(mod)
-            seen.add(id(mod))
-    for mod in targets:
-        if getattr(mod, "datetime", None) is real_datetime:
-            monkeypatch.setattr(mod, "datetime", _ShiftedDateTime)
-
-
-def pytest_collection_modifyitems(config, items):
-    from tests import sharding
-
-    weights = sharding.load()
-    spec = os.environ.get("TELEX_TEST_SHARD")
-    if spec:
-        index, count = sharding.parse(spec)
-        shards = sharding.assign([item.nodeid for item in items], weights, count)
-        keep = [
-            item
-            for item, shard in zip(items, shards, strict=True)
-            if shard == index - 1
-        ]
-        dropped = [
-            item
-            for item, shard in zip(items, shards, strict=True)
-            if shard != index - 1
-        ]
-        if dropped:
-            config.hook.pytest_deselected(items=dropped)
-        items[:] = keep
-    if weights:
-        workerinput = getattr(config, "workerinput", None)
-        workers = int(workerinput["workercount"]) if workerinput else 1
-        if workers > 1:
-            perm = sharding.order_for_workers(
-                [item.nodeid for item in items], weights, workers
-            )
-            items[:] = [items[i] for i in perm]
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()

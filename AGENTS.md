@@ -1,19 +1,10 @@
-# Telex — agent rules
+# Telex: rules for agents that work on this code
 
-Run `./scripts/gate.sh` to verify all checks (ruff, check-bans, check-comments, ty, pytest).
-
-1. **The live account is real.** Keep `TELEX_READONLY=1`. Run Telegram writes (`send`, `edit`, `delete`, `forward`, `clone` writes, `login`) only when the owner explicitly asked in this session, with `TELEX_READONLY=0`. Never open `.session` files with bare `python3`.
-2. **Test at the CLI seam** (`main(argv)` + `FakeClient`). Bug fixes start with a test that fails on `main`. Keep tests compact: reuse `tests/conftest.py` fixtures, extend the existing module, parametrize, and stay near 1.5x the source lines you add.
-3. **Ask the owner first** before adding new user-facing behavior, a new dependency, or a new subsystem.
-4. **Git & Language:** branch `claude/<topic>`, one change per PR to `main`, never push to `main`, enable squash auto-merge, `Breaking:` PR title if removing/renaming a JSON field or flag, release only when asked. Talk to the owner in Russian; code, docs, commits, and CLI output in English.
-
-## Enforcement map
-
-| Contract | Enforced by |
-|---|---|
-| `TELEX_READONLY=1`, no bare `python3` on `.session` | `.claude/settings.json`, `guard_session_files.py`, `tests/test_agent_guardrails.py` |
-| Every CLI command classified, gated, and command-level deny-checked | `tests/test_command_classes.py`, `tests/test_prop_deny_security.py` |
-| Floods, paging waits, atomic writes, `chatref`, and static ban rules | `scripts/check-bans.py`, `tests/test_check_bans.py` |
-| Telethon TL schema coverage | `tests/test_telethon_schema_coverage.py` |
-| Concurrency & socket/daemon invariants | `tests/test_concurrency_models.py`, `tests/models/concurrency_models.py` |
-| JSON/exit-code contracts & no new comments | `tests/snapshots/`, `tests/test_prop_cli_contract.py`, `scripts/check-comments.py` |
+1. The accounts on this machine are real. Do not run `send`, `act`, `do`, `draft_message` or `clone_run` unless the owner
+   asked for it in this session, and never open or print `.session`, `.db`, `telex.toml` or `owner.json` files.
+2. Checks: `uv run ruff check .` and `uv run pytest -q -n auto`. The tests need no network. A fix starts with a failing test.
+3. Everything has to work on macOS, Linux and Windows: no `fcntl`, Unix sockets or signals outside `locks.py`, `local.py`,
+   `call.py` and `service.py`.
+4. The name is Telex: the package, the command, the paths and the texts.
+5. Work on a branch, one change in one pull request to `main`. Release only when the owner asks. See CONTRIBUTING.md for
+   the map of the code.
