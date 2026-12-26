@@ -94,6 +94,7 @@ async def adopt(client, state: Path, old: Path) -> dict:
                  if m and not isinstance(m, types.MessageService)}  # fmt: skip
         result[leg] = take(taken := clone.Ledger(fresh), part, shown, copy, twins, marks)
         taken.owner = owner
+        taken.db.close()
         ready.append((fresh, state / name))
     for fresh, final in reversed(ready):  # the posts last: their ledger says that all of it is here
         fresh.rename(final)

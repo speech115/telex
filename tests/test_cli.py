@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from conftest import MASHA, Fake
 from telethon import errors
@@ -17,7 +19,7 @@ async def test_config_opens_private_files(home):
     config, [account] = server.load()
     assert account.alias == "main" and config["public_url"] == "http://x"
     files = list(server.STATE.iterdir())
-    assert files and all(f.stat().st_mode & 0o077 == 0 for f in files)
+    assert files and (os.name == "nt" or all(f.stat().st_mode & 0o077 == 0 for f in files))
 
 
 async def test_check_prints_no_content(home, monkeypatch, capsys):

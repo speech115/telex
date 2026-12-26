@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import sys
 import time
 from types import SimpleNamespace
@@ -228,6 +229,7 @@ def no_pause(monkeypatch):
     monkeypatch.setattr(watch.time, "sleep", lambda _: None)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the command here is for a Unix shell")
 def test_a_batch_comes_as_it_was_until_the_command_takes_it(tmp_path, monkeypatch):
     out, pauses = tmp_path / "out", []
     command = f"cat >> {out}; test -e {tmp_path}/fine"

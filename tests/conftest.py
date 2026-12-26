@@ -1,5 +1,6 @@
 import base64
 import os
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,6 +11,15 @@ from telethon.tl import functions as f
 from telethon.tl import types as t
 
 from telex import tg
+
+if os.name == "nt":  # every commit waits for the disk there, and the tests make thousands
+    CONNECT = sqlite3.connect
+
+    def hasty(*args, **more):
+        db = CONNECT(*args, **more)
+        db.execute("PRAGMA synchronous=OFF")
+        return db
+    sqlite3.connect = hasty
 
 NOW = datetime(2026, 12, 22, 6, 0, tzinfo=UTC)
 MASHA = t.User(id=101, first_name="Маша", last_name="Фёдорова", access_hash=1, username="masha")

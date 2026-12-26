@@ -251,7 +251,8 @@ def test_windows_stops_a_service_that_does_not_answer(tmp_path, monkeypatch):
         def kill(*words):
             assert words[0] == "taskkill" and words[-1] == str(one.pid)
             one.kill(), one.wait()
-        monkeypatch.setattr(service, "tell", kill)
+        if os.name != "nt":
+            monkeypatch.setattr(service, "tell", kill)
         service.halt()
     assert not service.watched()
 
