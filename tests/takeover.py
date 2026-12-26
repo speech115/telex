@@ -97,7 +97,7 @@ async def adopt(client, state: Path, old: Path) -> dict:
         taken.db.close()
         ready.append((fresh, state / name))
     for fresh, final in reversed(ready):  # the posts last: their ledger says that all of it is here
-        fresh.rename(final)
+        fresh.replace(final)
     return result
 
 

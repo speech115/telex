@@ -191,7 +191,7 @@ async def test_a_takeover_that_fails_leaves_no_ledger(home, old):
 
 @pytest.mark.parametrize("where", ["reading", "putting in place"])
 async def test_a_takeover_that_fails_at_the_comments_is_made_again(home, both, monkeypatch, where):
-    (tg, old), rename, done = both, Path.rename, []
+    (tg, old), rename, done = both, Path.replace, []
 
     def second_fails(path, to):
         done.append(to)
@@ -203,7 +203,7 @@ async def test_a_takeover_that_fails_at_the_comments_is_made_again(home, both, m
             raise ConnectionError
         return await real(peer, *a, **k)
     with monkeypatch.context() as m, pytest.raises(OSError):
-        m.setattr(*(tg, "get_messages", broken) if where == "reading" else (Path, "rename", second_fails))
+        m.setattr(*(tg, "get_messages", broken) if where == "reading" else (Path, "replace", second_fails))
         await adopt(tg, home, old)
     assert not list(home.glob("clone-*.db"))
     assert {leg: r["taken"] for leg, r in (await adopt(tg, home, old)).items()} == {"posts": 5, "comments": 1}
