@@ -24,9 +24,10 @@ class QR:
     url = "tg://login?token=x"
 
     def __init__(self, world):
-        self.world, self.expires = world, datetime.now(UTC) + timedelta(seconds=30)
+        self.world, self.expires = world, datetime.now(UTC) + timedelta(seconds=30 + world.behind)
 
     async def wait(self, timeout):
+        self.world.waited = timeout
         await self.world.scan.wait()
         if self.world.locked:
             raise errors.SessionPasswordNeededError(None)
@@ -37,6 +38,7 @@ class Telegram:
 
     def __init__(self, world, path):
         self.world, self.path, self.there = world, path, False
+        self._sender = SimpleNamespace(_state=SimpleNamespace(time_offset=world.behind))
 
     def is_connected(self):
         return self.there
@@ -77,8 +79,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "STATE", tmp_path / "state")
     monkeypatch.setattr(server, "CONFIG", tmp_path / "telex.toml")
     server.STATE.mkdir()
-    there = SimpleNamespace(scan=asyncio.Event(), locked=False, refuse=None, undone=0, me=MASHA)
-    monkeypatch.setattr(setup, "client", lambda path, keys: Telegram(there, path))
+    there = SimpleNamespace(scan=asyncio.Event(), locked=False, refuse=None, undone=0, me=MASHA, behind=0)
+    monkeypatch.setattr(setup, "client", lambda path, keys, **_: Telegram(there, path))
     return there
 
 
@@ -126,6 +128,27 @@ async def test_keys_that_telegram_refuses_are_asked_again(world):
     assert flow.step == "keys" and flow.error == {"code": "bad_keys"} and not server.CONFIG.exists()
     world.refuse = None
     assert await flow.act("keys", {"api_id": "17", "api_hash": HASH}) == "ok" and flow.step == "qr"
+    await flow.close()
+
+
+@pytest.mark.parametrize("behind", [260, -260])
+async def test_a_wrong_clock_does_not_keep_a_dead_code_on_the_page(world, behind):
+    world.behind, world.waited, flow = behind, None, setup.Flow("main")
+    await flow.act("keys", {"api_id": "17", "api_hash": HASH})
+    await until(lambda: world.waited)
+    assert 25 < flow.view()["qr"]["expires_in"] <= 30 and 25 < world.waited <= 30
+    await flow.close()
+
+
+async def test_the_login_hears_that_the_code_was_scanned(tmp_path, monkeypatch):
+    """Telegram tells it with an update, and sends none to a client that wants none."""
+    async def connect(self): ...
+    monkeypatch.setattr(server, "STATE", tmp_path)
+    monkeypatch.setattr(server, "CONFIG", tmp_path / "telex.toml")
+    monkeypatch.setattr(setup.TelegramClient, "connect", connect)
+    flow = setup.Flow("main")
+    flow.keys = 17, HASH
+    assert not (await flow.opened())._no_updates
     await flow.close()
 
 

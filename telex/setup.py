@@ -90,8 +90,8 @@ def drop(path: Path) -> None:
         path.with_name(path.name + end).unlink(missing_ok=True)
 
 
-def client(path: Path, keys: tuple[int, str]) -> TelegramClient:
-    return TelegramClient(str(path), *keys, receive_updates=False, flood_sleep_threshold=0, **tg.DEVICE)
+def client(path: Path, keys: tuple[int, str], updates: bool = False) -> TelegramClient:
+    return TelegramClient(str(path), *keys, receive_updates=updates, flood_sleep_threshold=0, **tg.DEVICE)
 
 
 def claim(alias: str, me: int) -> None:
@@ -114,7 +114,7 @@ class Flow:
         self.finished, self.turn = asyncio.Event(), asyncio.Lock()
         self.staged = server.STATE / f"{alias}.setup.session"
         self.client, self.watcher, self.failure = None, None, None
-        self.qr, self.number = None, 0
+        self.qr, self.number, self.until = None, 0, 0.0
         self.phone, self.sent = "", ""
 
     async def start(self) -> None:
@@ -145,10 +145,9 @@ class Flow:
         seen = {"step": self.step, "alias": self.alias, "error": self.error,
                 "paths": {"config": shown(server.CONFIG), "session": shown(session(self.alias))}}  # fmt: skip
         if self.step == "qr" and self.qr:
-            left = (self.qr.expires - datetime.now(UTC)).total_seconds()
             svg = segno.make_qr(self.qr.url, error="m").svg_inline(
                 omitsize=True, border=4, dark="#0b1520", svgclass="qr-code", lineclass=None)  # fmt: skip
-            seen["qr"] = {"id": self.number, "svg": svg, "expires_in": max(0, round(left))}
+            seen["qr"] = {"id": self.number, "svg": svg, "expires_in": max(0, round(self.until - time.monotonic()))}
         if self.step == "code":
             seen["phone"] = f"{self.phone[:2]}…{self.phone[-2:]}"
         if self.step == "password":
@@ -200,7 +199,7 @@ class Flow:
     async def opened(self) -> TelegramClient:
         if self.client is None:
             drop(self.staged)
-            self.client = client(self.staged, self.keys)
+            self.client = client(self.staged, self.keys, updates=True)  # a scan of the QR code is an update
         if not self.client.is_connected():
             with telegram():
                 await self.client.connect()
@@ -219,6 +218,8 @@ class Flow:
 
     def renewed(self, qr) -> None:
         self.qr, self.number = qr, self.number + 1
+        ahead = self.client._sender._state.time_offset  # `expires` is by Telegram's clock, and the one here may be wrong
+        self.until = time.monotonic() + (qr.expires - datetime.now(UTC)).total_seconds() - ahead
 
     async def watch(self) -> None:
         try:
@@ -234,9 +235,8 @@ class Flow:
 
     async def scanned(self) -> bool:
         while True:
-            left = (self.qr.expires - datetime.now(UTC)).total_seconds()
             try:
-                await self.qr.wait(max(left, 5))
+                await self.qr.wait(max(self.until - time.monotonic(), 5))
                 return False
             except TimeoutError:
                 await self.qr.recreate()
