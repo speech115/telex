@@ -37,7 +37,7 @@ from . import batch as several
 from .memory import OR
 
 MAX_CHARS = 32_000
-PART = 14_000  # characters of a text file at a time: quotes and line ends take two in JSON
+PART = MAX_CHARS - 1000  # of a text file at a time, as JSON; the rest is for its name and link
 MAX_UPLOAD = 2_000_000_000
 MAX_IMAGE = 3_500_000
 LONG_SPEECH = 900
@@ -329,6 +329,17 @@ def before(end):
 
 def local_call() -> bool:
     return local.HERE.get()
+
+
+def parts_of(text: str) -> list[str]:
+    parts, at = [], 0
+    while at < len(text):
+        size = PART
+        while (long := len(json.dumps(text[at:at + size], ensure_ascii=False))) > PART:
+            size = max(1, min(size, len(text) - at) * PART // long - 1)
+        parts.append(text[at:at + size])
+        at += size
+    return parts
 
 
 def _fit(result: Any, most: int = 0) -> tuple[Any, str]:
@@ -737,13 +748,13 @@ def register(server: MCPServer, app: Telex) -> None:
                     shown.append(Image(data=path.read_bytes(), format=mime.split("/")[1]))
                 elif mime.startswith("text/") or mime.endswith(("json", "xml")):
                     said = path.read_text("utf-8", errors="replace")
-                    if local_call() or len(json.dumps(said, ensure_ascii=False)) <= MAX_CHARS - 100:
+                    if local_call() or len(parts := parts_of(said)) < 2:
                         shown.append(out({"text": said}))
                         continue
-                    if not 1 <= part <= (parts := -(-len(said) // PART)):
-                        raise api.Refused(f"this file has {parts} parts")
+                    if not 1 <= part <= len(parts):
+                        raise api.Refused(f"this file has {len(parts)} parts")
                     there = {"link": f"{app.url}/f/{token}"} if app.url else {}
-                    shown.append(out({"text": said[(part - 1) * PART:part * PART], "part": part, "parts": parts,
+                    shown.append(out({"text": parts[part - 1], "part": part, "parts": len(parts),
                                       **there, "name": name, "mime": mime, "size": size}))
                 else:
                     there = {"link": f"{app.url}/f/{token}"} if app.url else {"to_save_it": "give to=PATH"}

@@ -298,11 +298,19 @@ async def test_who_asked_to_read_only_gets_no_more(live):
     assert not account.sent
 
 
+@pytest.mark.parametrize("text", ["a\x00" * 10_000, "\x00" * 40_000, "слово " * 9000, "a" * 70_000 + "\x00" * 9000, "x", ""])
+def test_every_part_of_a_text_fits_and_none_is_lost(text):
+    parts = srv.parts_of(text)
+    assert "".join(parts) == text
+    about = {"part": 1, "parts": 99, "link": "x" * 200, "name": "n" * 255, "mime": "text/plain", "size": 1}
+    assert all("truncated" not in srv.out({"text": p} | about) for p in parts)
+
+
 async def test_a_long_text_file_is_read_in_parts(live, monkeypatch, tmp_path):
     url, _, owner, _ = live
     token = owner.issue("c", [], None).access_token
     whole = "".join(f"{i},строка \"{i}\"\n" for i in range(5000))
-    (tmp_path / "t").write_text(whole, "utf-8")
+    (tmp_path / "t").write_bytes(whole.encode())
 
     async def fetched(self, *asked):
         return [(tmp_path / "t", "a.csv", "text/csv")]
