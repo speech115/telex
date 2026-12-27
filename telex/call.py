@@ -44,6 +44,10 @@ def exchange(words: list[str]) -> tuple[int, bytes, str]:
 
 def main() -> int:
     words = sys.argv[1:]
+    if WINDOWS:
+        for stream in (sys.stdin, sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
     if words in (["--version"], ["version"]):
         from importlib.metadata import version
 
@@ -58,10 +62,6 @@ def main() -> int:
         import subprocess  # files and pipes in the language of the system would lose letters
 
         return subprocess.run([sys.executable, "-X", "utf8", "-m", "telex.call", *words], check=False).returncode
-    if WINDOWS:
-        for stream in (sys.stdin, sys.stdout, sys.stderr):
-            if hasattr(stream, "reconfigure"):
-                stream.reconfigure(encoding="utf-8")
     if words and words[0] in MANAGE:
         packages_are_hidden = sys.flags.no_site
         if packages_are_hidden:
