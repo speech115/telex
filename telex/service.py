@@ -48,7 +48,7 @@ def plist() -> bytes:
 def systemd() -> str:
     there = "".join(f'Environment="{name}={value}"\n' for name, value in places().items())
     return f"""[Unit]
-Description=Telex: the Telegram for your AI agent
+Description=Telex: the best Telegram for AI agents
 After=network-online.target
 
 [Service]
