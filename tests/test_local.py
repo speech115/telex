@@ -357,3 +357,14 @@ async def test_a_text_cannot_name_another_chat(door, monkeypatch, capsys):
     assert await run(monkeypatch, "send", "chat=@masha", "text=hi", "chat=300") == 1
     said = capsys.readouterr().err
     assert "NUL" in said and "twice" in said
+
+
+def test_help_on_a_russian_windows(monkeypatch):
+    """Git Bash hands over a pipe in cp1251, which has no emoji."""
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1251")
+    monkeypatch.setattr(call, "WINDOWS", True)
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setattr(sys, "argv", ["telex", "help"])
+    assert call.main() == 0
+    out.flush()
+    assert "👍" in out.buffer.getvalue().decode()
