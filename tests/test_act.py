@@ -86,6 +86,7 @@ CASES = [
     ("archive", {"chat": "@masha", "on": False}, f.folders.EditPeerFoldersRequest, {}),
     ("join", {"link": "https://t.me/+AbCdEf123456"}, f.messages.ImportChatInviteRequest, {"hash": "AbCdEf123456"}),
     ("leave", {"chat": TEAM_ID}, f.channels.LeaveChannelRequest, {}),
+    ("leave", {"chat": GROUP_ID}, f.messages.DeleteChatUserRequest, {"chat_id": 300, "user_id": t.InputUserSelf()}),
     ("create", {"title": "Новый"}, f.channels.CreateChannelRequest, {"title": "Новый", "broadcast": True, "megagroup": False}),
     ("create", {"title": "Г", "kind": "supergroup"}, f.channels.CreateChannelRequest, {"megagroup": True, "broadcast": False}),
     ("rename", {"chat": TEAM_ID, "title": "Имя"}, f.channels.EditTitleRequest, {"title": "Имя"}),

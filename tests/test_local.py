@@ -13,7 +13,7 @@ from telethon import errors
 from telethon.tl import functions as f
 from telethon.tl import types as t
 
-from telex import auth, call, local, tg
+from telex import act, auth, call, local, tg
 from telex import server as srv
 
 
@@ -280,6 +280,18 @@ async def test_a_file_is_saved_and_the_spool_is_empty(door, monkeypatch, capsys)
 async def test_help_names_the_arguments(door, monkeypatch, capsys):
     assert await run(monkeypatch, "help", "act") == 0
     assert "react" in capsys.readouterr().out
+
+
+def test_words_of_an_action_stay_words(tmp_path):
+    for word in ("2026", "true", "[1]", "007"):
+        for key in ("text", "title", "question"):
+            assert local.meaning(["act", "edit", f"{key}={word}"], tmp_path)[1]["args"] == {key: word}
+    assert local.meaning(["act", "pin", "message_id=5", "silent=true"], tmp_path)[1]["args"] == {"message_id": 5, "silent": True}
+
+
+def test_every_argument_that_is_words_is_known():
+    every = [p for fn in act.ACTIONS.values() for p in act.takes(fn).values()]
+    assert {p.name for p in every if p.annotation in (str, str | None)} - {"to", "user"} == local.WORDS
 
 
 async def test_service_down(socket_dir, monkeypatch, capsys):

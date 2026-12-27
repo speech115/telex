@@ -64,6 +64,8 @@ auth.resetLoginEmail
 auth.sendCode
 auth.signIn
 auth.signUp
+channels.deleteChannel
+channels.deleteHistory
 functions.destroyAuthKey
 functions.destroySession
 functions.getFutureSalts
@@ -85,6 +87,11 @@ functions.reqPq
 functions.reqPqMulti
 functions.rpcDropAnswer
 functions.setClientDHParams
+messages.deleteChat
+messages.deleteHistory
+messages.deletePhoneCallHistory
+messages.deleteSavedHistory
+messages.deleteTopicHistory
 messages.editChatCreator
 payments.applyGiftCode
 payments.assignAppStoreTransaction

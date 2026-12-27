@@ -37,6 +37,7 @@ from . import batch as several
 from .memory import OR
 
 MAX_CHARS = 32_000
+PART = MAX_CHARS - 1000  # of a text file at a time, as JSON; the rest is for its name and link
 MAX_UPLOAD = 2_000_000_000
 MAX_IMAGE = 3_500_000
 LONG_SPEECH = 900
@@ -300,18 +301,12 @@ EVENT_CHARS = 4000
 NEWS, PAGE = 20, 100
 SIDES = 4
 DELETE_METHODS = frozenset({
-    "channels.deleteHistory",
     "channels.deleteMessages",
     "channels.deleteParticipantHistory",
-    "messages.deleteChat",
     "messages.deleteChatUser",
-    "messages.deleteHistory",
     "messages.deleteMessages",
-    "messages.deletePhoneCallHistory",
-    "messages.deleteSavedHistory",
-    "messages.deleteTopicHistory",
 })
-NON_CHANNEL_DELETES = frozenset({"messages.deleteMessages", "messages.deletePhoneCallHistory"})
+NON_CHANNEL_DELETES = frozenset({"messages.deleteMessages"})
 MSG_ACTIONS = frozenset({"edit", "delete", "forward", "vote", "new_poll", "click", "pin", "rename", "add", "ban"})
 
 
@@ -334,6 +329,17 @@ def before(end):
 
 def local_call() -> bool:
     return local.HERE.get()
+
+
+def parts_of(text: str) -> list[str]:
+    parts, at = [], 0
+    while at < len(text):
+        size = PART
+        while (long := len(json.dumps(text[at:at + size], ensure_ascii=False))) > PART:
+            size = max(1, min(size, len(text) - at) * PART // long - 1)
+        parts.append(text[at:at + size])
+        at += size
+    return parts
 
 
 def _fit(result: Any, most: int = 0) -> tuple[Any, str]:
@@ -721,9 +727,9 @@ def register(server: MCPServer, app: Telex) -> None:
 
     @tool(READ)
     async def file(chat: str = "", message_id: int = 0, album: bool = False,
-                   story_id: int = 0, account: str | None = None):  # fmt: skip
+                   story_id: int = 0, part: int = 1, account: str | None = None):  # fmt: skip
         """See an attachment, or with `album` all that came together: pictures and text inline,
-        the rest as a one-hour link. story_id: of a story of this chat instead (t.me/name/s/7 is 7).
+        the rest as a one-hour link. part: of a long text, which comes in `parts`. story_id: of a story of this chat instead (t.me/name/s/7 is 7).
         Without a message: a one-hour URL to PUT a file to, for `send`."""
         async with telling(pick=True):
             if not (message_id or story_id):
@@ -741,7 +747,15 @@ def register(server: MCPServer, app: Telex) -> None:
                     room -= size
                     shown.append(Image(data=path.read_bytes(), format=mime.split("/")[1]))
                 elif mime.startswith("text/") or mime.endswith(("json", "xml")):
-                    shown.append(out({"text": path.read_text(errors="replace")}))
+                    said = path.read_text("utf-8", errors="replace")
+                    if local_call() or len(parts := parts_of(said)) < 2:
+                        shown.append(out({"text": said}))
+                        continue
+                    if not 1 <= part <= len(parts):
+                        raise api.Refused(f"this file has {len(parts)} parts")
+                    there = {"link": f"{app.url}/f/{token}"} if app.url else {}
+                    shown.append(out({"text": parts[part - 1], "part": part, "parts": len(parts),
+                                      **there, "name": name, "mime": mime, "size": size}))
                 else:
                     there = {"link": f"{app.url}/f/{token}"} if app.url else {"to_save_it": "give to=PATH"}
                     shown.append(out({**there, "name": name,
@@ -926,9 +940,7 @@ def register(server: MCPServer, app: Telex) -> None:
             args = args or {}
             audit(a.alias, method, args)
             target: int | None = None
-            if method == "messages.deleteSavedHistory":
-                target = await resolve_chat_id(a, "me")
-            elif method in ("messages.deleteChat", "messages.deleteChatUser"):
+            if method == "messages.deleteChatUser":
                 target = await resolve_chat_id(a, args.get("chat_id"), basic_group=True)
             elif method in DELETE_METHODS or method == "messages.sendMessage":
                 raw_target = args.get("peer") if "peer" in args else args.get("channel")

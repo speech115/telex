@@ -49,6 +49,13 @@ jobs:
         run: |
           $env:TELEX_SOURCE = "file:///" + ($PWD.Path -replace '\\', '/')
           Get-Content -Raw install.ps1 | Invoke-Expression
+      - name: A new terminal finds it on a clean computer
+        if: runner.os != 'Windows'
+        run: |
+          clean=$(mktemp -d)
+          shell=/bin/bash; [ "$RUNNER_OS" = macOS ] && shell=/bin/zsh
+          env -i HOME="$clean" SHELL=$shell PATH=/usr/bin:/bin TELEX_NO_SETUP=1 TELEX_SOURCE="file://$PWD" sh < install.sh
+          env -i HOME="$clean" SHELL=$shell PATH=/usr/bin:/bin $shell -lc 'telex --version'
       - name: Start, ask, stop
         shell: bash
         run: |

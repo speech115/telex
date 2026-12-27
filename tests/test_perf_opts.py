@@ -299,7 +299,7 @@ async def test_opus56_findings_spans_own_updates_counts_and_until(ask):
     assert a.log.top_span(101) == (1, 64)
     assert a.latest[101][1] == 64 and a.waits[101] is False
 
-    # 4. DELETE_METHODS are all real layer methods; readHistory keeps spans; deleteTopicHistory invalidates only target
+    # 4. DELETE_METHODS are all real layer methods; readHistory keeps spans; deleteParticipantHistory invalidates only its target
     assert server.DELETE_METHODS <= api.METHODS.keys()
 
     async def fake_invoke(method, args, write=False):
@@ -309,14 +309,8 @@ async def test_opus56_findings_spans_own_updates_counts_and_until(ask):
     await ask("do", method="messages.readHistory", args={"peer": "101"})
     assert a.log.top_span(101) == (1, 64)
     a.log.span(102, 1, 5)
-    await ask("do", method="messages.deleteTopicHistory", args={"peer": "101", "top_msg_id": 1})
+    await ask("do", method="channels.deleteParticipantHistory", args={"channel": "101", "participant": "102"})
     assert a.log.top_span(101) is None
-    assert a.log.top_span(102) == (1, 5)
-    # "me" resolves via get_input_entity (not prefix-matching a contact name)
-    a.log.span(7, 1, 10)
-    a.log.span(102, 1, 5)
-    await ask("do", method="messages.deleteSavedHistory", args={})
-    assert a.log.top_span(7) is None
     assert a.log.top_span(102) == (1, 5)
 
     # 5. counts shows "the owner" for both out=true and the older outgoing=true

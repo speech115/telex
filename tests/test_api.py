@@ -7,7 +7,7 @@ from telethon.tl import types as t
 
 from telex import api
 
-OPEN = [n for n in api.METHODS if not api.DENIED.search(n) or api.HARMLESS.match(n)]
+OPEN = [n for n in api.METHODS if n not in api.WIPES and (not api.DENIED.search(n) or api.HARMLESS.match(n))]
 
 
 def sample(annotation, depth=0):
@@ -64,11 +64,22 @@ async def test_account_and_money_stay_closed(account, name):
 
 
 @pytest.mark.parametrize("name", [
-    "messages.deleteHistory", "messages.getBotCallbackAnswer", "channels.joinChannel",
+    "messages.deleteMessages", "messages.getBotCallbackAnswer", "channels.joinChannel",
 ])
 async def test_get_refuses_changes(account, name):
     with pytest.raises(api.Refused, match="`do`"):
         await account.invoke(name, {}, write=False)
+
+
+@pytest.mark.parametrize("name", [
+    "channels.deleteChannel", "channels.deleteHistory", "messages.deleteChat", "messages.deleteHistory",
+    "messages.deletePhoneCallHistory", "messages.deleteSavedHistory", "messages.deleteTopicHistory",
+])
+async def test_nobody_deletes_a_whole_chat_or_its_history(account, name):
+    for write in (True, False):
+        with pytest.raises(api.Refused, match="whole chat"):
+            await account.invoke(name, {}, write=write)
+    assert not account.sent
 
 
 @pytest.mark.parametrize("args", [
