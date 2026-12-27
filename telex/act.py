@@ -176,7 +176,10 @@ async def join(a, link: str):
 async def leave(a, chat):
     if isinstance(chat, t.InputPeerUser | t.InputPeerSelf):
         raise api.Refused("a private chat cannot be left; deleting it is not offered here")
-    await a.delete_dialog(chat)
+    if is_channel(chat):
+        await a.delete_dialog(chat)
+    else:  # there delete_dialog would delete the owner's copy of the history too
+        await a(f.messages.DeleteChatUserRequest(chat.chat_id, t.InputUserSelf()))
 
 
 async def create(a, title: str, kind: str = "channel", about: str = "", users: list = ()):

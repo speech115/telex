@@ -23,6 +23,8 @@ WINDOWS = os.name == "nt"
 KEEP = 5_000_000
 PATIENCE, MEMORY, NAMED_MEMORY = 50, 3600, 86400
 NAMED = "--once="
+WORDS = {"about", "button", "emoji", "first_name", "format", "kind", "last_name",
+         "link", "question", "text", "title", "until", "username"}  # fmt: skip
 STILL = b"""it may have not ended yet: still working after 50 s. Give the same command again to get
 its answer; it will not be done twice.
 """
@@ -104,7 +106,7 @@ def meaning(words: list[str], folder: Path) -> tuple[str, dict, str]:
         args["files"] = [folder / Path(p).expanduser() for p in args["files"].split(",")]
     if action:
         account = {"account": args.pop("account")} if "account" in args else {}
-        args = {"action": action, "args": {k: value_of(v) for k, v in args.items()}} | account
+        args = {"action": action, "args": {k: v if k in WORDS else value_of(v) for k, v in args.items()}} | account
     return tool, args, to
 
 

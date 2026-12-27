@@ -6,6 +6,7 @@ function Install-Telex {
     $ErrorActionPreference = 'Stop'
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)  # uv names folders in UTF-8
     $repo = 'https://github.com/speech115/telex'
+    $before = $env:Path
     $env:Path = "$HOME\.local\bin;$env:Path"
 
     if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
@@ -30,7 +31,11 @@ function Install-Telex {
     uv tool install --quiet --force --python 3.12 "telex @ $source"
     if ($LASTEXITCODE) { throw 'Telex was not installed.' }
     $ErrorActionPreference = 'Continue'
-    uv tool update-shell 2>&1 | Out-Null
+    # With the Path of the person: uv adds its folder for good only when it is not there already.
+    $uv, $with = (Get-Command uv).Source, $env:Path
+    $env:Path = $before
+    & $uv tool update-shell 2>&1 | Out-Null
+    $env:Path = $with
     $ErrorActionPreference = 'Stop'
     & $telex --version
 

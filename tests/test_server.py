@@ -277,7 +277,7 @@ async def test_errors_say_what_to_do(live):
     account.fail = errors.FloodWaitError(request=None, capture=42)
     assert "wait 42 s" in text(await call(url, token, "read", chat="@masha"))
     account.fail = ConnectionError()
-    args = {"method": "messages.deleteHistory", "args": {"peer": "@masha"}}
+    args = {"method": "messages.deleteMessages", "args": {"id": [5]}}
     assert "may have run" in text(await call(url, token, "do", **args))
 
 
@@ -296,6 +296,29 @@ async def test_who_asked_to_read_only_gets_no_more(live):
         result = await call(url, token, name, **args)
         assert result.is_error and "read-only" in text(result), name
     assert not account.sent
+
+
+async def test_a_long_text_file_is_read_in_parts(live, monkeypatch, tmp_path):
+    url, _, owner, _ = live
+    token = owner.issue("c", [], None).access_token
+    whole = "".join(f"{i},строка \"{i}\"\n" for i in range(5000))
+    (tmp_path / "t").write_text(whole, "utf-8")
+
+    async def fetched(self, *asked):
+        return [(tmp_path / "t", "a.csv", "text/csv")]
+    monkeypatch.setattr(srv.Telex, "fetched", fetched)
+
+    async def part(n):
+        return json.loads(re.sub(r"⟦/?\w+⟧", "", text(await call(url, token, "file", chat="@masha", message_id=5, part=n))))
+    first = await part(1)
+    assert "truncated" not in first and first["parts"] > 1 and first["name"] == "a.csv"
+    assert "".join([(await part(n + 1))["text"] for n in range(first["parts"])]) == whole
+    async with httpx.AsyncClient() as http:
+        assert (await http.get(first["link"])).text == whole
+    beyond = await call(url, token, "file", chat="@masha", message_id=5, part=first["parts"] + 1)
+    assert beyond.is_error and "parts" in text(beyond)
+    (tmp_path / "t").write_text("коротко", "utf-8")
+    assert await part(1) == {"text": "коротко"}
 
 
 async def test_phone_uploads_a_file_once(live):

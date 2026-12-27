@@ -29,6 +29,15 @@ DENIED = re.compile(
     r"|^channels\.editcreator|^messages\.editchatcreator|password",
     re.IGNORECASE,
 )
+WIPES = {
+    "channels.deleteChannel",
+    "channels.deleteHistory",
+    "messages.deleteChat",
+    "messages.deleteHistory",
+    "messages.deletePhoneCallHistory",
+    "messages.deleteSavedHistory",
+    "messages.deleteTopicHistory",
+}
 HARMLESS = re.compile(
     r"^(payments\.(get|check)"
     r"|account\.get(authorizations|webauthorizations|accountttl)$"
@@ -95,6 +104,8 @@ def allowed(name: str, *, write: bool) -> type[TLRequest]:
         raise Refused(f"unknown method {name}; look it up with `schema`")
     if DENIED.search(name) and not HARMLESS.match(name):
         raise Refused(f"{name} is closed: login, password, sessions, ownership, money")
+    if name in WIPES:
+        raise Refused(f"{name} is closed: it deletes a whole chat or its history. The owner can do that in Telegram")
     if not write and not is_read(name):
         raise Refused(f"{name} changes Telegram; call it with `do`")
     return cls

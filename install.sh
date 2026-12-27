@@ -11,6 +11,7 @@ main() {
     Darwin | Linux) ;;
     *) say "This script is for macOS and Linux. For Windows: https://github.com/speech115/telex#install"; exit 1 ;;
   esac
+  before=$PATH
   PATH="$HOME/.local/bin:$PATH"
   export PATH
 
@@ -27,7 +28,8 @@ main() {
   fi
   say "Installing Telex..."
   uv tool install --quiet --force --python 3.12 "telex @ $source"
-  uv tool update-shell >/dev/null 2>&1 || true
+  # With the PATH of the person: uv adds its folder to the shell profile only when it is not there already.
+  PATH=$before "$(command -v uv)" tool update-shell >/dev/null 2>&1 || true
   telex="$(uv tool dir --bin)/telex"
   "$telex" --version
 

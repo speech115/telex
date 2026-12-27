@@ -5,12 +5,24 @@ their language, in plain words. Their own part is one page in the browser. Every
 
 If your commands run in a sandbox, run these outside it: they need the network and write to the home folder.
 
-## 1. Say what will happen
+## 1. Make sure that it will work for them
+
+Telex works for agents that run commands on the person's own computer: Claude Code, Codex, Gemini CLI, Antigravity, Cursor
+and others. Before you install anything, ask in which app they want to use Telegram, unless they said so already.
+
+- **You run in the cloud yourself** (ChatGPT or claude.ai in a browser or on a phone, a cloud task): stop. What you install
+  here stays on a machine that is not theirs. Tell them to open one of the agents above on their computer and to paste
+  the same request there.
+- **They want the ChatGPT or claude.ai app:** say that this installation alone will not do it. Those apps run in the cloud
+  and need Telex on a server that is always on, with a public address: [docs/remote.md](docs/remote.md). Offer an agent
+  on their computer instead, and go on only when they choose one.
+
+## 2. Say what will happen
 
 > A Telex page will open in your browser. It helps you get your own keys at my.telegram.org and shows a QR code. Scan it
 > in Telegram on your phone: Settings, Devices, Link Desktop Device.
 
-## 2. Run the installer
+## 3. Run the installer
 
 It installs the program, opens the page, waits for the person, starts the background service and puts the skill where the
 agents on this computer look for it. The page may take the person several minutes: run the command in the background, or
@@ -35,7 +47,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 
 If `telex` is not found afterwards, it is `~/.local/bin/telex`, on Windows `%USERPROFILE%\.local\bin\telex.exe`.
 
-## 3. Check
+## 4. Check
 
 ```sh
 telex status

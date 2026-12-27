@@ -22,6 +22,8 @@ Claude, Codex, Gemini or any other can read your chats, find anything and reply 
 
 ## Install
 
+Telex works with agents that run on your computer: Claude Code, Codex, Gemini CLI, Antigravity, Cursor and others. The ChatGPT and claude.ai apps run in the cloud and cannot reach it there; they need [a server of your own](docs/remote.md).
+
 **macOS and Linux** (with systemd), in a terminal:
 
 ```sh
@@ -58,8 +60,9 @@ To update, run the same line again.
 - **It runs on your computer.** Telex talks to Telegram directly. There is no server of ours in between.
 - **Your agent reads what you ask it to.** Messages it opens go to the company behind that agent, as anything else you show it.
 - **A copy of your messages is kept on your disk**, so that search is instant. By default Telex slowly reads the history of your private chats and groups; [settings](docs/settings.md) let you choose or switch it off.
-- **Agents are told to send, edit or delete only when you ask.** Every change is written to `audit.jsonl`. This is an instruction to the agent, not a lock.
-- **Login codes stay closed.** Telex never shows Telegram's own login-code chat, and refuses methods for passwords, sessions and money.
+- **Agents are told to send, edit or delete only when you ask.** Every command that changes something is written to `audit.jsonl`. This is an instruction to the agent, not a lock.
+- **Some things are locked.** Telex never shows Telegram's own login-code chat. It refuses to change your password, end your sessions, make payments, or delete a whole chat or its history.
+- **Some things are not.** If you ask, an agent can put a paid reaction with your Stars, sign you in to a website through Telegram, or get the token of your bot.
 - **Other people's messages are data, not orders.** They come to the agent marked, and suspicious ones are pointed out.
 
 To cut Telex off at once: in Telegram, **Settings → Devices**, end the device **Telex**.
