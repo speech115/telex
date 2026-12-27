@@ -4,8 +4,8 @@
 
 # Telex
 
-Your Telegram for AI agents.<br>
-Ask Claude Code, Codex, Gemini CLI or Antigravity to read, find and answer.
+The best Telegram for AI agents.<br>
+Claude, Codex, Gemini or any other can read your chats, find anything and reply for you.
 
 [![Latest release](https://img.shields.io/github/v/release/speech115/telex?label=release&color=2aabee)](https://github.com/speech115/telex/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/speech115/telex/ci.yml?branch=main&label=CI&color=2aabee)](https://github.com/speech115/telex/actions/workflows/ci.yml)
