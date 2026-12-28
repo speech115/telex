@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="{{lang}}">
+<html lang="{{lang}}" class="{{kind}}">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <meta name="robots" content="noindex">
@@ -18,7 +18,9 @@ code { overflow-wrap: anywhere; }
 .button { display: inline-block; font: inherit; font-weight: 600; margin-top: 4px; padding: 10px 18px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; text-decoration: none; cursor: pointer; }
 .button:focus-visible, summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .small { font-size: 15px; opacity: .75; margin-top: 36px; }
-html[lang=ru] [data-lang=en], html[lang=en] [data-lang=ru] { display: none; }
+.small + .small { margin-top: 12px; }
+.small a { color: inherit; }
+.public .invited, .invited .public, html[lang=ru] [data-lang=en], html[lang=en] [data-lang=ru] { display: none; }
 </style>
 <main data-lang="ru">
   <h1>Telegram для вашего ИИ</h1>
@@ -46,7 +48,9 @@ html[lang=ru] [data-lang=en], html[lang=en] [data-lang=ru] { display: none; }
   </details>
   <h2>Потом откроется страница входа</h2>
   <p>Отсканируйте QR-код в Telegram: <b>Настройки → Устройства → Подключить устройство</b>. Если есть облачный пароль, введите его. Следующее приложение подключится уже без QR-кода. Затем спросите: «Кому я не ответил?»</p>
-  <p class="small">Вход и копия переписки хранятся на этом сервере, и его владелец технически может их открыть. Чтобы отключить Telex и всё удалить, завершите сеанс Telex в Telegram: Настройки → Устройства.</p>
+  <p class="small public">Вход, новые сообщения и те, что запросил ваш ИИ, хранятся на этом сервере, и его владелец технически может их открыть. Чтобы отключить Telex и всё удалить, завершите сеанс Telex в Telegram: Настройки → Устройства.</p>
+  <p class="small public"><a href="/help?lang=ru">Помощь</a> · <a href="/privacy?lang=ru">Конфиденциальность</a> · <a href="/terms?lang=ru">Условия</a><br>Telex не связан с Telegram.</p>
+  <p class="small invited">Вход и копия переписки хранятся на этом сервере, и его владелец технически может их открыть. Чтобы отключить Telex и всё удалить, завершите сеанс Telex в Telegram: Настройки → Устройства.</p>
 </main>
 <main data-lang="en">
   <h1>Telegram for your AI</h1>
@@ -74,7 +78,9 @@ html[lang=ru] [data-lang=en], html[lang=en] [data-lang=ru] { display: none; }
   </details>
   <h2>Then a login page opens</h2>
   <p>Scan the QR code in Telegram: <b>Settings → Devices → Link Desktop Device</b>. Enter your cloud password if you have one. The next app connects without a QR code. Then ask: “Whom have I not answered?”</p>
-  <p class="small">The login and a copy of your messages are kept on this server, and its owner is technically able to open them. To disconnect Telex and delete everything, end the session Telex in Telegram: Settings → Devices.</p>
+  <p class="small public">The login, new messages and those your AI asked for are kept on this server, and its owner is technically able to open them. To disconnect Telex and delete everything, end the session Telex in Telegram: Settings → Devices.</p>
+  <p class="small public"><a href="/help?lang=en">Help</a> · <a href="/privacy?lang=en">Privacy</a> · <a href="/terms?lang=en">Terms</a><br>Telex is not affiliated with Telegram.</p>
+  <p class="small invited">The login and a copy of your messages are kept on this server, and its owner is technically able to open them. To disconnect Telex and delete everything, end the session Telex in Telegram: Settings → Devices.</p>
 </main>
 <script nonce="{{nonce}}">
 for (const button of document.querySelectorAll("[data-copy]")) button.addEventListener("click", () => {

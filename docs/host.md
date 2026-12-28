@@ -61,6 +61,26 @@ with it; nobody can begin a login without one.
 A person leaves by ending the session `Telex` in Telegram, Settings > Devices. Within some minutes their folder is deleted.
 Removing Telex from ChatGPT or Claude alone does not do that.
 
+## A public host
+
+With these lines in `telex.toml`, above any section, whoever comes may log in, without an invitation:
+
+```toml
+public = true
+operator = "Name of the person or company"   # shown on /privacy and /terms
+contact = "help@example.com"
+```
+
+It is made for the directories of Claude and ChatGPT ([directory.md](directory.md)), so it differs from a host for friends:
+
+- Everybody gets eleven tools: reading, searching, drafts, sending, editing, reactions. There is no `act`, `do`, `get`, `schema` or clones.
+- A stranger logs in by QR code alone: codes by SMS or in the app could be sent to other people's phones. Somebody with an invitation may still use a number.
+- The past is not copied. Messages that come while Telex is connected, and those an app reads, are kept until the person leaves.
+- `/help`, `/privacy` and `/terms` are served. Read them before you open the host: they have to be true of your server.
+- One visitor has three login pages at a time and all strangers together a hundred. The proxy must pass `X-Forwarded-For`, as Caddy and Cloudflare Tunnel do.
+
+`telex host people` shows such a person by their Telegram id, and `telex host remove ID` logs them out. They can come again while there is room (`most_people`).
+
 More settings, all above any section of `telex.toml`:
 
 ```toml

@@ -2,13 +2,16 @@
 
 A person never shares a process, a folder or a file with another: each has a Telex of their own (`server.behind_a_host`),
 and only this program can reach it, through a socket in that person's folder. The host itself knows three things: which
-apps were let in, whose Telegram each of them may see, and who is invited."""
+apps were let in, whose Telegram each of them may see, and who is invited. A public host (`public = true`) lets in whoever
+comes, by QR code alone, and gives them the few tools of `server.PUBLIC`."""
 
 import asyncio
 import base64
 import contextlib
 import hashlib
 import hmac
+import html
+import ipaddress
 import json
 import logging
 import os
@@ -54,6 +57,7 @@ MOST = 20
 MOST_MB = 1500
 MOST_WAITING = 400  # logins that no invited person has opened yet
 MOST_PAGES = 3  # of one invitation at a time
+MOST_STRANGERS = 100  # login pages of a public host that are open at a time, all visitors together
 MOST_CODES = 5  # that Telegram sends to phones for one invitation in an hour
 MOST_CLIENTS, CLIENT = 1000, 4096
 KNOWN = 90 * auth.DAY  # a browser that logged in connects the next app without a QR code
@@ -216,10 +220,10 @@ class Flow(setup.Flow):
             self.error = e.said
 
     def is_final(self) -> bool:
-        return self.step in setup.ENDED | {"refused", "failed"}
+        return self.step in setup.ENDED | {"refused", "full", "failed"}
 
     def view(self) -> dict:
-        about = {"host": urlsplit(self.house.url).hostname, "app": self.login.app, "next": self.next}
+        about = self.house.about(self.login) | {"next": self.next}
         return {k: v for k, v in super().view().items() if k not in ("paths", "alias")} | {"hosted": about}
 
     async def arrived(self) -> None:
@@ -228,7 +232,7 @@ class Flow(setup.Flow):
         if not self.house.welcomes(me, self.login.invite):
             await self.client.log_out()
             self.client = None
-            return self.end("refused")
+            return self.end("refused" if self.login.invite else "full")
         self.user, self.step = me, "starting"
         self.moving = asyncio.create_task(self.move_in())
 
@@ -241,7 +245,17 @@ class Flow(setup.Flow):
             log.exception("a login did not end well")
             self.end("failed")
 
+    async def use_phone(self, form: dict) -> None:
+        self.only_invited()
+        await super().use_phone(form)
+
+    def only_invited(self) -> None:
+        """A stranger could have Telegram send codes to anybody's phone."""
+        if not self.login.invite:
+            raise setup.Wrong("only_qr")
+
     async def take_phone(self, form: dict) -> None:
+        self.only_invited()
         self.house.count_code(self.login.invite)
         await super().take_phone(form)
 
@@ -274,6 +288,7 @@ class Login:
     asked: float = field(default_factory=time.monotonic)
     browser: str = ""
     invite: str = ""
+    visitor: str = ""
     person: "Person | None" = None  # whom this browser logged in before
     next: str | None = None
     flow: Flow | None = None
@@ -296,10 +311,14 @@ class House(auth.Door):
     def invitation(self, code: str) -> dict | None:
         return invitation(self.invites, code)
 
+    @property
+    def public(self) -> bool:
+        return setup.config().get("public", False)
+
     def welcomes(self, user, code: str) -> bool:
-        """An invitation belongs to the first Telegram account that comes with it."""
+        """An invitation belongs to the first Telegram account that comes with it. A public host asks for none."""
         invite = self.invitation(code)
-        if invite is None or invite["id"] not in (None, user.id):
+        if not self.public and (invite is None or invite["id"] not in (None, user.id)):
             return False
         person = self.people.get(str(user.id))
         return not person.leaves() if person else len(self.people) < setup.config().get("most_people", MOST)
@@ -404,7 +423,8 @@ class House(auth.Door):
 
     async def move_in(self, user, flow: Flow) -> Person:
         id = str(user.id)
-        async with self.lock(flow.login.invite), self.lock(id):  # two accounts may come with one invitation at once
+        invited = self.lock(flow.login.invite) if flow.login.invite else contextlib.nullcontext()
+        async with invited, self.lock(id):  # two accounts may come with one invitation at once
             if not self.welcomes(user, flow.login.invite):
                 raise RuntimeError(f"{id} was removed while they logged in")
             person = self.people.get(id)
@@ -436,7 +456,8 @@ class House(auth.Door):
             return person
 
     def bind(self, user, code: str) -> None:
-        write(self.invites / f"{code}.json", json.dumps(self.invitation(code) | {"id": user.id}))
+        if (invite := self.invitation(code)) and invite["id"] is None:
+            write(self.invites / f"{code}.json", json.dumps(invite | {"id": user.id}))
 
     def settle(self, id: str, user) -> Person:
         folder = self.people_at / id
@@ -450,8 +471,11 @@ class House(auth.Door):
     def furnish(self, person: Person) -> None:
         config = setup.config()
         lines = [f"api_id = {json.dumps(config['api_id'])}", f"api_hash = {json.dumps(config['api_hash'])}", 'accounts = ["main"]',
-                 f"behind = {json.dumps(f'{self.url}/p/{person.about['slug']}')}", "[history]",
-                 f"most_mb = {int(config.get('most_mb', MOST_MB))}"]  # fmt: skip
+                 f"behind = {json.dumps(f'{self.url}/p/{person.about['slug']}')}"]  # fmt: skip
+        if self.public:
+            lines += ["public = true", "history = false"]  # the past of strangers stays in Telegram
+        else:
+            lines += ["[history]", f"most_mb = {int(config.get('most_mb', MOST_MB))}"]
         write(person.folder / "telex.toml", "\n".join(lines) + "\n")
 
     def shut_out(self, id: str) -> None:
@@ -549,8 +573,8 @@ class House(auth.Door):
         login.asked, status = time.monotonic(), 200
         if login.flow is None and login.person is None and route == "" and (person := self.known(request)):
             login.person = person if await person.ended() == "" else None
-        if login.flow is None and login.person is None and route == "" and self.invitation(code := request.cookies.get("invite", "")):
-            await self.begin(login, code)
+        if login.flow is None and login.person is None and route == "":
+            await self.welcome(request, login, request.cookies.get("invite", ""))
         if request.method == "POST":
             if request.headers.get("origin") != self.url or not request.headers.get("content-type", "").startswith("application/json"):
                 return Response(status_code=403)
@@ -558,7 +582,7 @@ class House(auth.Door):
             if form is None or not route:
                 return Response(status_code=400)
             if login.person and not login.next and route in ("allow", "forget"):
-                return self.answered(request, login, route)
+                return await self.answered(request, login, route)
             if login.flow:
                 status = setup_web.OUTCOME_STATUS[await login.flow.act(route, form)]
             elif route == "invite" and not login.person and self.invitation(code := str(form.get("invite") or "").strip().rstrip("/").rpartition("/")[2]):
@@ -581,13 +605,24 @@ class House(auth.Door):
             self.know(answer, person)
         return answer
 
-    def answered(self, request: Request, login: Login, route: str) -> Response:
+    async def welcome(self, request: Request, login: Login, code: str) -> None:
+        """Begins the login if this browser has an invitation or needs none."""
+        login.visitor = visitor_of(request)
+        if self.invitation(code):
+            await self.begin(login, code)
+        elif self.public:
+            open_ = sum(1 for x in self.pending.values() if x.flow and not x.invite and not x.flow.is_final())
+            if open_ < MOST_STRANGERS:
+                await self.begin(login, "")
+
+    async def answered(self, request: Request, login: Login, route: str) -> Response:
         """The next app of somebody who logged in from this browser before: one press, and no QR code."""
         person = self.known(request)
         if route == "allow" and person is login.person:
             login.next = self.let_in(login.client, login.params, person.id)
             return JSONResponse(self.view(login), headers=CLOSED)
         login.person = None
+        await self.welcome(request, login, "")
         answer = JSONResponse(self.view(login), headers=CLOSED)
         if person:
             del person.about["browsers"][auth.digest(request.cookies["me"].partition(".")[2])]
@@ -599,15 +634,20 @@ class House(auth.Door):
     def view(self, login: Login) -> dict:
         if login.flow:
             return login.flow.view()
-        about = {"error": None, "hosted": {"host": urlsplit(self.url).hostname, "app": login.app, "next": login.next}}
+        about = {"error": None, "hosted": self.about(login) | {"next": login.next}}
         if login.person:
             return about | {"step": "done" if login.next else "allow", "user": {"first_name": login.person.about["name"]}}
-        return about | {"step": "invite"}
+        return about | {"step": "crowded" if self.public else "invite"}
+
+    def about(self, login: Login) -> dict:
+        return {"host": urlsplit(self.url).hostname, "app": login.app, "public": self.public, "invited": bool(login.invite)}
 
     async def begin(self, login: Login, code: str) -> None:
-        """Nothing is asked of Telegram before somebody shows an invitation."""
+        """Nothing is asked of Telegram before somebody shows an invitation, unless this host is public."""
         login.invite = code
-        mine = sorted((x for x in self.pending.values() if x.flow and x.invite == code and not x.flow.moving), key=lambda x: x.asked)
+        whose = lambda x: x.invite or x.visitor
+        mine = sorted((x for x in self.pending.values() if x.flow and whose(x) == whose(login) and not x.flow.moving),
+                      key=lambda x: x.asked)  # fmt: skip
         login.flow = Flow(self, login)
         for old in mine[: max(0, len(mine) + 1 - MOST_PAGES)]:
             old.until = 0
@@ -631,7 +671,7 @@ class House(auth.Door):
                                 headers=CLOSED)  # fmt: skip
         nonce = secrets.token_urlsafe(16)
         lang = setup_web.choose_language(request.headers.get("accept-language"))
-        text = (Path(__file__).parent / "host_page.html").read_text("utf-8").replace("{{lang}}", lang)
+        text = (Path(__file__).parent / "host_page.html").read_text("utf-8").replace("{{lang}}", lang).replace("{{kind}}", "public" if self.public else "invited")
         csp = f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; base-uri 'none'; frame-ancestors 'none'"
         text = text.replace("{{nonce}}", nonce).replace("{{address}}", f"{self.url}/mcp")
         text = text.replace("{{quoted}}", quote(f"{self.url}/mcp", safe=""))
@@ -639,6 +679,23 @@ class House(auth.Door):
         if code:
             self.remember(answer, code)
         return answer
+
+    async def words(self, request: Request) -> Response:
+        """The pages that a directory asks for: help, privacy and terms."""
+        config, name = setup.config(), request.url.path.strip("/")
+        if not self.public:
+            return Response(status_code=404)
+        lang = request.query_params.get("lang")
+        lang = lang if lang in ("ru", "en") else setup_web.choose_language(request.headers.get("accept-language"))
+        text = (Path(__file__).parent / "host_words.html").read_text("utf-8")
+        head, *parts = re.split(r"<!-- (\w+ \w+) -->\n", text)
+        body = dict(zip(parts[::2], parts[1::2], strict=True))[f"{name} {lang}"]
+        nonce = secrets.token_urlsafe(16)
+        known = {"nonce": nonce, "lang": lang, "other": "en" if lang == "ru" else "ru", "page": name, "address": f"{self.url}/mcp",
+                 "operator": config["operator"], "contact": config["contact"]} | TO[lang]  # fmt: skip
+        text = re.sub(r"\{\{(\w+)\}\}", lambda m: html.escape(known[m[1]]), head.replace("{{body}}", body))
+        csp = f"default-src 'none'; style-src 'nonce-{nonce}'; base-uri 'none'; frame-ancestors 'none'"
+        return HTMLResponse(text, headers={**CLOSED, "Cache-Control": "public, max-age=300", "Content-Security-Policy": csp})
 
     async def mcp(self, request: Request) -> Response:
         token = request.user.access_token
@@ -657,11 +714,22 @@ class House(auth.Door):
         return JSONResponse({"error": "expired"}, 404)
 
 
+def visitor_of(request: Request) -> str:
+    """The address of a browser as the proxy before this program tells it. One home has a whole /64 of IPv6."""
+    try:
+        at = ipaddress.ip_address(request.client.host if request.client else "")
+    except ValueError:
+        return "?"
+    return str(at if at.version == 4 else ipaddress.ip_network((at, 64), strict=False))
+
+
 def invitation(folder: Path, code: str) -> dict | None:
     path = folder / f"{code}.json"
     return json.loads(path.read_text()) if re.fullmatch(r"[\w-]{22}", code, re.ASCII) and path.exists() else None
 
 
+TO = {"en": {"to_help": "Help", "to_privacy": "Privacy", "to_terms": "Terms", "to_other": "Русский"},
+      "ru": {"to_help": "Помощь", "to_privacy": "Конфиденциальность", "to_terms": "Условия", "to_other": "English"}}  # fmt: skip
 CLOSED = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
           "X-Frame-Options": "DENY"}  # fmt: skip
 
@@ -741,6 +809,7 @@ def app_of(house: House) -> Starlette:
             Route("/p/{slug}/f/{token}", house.file, methods=["GET", "PUT"]),
             Route("/", house.front, methods=["GET"]),
             Route("/i/{code}", house.front, methods=["GET"]),
+            *(Route(f"/{name}", house.words, methods=["GET"]) for name in ("help", "privacy", "terms")),
         ],
         middleware=[
             Middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(house.url).hostname]),
@@ -758,6 +827,8 @@ def serve() -> None:
     config = setup.config()
     if "host_url" not in config:
         raise SystemExit("say at which address first: telex host https://ADDRESS")
+    if config.get("public") and not (config.get("operator") and config.get("contact")):
+        raise SystemExit(f"a public host says who runs it: put operator and contact into {server.CONFIG}")
     os.umask(0o077)
     server.STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (server.STATE / "host.lock").open("w") as lock:
@@ -788,6 +859,12 @@ def show() -> None:
         else:
             state = "not here now"
         print(f"{invite['name']}: {state}  {setup.config().get('host_url', '')}/i/{code}")
+    invited = {str(i["id"]) for i in invitations().values()}
+    for path in sorted((server.STATE / "people").glob("*/person.json")):
+        if path.parent.name not in invited:
+            about = json.loads(path.read_text())
+            size = sum(f.stat().st_size for f in path.parent.rglob("*") if f.is_file()) >> 20
+            print(f"{path.parent.name}: {about['name']}  since {time.strftime('%Y-%m-%d', time.localtime(about['since']))}  {size} MB")
 
 
 def invite(name: str) -> None:
@@ -804,6 +881,8 @@ def invite(name: str) -> None:
 
 def remove(name: str) -> None:
     found = {code: i for code, i in invitations().items() if i["name"] == name}
+    if not found and name.isdigit() and (server.STATE / "people" / name / "person.json").exists():
+        return take_away(name, name)  # came to a public host without an invitation
     if not found:
         raise SystemExit(f"nobody here is called {name}: telex host people")
     [(code, invite)] = found.items()
@@ -812,15 +891,20 @@ def remove(name: str) -> None:
     for c in {code, *others}:
         (server.STATE / "invites" / f"{c}.json").unlink()
     if invite["id"] and folder.exists():
-        (folder / "leave").touch(mode=0o600)
-        for _ in range(60):
-            if not folder.exists():
-                print(f"{name}: logged out of Telegram, and everything of theirs is deleted")
-                return
-            time.sleep(1)
-        raise SystemExit(f"{name} has no access any more, but is not logged out of Telegram yet: "
-                         "`telex host serve` does that as soon as it runs and reaches Telegram")  # fmt: skip
+        return take_away(name, folder.name)
     print(f"{name} is not invited any more")
+
+
+def take_away(name: str, id: str) -> None:
+    folder = server.STATE / "people" / id
+    (folder / "leave").touch(mode=0o600)
+    for _ in range(60):
+        if not folder.exists():
+            print(f"{name}: logged out of Telegram, and everything of theirs is deleted")
+            return
+        time.sleep(1)
+    raise SystemExit(f"{name} has no access any more, but is not logged out of Telegram yet: "
+                     "`telex host serve` does that as soon as it runs and reaches Telegram")  # fmt: skip
 
 
 def address(url: str) -> None:

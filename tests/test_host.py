@@ -528,3 +528,111 @@ async def test_the_front_page_and_the_commands(house, capsys):
         with pytest.raises(SystemExit):
             host.main(words)
     assert "host" in line.MANAGE
+
+
+@pytest.fixture
+async def public(house):
+    server.CONFIG.write_text(server.CONFIG.read_text() + 'public = true\noperator = "A <b> & Co"\ncontact = "help@example.com"\n')
+    return house
+
+
+async def come(house, who, **headers):
+    """Somebody whom nobody invited."""
+    house.world.me, house.world.scan = who, asyncio.Event()
+    async with httpx.AsyncClient(base_url=house.url, headers=headers) as http:
+        page, client, verifier = await knock(http)
+        assert "Telex" in (await http.get(page)).text
+        assert (await http.get(page + "state")).json()["step"] == "qr"
+        house.world.scan.set()
+        view = await step_of(http, page, "done", "refused", "full", "failed")
+        return view, await tokens(http, client, verifier, view["hosted"]["next"]) if view["step"] == "done" else None
+
+
+async def test_a_public_host_lets_a_stranger_in_with_few_tools(public):
+    view, eve = await come(public, EVE)
+    assert view["step"] == "done"
+    token = eve["access_token"]
+    tools = {t.name: t for t in await call(public.url, token, "list")}
+    assert list(tools) == ["chats", "read", "search", "file", "send", "draft_message", "read_draft", "about",
+                           "edit_message", "react", "mark_read"]  # fmt: skip
+    assert all(t.title and t.annotations.title == t.title and t.description for t in tools.values())
+    changes = {name for name, t in tools.items() if not t.annotations.read_only_hint}
+    assert changes == {"send", "draft_message", "edit_message", "react", "mark_read"}
+    assert {name for name, t in tools.items() if t.annotations.destructive_hint} == {"send", "draft_message", "edit_message"}
+    assert "секрет 203" in text(await call(public.url, token, "read", chat="@masha"))
+    for name, args in (("do", {"method": "account.deleteAccount"}), ("act", {"action": "leave", "args": {"chat": "@masha"}})):
+        assert (await call(public.url, token, name, **args)).is_error
+    assert "name a chat" in text(await call(public.url, token, "file"))
+    assert not (await call(public.url, token, "mark_read", chat="@masha")).is_error
+    assert not (await call(public.url, token, "react", chat="@masha", message_id=1, emoji="👍")).is_error
+    config = (public.state / "people/203/telex.toml").read_text()
+    assert "history = false" in config and not any(i["id"] for i in host.invitations().values())
+
+
+async def test_a_stranger_cannot_send_codes_to_phones(public):
+    async with httpx.AsyncClient(base_url=public.url, headers={"origin": public.url}) as http:
+        page, *_ = await knock(http)
+        await http.get(page)
+        assert (await http.post(page + "use-phone", json={})).json()["error"]["code"] == "only_qr"
+        next(iter(public.house.pending.values())).flow.step = "phone"
+        assert (await http.post(page + "phone", json={"phone": "+79991112233"})).json()["error"]["code"] == "only_qr"
+    assert not public.world.codes
+
+
+async def test_an_invited_person_of_a_public_host_may_use_a_phone_number(public):
+    async with httpx.AsyncClient(base_url=public.url, headers={"origin": public.url}) as http:
+        await http.get(link_of("Анна"))
+        page, *_ = await knock(http)
+        await http.get(page)
+        assert (await http.post(page + "use-phone", json={})).json()["step"] == "phone"
+
+
+async def test_a_full_public_host_undoes_the_login(public):
+    server.CONFIG.write_text(server.CONFIG.read_text() + "most_people = 1\n")
+    assert (await come(public, ANNA))[0]["step"] == "done"
+    assert (await come(public, EVE))[0]["step"] == "full" and public.world.undone == 1
+    assert (await come(public, ANNA))[0]["step"] == "done"
+
+
+async def test_strangers_cannot_open_pages_without_end(public, monkeypatch):
+    async def open_page(at):
+        async with httpx.AsyncClient(base_url=public.url, headers={"x-forwarded-for": at}) as http:
+            page, *_ = await knock(http)
+            await http.get(page)
+            return (await http.get(page + "state")).json()["step"]
+
+    def open_now():
+        return sum(1 for x in public.house.pending.values() if x.flow and x.until)
+
+    for _ in range(host.MOST_PAGES + 2):
+        assert await open_page("2001:db8::1") == "qr"
+    assert open_now() == host.MOST_PAGES
+    assert await open_page("203.0.113.9") == "qr"
+    monkeypatch.setattr(host, "MOST_STRANGERS", 1)
+    assert await open_page("203.0.113.10") == "crowded"
+
+
+async def test_a_public_host_says_who_runs_it(public, monkeypatch):
+    async with httpx.AsyncClient(base_url=public.url) as http:
+        for name in ("help", "privacy", "terms"):
+            for lang in ("ru", "en"):
+                page = await http.get(f"/{name}?lang={lang}")
+                assert page.status_code == 200 and "{{" not in page.text and "help@example.com" in page.text
+                assert "<b> & Co" not in page.text and f'lang="{lang}"' in page.text
+        assert 'class="public"' in (await http.get("/")).text
+    server.CONFIG.write_text(server.CONFIG.read_text().replace("operator", "nobody"))
+    with pytest.raises(SystemExit, match="operator"):
+        host.serve()
+
+
+async def test_a_private_host_has_no_public_pages(house):
+    async with httpx.AsyncClient(base_url=house.url) as http:
+        assert (await http.get("/privacy")).status_code == 404
+
+
+async def test_the_owner_removes_somebody_who_was_not_invited(public, capsys):
+    await come(public, EVE)
+    host.main(["people"])
+    assert "203: Ева" in capsys.readouterr().out
+    await asyncio.to_thread(host.main, ["remove", "203"])
+    assert not public.house.people and "deleted" in capsys.readouterr().out
