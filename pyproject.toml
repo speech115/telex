@@ -48,5 +48,5 @@ ignore = ["B904", "B905", "E501", "E731"]
 asyncio_mode = "auto"
 pythonpath = [".", "tests"]
 testpaths = ["tests"]
-faulthandler_timeout = 60
+faulthandler_timeout = 180  # copying 4500 posts takes a loaded Intel Mac of GitHub more than a minute
 faulthandler_exit_on_timeout = true
