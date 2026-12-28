@@ -588,6 +588,19 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
       </form>
     </section>
 
+    <section class="panel" data-step="allow" hidden>
+      <h1 tabindex="-1" data-t="allow.title"></h1>
+      <p class="lead" data-t="allow.lead"></p>
+      <div class="person">
+        <span class="avatar" data-user-initial aria-hidden="true"></span>
+        <span class="person-text"><span class="person-name" data-user-name></span></span>
+      </div>
+      <div class="actions">
+        <button class="button primary" type="button" data-do="allow" data-t="allow.submit"></button>
+        <button class="button secondary" type="button" data-do="forget" data-t="allow.other"></button>
+      </div>
+    </section>
+
     <section class="panel" data-step="starting" hidden>
       <h1 tabindex="-1" data-t="starting.title"></h1>
       <p class="lead" data-t="starting.lead"></p>
@@ -664,6 +677,10 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
       "err.bad_keys@": "Telegram не принял ключ этого сервера. Напишите тому, кто дал вам ссылку.",
       "starting.title": "Запускаем ваш Telex…",
       "starting.lead": "Вход выполнен. Обычно это занимает меньше минуты, страницу закрывать не нужно.",
+      "allow.title": "Подключить {app} к вашему Telegram?",
+      "allow.lead": "Вы уже вошли в этом браузере, QR-код не нужен. {app} сможет читать ваши чаты и отвечать по вашей просьбе. Разрешайте, только если сами сейчас подключаете {app}.",
+      "allow.submit": "Разрешить",
+      "allow.other": "Это не я",
       "invite.title": "Вставьте ссылку-приглашение",
       "invite.lead": "Это личная ссылка, которую вам прислали для Telex. Если открыть её в этом браузере заранее, в следующий раз вставлять её не придётся.",
       "invite.label": "Ссылка-приглашение",
@@ -781,6 +798,10 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
       "err.bad_keys@": "Telegram did not accept the key of this server. Write to the person who gave you the link.",
       "starting.title": "Starting your Telex…",
       "starting.lead": "You are logged in. This usually takes less than a minute; keep this page open.",
+      "allow.title": "Connect {app} to your Telegram?",
+      "allow.lead": "You logged in from this browser before, so no QR code is needed. {app} will be able to read your chats and answer when you ask. Allow it only if you are connecting {app} yourself right now.",
+      "allow.submit": "Allow",
+      "allow.other": "This is not me",
       "invite.title": "Paste your invitation link",
       "invite.lead": "It is the personal link that you were sent for Telex. If you open it in this browser first, you will not have to paste it next time.",
       "invite.label": "Invitation link",
@@ -882,7 +903,7 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
     }
   };
   const FIELD_ERRORS = new Set(["api_id", "api_hash"]);
-  const STEP_INDEX = { keys: 0, connected: 1, qr: 1, phone: 1, code: 1, password: 1, invite: 1, starting: 1, done: 2 };
+  const STEP_INDEX = { keys: 0, connected: 1, qr: 1, phone: 1, code: 1, password: 1, invite: 1, allow: 1, starting: 1, done: 2 };
   const ENDED = new Set(["done", "cancelled", "gone", "refused", "failed"]);
   const POLL_QR_MS = 1500;
   const POLL_IDLE_MS = 5000;
@@ -952,7 +973,7 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
     shownError = null;
     $$("[data-step]").forEach((section) => { section.hidden = section.dataset.step !== step; });
     showStepper(step);
-    $("#cancel").hidden = ENDED.has(step) || step === "starting" || step === "invite";
+    $("#cancel").hidden = ENDED.has(step) || step === "starting" || step === "invite" || step === "allow";
     const section = panel();
     section.classList.remove("enter");
     void section.offsetWidth;

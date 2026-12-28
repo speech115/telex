@@ -337,11 +337,65 @@ async def test_the_page_belongs_to_the_browser_that_opened_it(house):
 
 
 @pytest.mark.parametrize("back", ["https://evil.example/cb", "http://chatgpt.com/cb", "https://chatgpt.com.evil.example/cb",
-                                  "http://localhost.evil.example/cb", "http://localhost@evil.example/cb", "evil://chatgpt.com/cb"])  # fmt: skip
+                                  "http://localhost.evil.example/cb", "http://localhost@evil.example/cb", "evil://chatgpt.com/cb",
+                                  "https://oauth-redirect.googleusercontent.com/r/evil-project",
+                                  "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1/../evil-project",
+                                  "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1%2f..%2fevil"])  # fmt: skip
 async def test_a_code_goes_only_to_an_app_that_is_known(house, back):
     async with httpx.AsyncClient(base_url=house.url) as http:
         answer = await http.post("/register", json={"redirect_uris": [back], "token_endpoint_auth_method": "none"})
     assert answer.status_code == 400 and answer.json()["error"] == "invalid_redirect_uri"
+
+
+async def test_gemini_is_let_in(house):
+    async with httpx.AsyncClient(base_url=house.url) as http:
+        page, *_ = await knock(http, "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-a1B2_3")
+        assert '"app": "Gemini"' in (await http.get(page)).text
+
+
+async def test_the_next_app_needs_no_qr_code(house):
+    house.world.scan = asyncio.Event()
+    async with httpx.AsyncClient(base_url=house.url, headers={"origin": house.url}) as http:
+        await http.get(link_of("Анна"))
+        page, *_ = await knock(http)
+        await http.get(page)
+        house.world.scan.set()
+        await step_of(http, page, "done")
+        house.world.scan = asyncio.Event()
+
+        page, client, verifier = await knock(http)
+        assert '"step": "allow"' in (await http.get(page)).text
+        assert (await http.get(page + "state")).json()["hosted"]["next"] is None
+        assert (await http.post(page + "allow", json={}, headers={"origin": "https://evil.example"})).status_code == 403
+        view = (await http.post(page + "allow", json={})).json()
+        token = await tokens(http, client, verifier, view["hosted"]["next"])
+        assert view["step"] == "done" and view["user"]["first_name"] == "Анна"
+        assert "секрет 201" in text(await call(house.url, token["access_token"], "read", chat="@masha"))
+        assert not list((house.state / "logins").iterdir())
+
+        page, *_ = await knock(http)
+        await http.get(page)
+        me = http.cookies["me"]
+        assert (await http.post(page + "forget", json={})).json()["step"] == "invite"
+        assert "me" not in http.cookies
+        assert (await http.post(page + "allow", json={})).status_code == 400
+    for bad in (me, "201.", "201.x", "x"):
+        async with httpx.AsyncClient(base_url=house.url, cookies={"me": bad}) as http:
+            page, *_ = await knock(http)
+            assert '"step": "invite"' in (await http.get(page)).text
+
+
+async def test_a_browser_is_not_known_any_more_once_the_person_has_left(house):
+    async with httpx.AsyncClient(base_url=house.url, headers={"origin": house.url}) as http:
+        await http.get(link_of("Анна"))
+        page, *_ = await knock(http)
+        await http.get(page)
+        house.world.scan.set()
+        await step_of(http, page, "done")
+        page, *_ = await knock(http)
+        assert '"step": "allow"' in (await http.get(page)).text
+        (house.state / "people/201/leave").touch()
+        assert (await http.post(page + "allow", json={})).json()["hosted"]["next"] is None
 
 
 async def test_a_token_of_nobody_opens_nothing(house):
@@ -465,6 +519,7 @@ async def test_a_file_goes_to_its_own_telex(house):
 async def test_the_front_page_and_the_commands(house, capsys):
     async with httpx.AsyncClient(base_url=house.url) as http:
         page = await http.get("/", headers={"accept-language": "ru"})
+        assert "connectorUrl=http%3A%2F%2F127.0.0.1%3A" in page.text and "{{" not in page.text
         assert f"{house.url}/mcp" in page.text and 'lang="ru"' in page.text
         assert (await http.get("/", headers={"host": "evil.example"})).status_code == 400
     host.main(["people"])

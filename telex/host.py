@@ -20,7 +20,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx2 as httpx
 from mcp.server.auth.middleware.bearer_auth import BearerAuthBackend, RequireAuthMiddleware
@@ -47,6 +47,8 @@ from telethon import errors, functions
 from . import auth, locks, server, setup, setup_web
 
 APPS = {"chatgpt.com": "ChatGPT", "claude.ai": "Claude", "claude.com": "Claude"}
+GOOGLE = "oauth-redirect.googleusercontent.com"  # any project of anybody at Google has a path here; this is Gemini's own
+GEMINI = re.compile(r"/[ra]/user_bound_custom-mcp-[\w.~-]+", re.ASCII)
 HERE = {"localhost", "127.0.0.1", "[::1]"}
 MOST = 20
 MOST_MB = 1500
@@ -54,6 +56,8 @@ MOST_WAITING = 400  # logins that no invited person has opened yet
 MOST_PAGES = 3  # of one invitation at a time
 MOST_CODES = 5  # that Telegram sends to phones for one invitation in an hour
 MOST_CLIENTS, CLIENT = 1000, 4096
+KNOWN = 90 * auth.DAY  # a browser that logged in connects the next app without a QR code
+MOST_BROWSERS = 10
 LOGIN = 900  # seconds from the request of an app to the last step of the page
 AWAY = 300  # without a word from the page; a browser asks once a minute from a tab nobody looks at
 TWICE = 120  # an app that did not get the answer to a refresh asks again with the same token
@@ -270,6 +274,8 @@ class Login:
     asked: float = field(default_factory=time.monotonic)
     browser: str = ""
     invite: str = ""
+    person: "Person | None" = None  # whom this browser logged in before
+    next: str | None = None
     flow: Flow | None = None
 
 
@@ -297,6 +303,20 @@ class House(auth.Door):
             return False
         person = self.people.get(str(user.id))
         return not person.leaves() if person else len(self.people) < setup.config().get("most_people", MOST)
+
+    def known(self, request: Request) -> Person | None:
+        id, _, secret = request.cookies.get("me", "").partition(".")
+        person = self.people.get(id)
+        good = person and not person.leaves() and person.about.get("browsers", {}).get(auth.digest(secret), 0) > time.time()
+        return person if good else None
+
+    def know(self, answer: Response, person: Person) -> None:
+        secret, now = secrets.token_urlsafe(32), int(time.time())
+        rows = [(k, until) for k, until in person.about.get("browsers", {}).items() if until > now]
+        person.about["browsers"] = dict(rows[1 - MOST_BROWSERS :]) | {auth.digest(secret): now + KNOWN}
+        write(person.folder / "person.json", json.dumps(person.about))
+        answer.set_cookie("me", f"{person.id}.{secret}", max_age=KNOWN, httponly=True, samesite="lax",
+                          secure=self.url.startswith("https://"))  # fmt: skip
 
     def count_code(self, code: str) -> None:
         now = time.monotonic()
@@ -328,6 +348,8 @@ class House(auth.Door):
         parts = urlsplit(uri)
         if parts.scheme == "https" and parts.hostname in APPS:
             return APPS[parts.hostname]
+        if parts.scheme == "https" and parts.netloc == GOOGLE and GEMINI.fullmatch(parts.path):
+            return "Gemini"
         if parts.scheme == "https" and parts.hostname in setup.config().get("apps", []):
             return parts.hostname
         return "localhost" if parts.scheme == "http" and parts.netloc.rsplit(":", 1)[0] in HERE else ""
@@ -525,7 +547,9 @@ class House(auth.Door):
         if not login.browser or not hmac.compare_digest(cookie.encode(), login.browser.encode()):
             return self.expired(route)
         login.asked, status = time.monotonic(), 200
-        if login.flow is None and route == "" and self.invitation(code := request.cookies.get("invite", "")):
+        if login.flow is None and login.person is None and route == "" and (person := self.known(request)):
+            login.person = person if await person.ended() == "" else None
+        if login.flow is None and login.person is None and route == "" and self.invitation(code := request.cookies.get("invite", "")):
             await self.begin(login, code)
         if request.method == "POST":
             if request.headers.get("origin") != self.url or not request.headers.get("content-type", "").startswith("application/json"):
@@ -533,9 +557,11 @@ class House(auth.Door):
             form = await body_of(request)
             if form is None or not route:
                 return Response(status_code=400)
+            if login.person and not login.next and route in ("allow", "forget"):
+                return self.answered(request, login, route)
             if login.flow:
                 status = setup_web.OUTCOME_STATUS[await login.flow.act(route, form)]
-            elif route == "invite" and self.invitation(code := str(form.get("invite") or "").strip().rstrip("/").rpartition("/")[2]):
+            elif route == "invite" and not login.person and self.invitation(code := str(form.get("invite") or "").strip().rstrip("/").rpartition("/")[2]):
                 await self.begin(login, code)
             else:
                 return JSONResponse(self.view(login) | {"error": {"code": "invite"}}, 400, headers=CLOSED)
@@ -550,12 +576,33 @@ class House(auth.Door):
         answer = JSONResponse(self.view(login), status, headers=CLOSED)
         if route == "invite" and login.flow:
             self.remember(answer, login.invite)
+        if login.flow and login.flow.step == "done" and not login.next and (person := self.people.get(str(login.flow.user.id))):
+            login.next = login.flow.next
+            self.know(answer, person)
+        return answer
+
+    def answered(self, request: Request, login: Login, route: str) -> Response:
+        """The next app of somebody who logged in from this browser before: one press, and no QR code."""
+        person = self.known(request)
+        if route == "allow" and person is login.person:
+            login.next = self.let_in(login.client, login.params, person.id)
+            return JSONResponse(self.view(login), headers=CLOSED)
+        login.person = None
+        answer = JSONResponse(self.view(login), headers=CLOSED)
+        if person:
+            del person.about["browsers"][auth.digest(request.cookies["me"].partition(".")[2])]
+            write(person.folder / "person.json", json.dumps(person.about))
+        for name in ("me", "invite"):
+            answer.delete_cookie(name)
         return answer
 
     def view(self, login: Login) -> dict:
         if login.flow:
             return login.flow.view()
-        return {"step": "invite", "error": None, "hosted": {"host": urlsplit(self.url).hostname, "app": login.app, "next": None}}
+        about = {"error": None, "hosted": {"host": urlsplit(self.url).hostname, "app": login.app, "next": login.next}}
+        if login.person:
+            return about | {"step": "done" if login.next else "allow", "user": {"first_name": login.person.about["name"]}}
+        return about | {"step": "invite"}
 
     async def begin(self, login: Login, code: str) -> None:
         """Nothing is asked of Telegram before somebody shows an invitation."""
@@ -587,6 +634,7 @@ class House(auth.Door):
         text = (Path(__file__).parent / "host_page.html").read_text("utf-8").replace("{{lang}}", lang)
         csp = f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; base-uri 'none'; frame-ancestors 'none'"
         text = text.replace("{{nonce}}", nonce).replace("{{address}}", f"{self.url}/mcp")
+        text = text.replace("{{quoted}}", quote(f"{self.url}/mcp", safe=""))
         answer = HTMLResponse(text, headers=CLOSED | {"Content-Security-Policy": csp})
         if code:
             self.remember(answer, code)

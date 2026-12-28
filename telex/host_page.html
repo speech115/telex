@@ -10,52 +10,75 @@ body { font: 17px/1.55 system-ui, sans-serif; max-width: 640px; margin: 0 auto; 
 h1 { font-size: 30px; line-height: 1.2; margin: 0 0 12px; text-wrap: balance; }
 h2 { font-size: 20px; margin: 36px 0 8px; }
 li { margin: 6px 0; }
-.address { display: flex; gap: 8px; margin: 24px 0; }
-code { flex: 1; min-width: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; overflow-wrap: anywhere; }
-button { font: inherit; padding: 0 18px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; cursor: pointer; }
+section, details { margin: 14px 0; padding: 18px 20px; border: 1px solid var(--line); border-radius: 14px; }
+section h2 { margin: 0 0 10px; }
+section p, details p { margin: 10px 0 0; }
+summary { cursor: pointer; font-weight: 600; }
+code { overflow-wrap: anywhere; }
+.button { display: inline-block; font: inherit; font-weight: 600; margin-top: 4px; padding: 10px 18px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; text-decoration: none; cursor: pointer; }
+.button:focus-visible, summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .small { font-size: 15px; opacity: .75; margin-top: 36px; }
 html[lang=ru] [data-lang=en], html[lang=en] [data-lang=ru] { display: none; }
 </style>
 <main data-lang="ru">
   <h1>Telegram для вашего ИИ</h1>
-  <p>Подключите Telegram к ChatGPT или Claude и попросите: «Кому я не ответил?» Делайте это в том же браузере, где открыли ссылку-приглашение; телефон с Telegram держите рядом.</p>
-  <div class="address"><code>{{address}}</code><button type="button">Скопировать</button></div>
-  <h2>ChatGPT</h2>
-  <ol>
-    <li>Откройте <a href="https://chatgpt.com/plugins">плагины ChatGPT</a>, нажмите плюс и выберите <b>Add custom MCP server</b>. Если такого пункта нет, включите в настройках <b>Developer mode</b>; он есть не на всех тарифах.</li>
-    <li>Вставьте адрес, назовите подключение Telex, подтвердите предупреждение и установите плагин.</li>
-    <li>Откроется страница с QR-кодом. Отсканируйте его: Telegram → Настройки → Устройства → Подключить устройство.</li>
-  </ol>
-  <h2>Claude</h2>
-  <ol>
-    <li>Откройте <a href="https://claude.ai/customize/connectors">коннекторы Claude</a>, нажмите <b>Add</b>, затем <b>Add custom connector</b>.</li>
-    <li>Вставьте адрес, нажмите <b>Add</b>, затем <b>Connect</b>.</li>
-    <li>Отсканируйте QR-код так же.</li>
-  </ol>
+  <p>Выберите, где вы пользуетесь ИИ. Делайте это на компьютере, телефон с Telegram держите рядом.</p>
+  <section>
+    <h2>Claude</h2>
+    <a class="button" target="_blank" rel="noopener" href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Telex&amp;connectorUrl={{quoted}}">Подключить Claude</a>
+    <p>Название и адрес уже заполнены: нажмите <b>Add</b>, затем <b>Connect</b>.</p>
+  </section>
+  <section>
+    <h2>ChatGPT</h2>
+    <a class="button" target="_blank" rel="noopener" data-copy="Адрес скопирован" href="https://chatgpt.com/plugins">Скопировать адрес и открыть ChatGPT</a>
+    <p>Нажмите плюс → <b>Add custom MCP server</b>. Назовите Telex, вставьте адрес в <b>Server URL</b>, согласитесь с предупреждением и нажмите <b>Create as a plugin</b>, затем установите его.</p>
+  </section>
+  <section>
+    <h2>Gemini</h2>
+    <a class="button" target="_blank" rel="noopener" data-copy="Адрес скопирован" href="https://gemini.google.com/apps">Скопировать адрес и открыть Gemini</a>
+    <p>В настройках откройте <b>Connected Apps</b>, вставьте адрес в <b>Add a custom app</b> и нажмите <b>Next</b>. Google пока включил это только в США и на английском.</p>
+  </section>
+  <details>
+    <summary>Другое приложение</summary>
+    <p><code>{{address}}</code></p>
+    <button class="button" type="button" data-copy="Адрес скопирован">Скопировать адрес</button>
+    <p>Подойдёт любое, которое подключается к MCP-серверу по адресу. Программы на вашем компьютере работают сразу, облачный сервис сначала должен разрешить владелец этого сервера.</p>
+  </details>
+  <h2>Потом откроется страница входа</h2>
+  <p>Отсканируйте QR-код в Telegram: <b>Настройки → Устройства → Подключить устройство</b>. Если есть облачный пароль, введите его. Следующее приложение подключится уже без QR-кода. Затем спросите: «Кому я не ответил?»</p>
   <p class="small">Вход и копия переписки хранятся на этом сервере, и его владелец технически может их открыть. Чтобы отключить Telex и всё удалить, завершите сеанс Telex в Telegram: Настройки → Устройства.</p>
 </main>
 <main data-lang="en">
   <h1>Telegram for your AI</h1>
-  <p>Connect Telegram to ChatGPT or Claude and ask: “Whom have I not answered?” Do it in the browser where you opened your invitation link, with your phone and Telegram at hand.</p>
-  <div class="address"><code>{{address}}</code><button type="button">Copy</button></div>
-  <h2>ChatGPT</h2>
-  <ol>
-    <li>Open <a href="https://chatgpt.com/plugins">ChatGPT plugins</a>, press the plus and choose <b>Add custom MCP server</b>. If it is not there, turn on <b>Developer mode</b> in the settings; not every plan has it.</li>
-    <li>Paste the address, name the connection Telex, accept the warning and install the plugin.</li>
-    <li>A page with a QR code opens. Scan it: Telegram → Settings → Devices → Link Desktop Device.</li>
-  </ol>
-  <h2>Claude</h2>
-  <ol>
-    <li>Open <a href="https://claude.ai/customize/connectors">Claude connectors</a>, press <b>Add</b>, then <b>Add custom connector</b>.</li>
-    <li>Paste the address, press <b>Add</b>, then <b>Connect</b>.</li>
-    <li>Scan the QR code in the same way.</li>
-  </ol>
+  <p>Choose where you use AI. Do it on a computer, with your phone and Telegram at hand.</p>
+  <section>
+    <h2>Claude</h2>
+    <a class="button" target="_blank" rel="noopener" href="https://claude.ai/customize/connectors?modal=add-custom-connector&amp;connectorName=Telex&amp;connectorUrl={{quoted}}">Connect Claude</a>
+    <p>The name and the address are filled in: press <b>Add</b>, then <b>Connect</b>.</p>
+  </section>
+  <section>
+    <h2>ChatGPT</h2>
+    <a class="button" target="_blank" rel="noopener" data-copy="Address copied" href="https://chatgpt.com/plugins">Copy the address and open ChatGPT</a>
+    <p>Press the plus → <b>Add custom MCP server</b>. Name it Telex, paste the address into <b>Server URL</b>, accept the warning and press <b>Create as a plugin</b>, then install it.</p>
+  </section>
+  <section>
+    <h2>Gemini</h2>
+    <a class="button" target="_blank" rel="noopener" data-copy="Address copied" href="https://gemini.google.com/apps">Copy the address and open Gemini</a>
+    <p>In the settings open <b>Connected Apps</b>, paste the address into <b>Add a custom app</b> and press <b>Next</b>. For now Google has this only in the US and in English.</p>
+  </section>
+  <details>
+    <summary>Another app</summary>
+    <p><code>{{address}}</code></p>
+    <button class="button" type="button" data-copy="Address copied">Copy the address</button>
+    <p>Any app that connects to an MCP server by its address will do. Programs on your computer work at once; a cloud service has to be allowed by the owner of this server first.</p>
+  </details>
+  <h2>Then a login page opens</h2>
+  <p>Scan the QR code in Telegram: <b>Settings → Devices → Link Desktop Device</b>. Enter your cloud password if you have one. The next app connects without a QR code. Then ask: “Whom have I not answered?”</p>
   <p class="small">The login and a copy of your messages are kept on this server, and its owner is technically able to open them. To disconnect Telex and delete everything, end the session Telex in Telegram: Settings → Devices.</p>
 </main>
 <script nonce="{{nonce}}">
-for (const button of document.querySelectorAll("button")) button.addEventListener("click", async () => {
-  await navigator.clipboard.writeText(button.previousElementSibling.textContent);
-  button.textContent = "✓";
+for (const button of document.querySelectorAll("[data-copy]")) button.addEventListener("click", () => {
+  navigator.clipboard.writeText("{{address}}").then(() => { button.textContent = button.dataset.copy + " ✓"; });
 });
 </script>
 </html>

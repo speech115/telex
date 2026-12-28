@@ -1,7 +1,7 @@
 # Telex for other people
 
-`telex host` gives several people one address. Each adds it to ChatGPT or Claude, scans a QR code with their phone, and has a
-Telex of their own there. They install nothing and need no keys of Telegram.
+`telex host` gives several people one address. Each adds it to ChatGPT, Claude or Gemini, scans a QR code with their
+phone, and has a Telex of their own there. The next app they connect from the same browser needs no QR code, only a press. They install nothing and need no keys of Telegram.
 
 You keep other people's logins and messages. Everyone's Telex is a separate process with a separate folder, and apps reach
 only the Telegram of the person who let them in. But whoever runs the server is able to open those folders, and the page says
@@ -48,7 +48,7 @@ It needs Linux or macOS, about 150 MB of memory and 2 GB of disk for each person
 
    Then `systemctl --user enable --now telex-host` and `loginctl enable-linger`.
 
-Send each person their own link. It has the steps for ChatGPT and Claude, and lets in the first Telegram account that comes
+Send each person their own link. It has a button for each app, and lets in the first Telegram account that comes
 with it; nobody can begin a login without one.
 
 ## Afterwards
@@ -66,6 +66,6 @@ More settings, all above any section of `telex.toml`:
 ```toml
 most_people = 20
 most_mb = 1500          # the past of one person is read until their file is this big; new messages still come
-apps = ["example.com"]  # more apps that may ask to be let in; ChatGPT, Claude and programs on one's own computer may already
+apps = ["example.com"]  # more apps that may ask to be let in; ChatGPT, Claude, Gemini and programs on one's own computer may already
 port = 8766
 ```
