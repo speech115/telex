@@ -63,7 +63,7 @@ class Progress:
 
 async def recording_parts(parts, log: tg.Log, progress: Progress):
     stream = aiter(parts)
-    started = retried = False
+    retried = False
     try:
         while True:
             try:
@@ -71,7 +71,7 @@ async def recording_parts(parts, log: tg.Log, progress: Progress):
             except StopAsyncIteration:
                 return
             except (errors.FloodWaitError, errors.FloodPremiumWaitError) as e:
-                if not started or retried or e.seconds > tg.PATIENCE:
+                if retried or e.seconds > tg.PATIENCE:
                     raise
                 retried = True
                 log.remember("voice_wait", time.time() + e.seconds + 1)
@@ -79,7 +79,7 @@ async def recording_parts(parts, log: tg.Log, progress: Progress):
                 await asyncio.sleep(e.seconds + 1)
                 progress.mark("download")
             else:
-                started, retried = True, False
+                retried = False
                 yield piece
     finally:
         if getattr(stream, "_sender", None):

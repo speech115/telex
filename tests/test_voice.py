@@ -348,6 +348,39 @@ async def test_telethon_keeps_completed_parts_and_returns_the_borrowed_sender(mo
         assert row(account) == ("pending", 0)
 
 
+@pytest.mark.parametrize("wait", [errors.FloodWaitError, errors.FloodPremiumWaitError])
+@pytest.mark.parametrize(("place", "floods", "heard"), [("part", 1, 1), ("line", 1, 1), ("part", 9, 0)])
+async def test_a_short_wait_before_the_first_part_is_waited_out_once(place, floods, heard, wait, monkeypatch):
+    account = Talker(spoken(1))
+    account.download_media = tg.Account.download_media.__get__(account)
+    sender, calls, lent = object(), [], []
+
+    def flood(where):
+        calls.append(where)
+        if where == place and calls.count(where) <= floods:
+            raise wait(request=None, capture=0)
+
+    async def borrow(dc_id):
+        flood("line")
+        lent.append(sender)
+        return sender
+
+    async def give_back(sender):
+        lent.remove(sender)
+
+    async def rpc(self, connection, request, *args):
+        if connection is not sender:
+            raise errors.FileMigrateError(request=request, capture=5)
+        flood("part")
+        return t.upload.File(None, 0, b"sound")
+
+    account._borrow_exported_sender, account._return_exported_sender = borrow, give_back
+    monkeypatch.setattr(tg.TelegramClient, "_call", rpc)
+    assert await voice.catch_up(account, server()) == heard
+    assert calls.count(place) == 2 and not lent
+    assert row(account) == ("done" if heard else "pending", 0)
+
+
 async def test_long_flood_blocks_even_new_items_until_telegram_deadline(monkeypatch):
     now = time.time()
     monkeypatch.setattr(time, "time", lambda: now)
