@@ -39,7 +39,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 from telethon import errors, functions
@@ -361,6 +361,15 @@ class House(auth.Door):
         self.save()
         return token
 
+    async def revoke_token(self, token) -> None:
+        """An app that gives its access back cannot repeat a used refresh token, and is not woken any more."""
+        id = token.subject
+        self.db["refresh"] = {k: r for k, r in self.db["refresh"].items()
+                              if not (r.get("used") and r["client_id"] == token.client_id and r["subject"] == id)}  # fmt: skip
+        await super().revoke_token(token)
+        if id in self.people:
+            self.tell(id)
+
     def tell(self, id: str) -> None:
         """A person's Telex wakes an app by itself only while that app is let in."""
         rows = [{"client_id": r["client_id"], "expires_at": r["expires_at"]} for r in self.db["refresh"].values() if r["subject"] == id]
@@ -373,7 +382,7 @@ class House(auth.Door):
 
     async def move_in(self, user, flow: Flow) -> Person:
         id = str(user.id)
-        async with self.lock(id):
+        async with self.lock(flow.login.invite), self.lock(id):  # two accounts may come with one invitation at once
             if not self.welcomes(user, flow.login.invite):
                 raise RuntimeError(f"{id} was removed while they logged in")
             person = self.people.get(id)
@@ -634,6 +643,8 @@ async def passed(person: Person, request: Request, path: str, more: dict[str, st
     except httpx.HTTPError as e:
         log.warning("%s: no answer: %s", person.id, type(e).__name__)
         return JSONResponse({"error": "Telex went away: it may have done what was asked, so look before you repeat"}, 502)
+    except ClientDisconnect:
+        return Response(status_code=499)  # nobody reads it
 
     async def parts():
         try:

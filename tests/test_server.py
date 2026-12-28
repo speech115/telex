@@ -81,7 +81,7 @@ async def sign_in(url, totp, password="p" * 16, scope=None):
 
 async def call(url, token, name, **args):
     headers = {"Authorization": f"Bearer {token}"}
-    async with httpx.AsyncClient(headers=headers) as http:
+    async with httpx.AsyncClient(headers=headers, timeout=60) as http:
         async with streamable_http_client(f"{url}/mcp", http_client=http) as streams:
             async with ClientSession(streams[0], streams[1]) as session:
                 await session.initialize()

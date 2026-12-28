@@ -208,6 +208,50 @@ async def test_an_invitation_is_for_one_telegram(house):
     assert list(house.house.people) == ["201"]
 
 
+async def test_two_accounts_at_once_cannot_share_an_invitation(house, monkeypatch):
+    leave, start = Phone.disconnect, Phone.__init__
+
+    def born(self, world, path):
+        start(self, world, path)
+        self.me = world.me
+
+    async def get_me(self):
+        return self.me
+
+    monkeypatch.setattr(Phone, "__init__", born)
+    monkeypatch.setattr(Phone, "get_me", get_me)
+
+    async def slowly(self):
+        await asyncio.sleep(0.3)
+        await leave(self)
+
+    monkeypatch.setattr(Phone, "disconnect", slowly)
+    async with httpx.AsyncClient(base_url=house.url) as one, httpx.AsyncClient(base_url=house.url) as two:
+        pages = []
+        for http, who in ((one, ANNA), (two, EVE)):
+            house.world.me = who
+            await http.get(link_of("Анна"))
+            pages.append((await knock(http))[0])
+            await http.get(pages[-1])
+        house.world.scan.set()
+        ends = [(await step_of(http, page, "done", "refused", "failed"))["step"]
+                for http, page in zip((one, two), pages, strict=True)]  # fmt: skip
+    assert sorted(ends) == ["done", "failed"] and len(house.house.people) == 1
+    [invite] = [i for i in host.invitations().values() if i["name"] == "Анна"]
+    assert [str(invite["id"])] == list(house.house.people)
+
+
+async def test_an_app_that_gave_its_access_back_gets_nothing_more(house):
+    anna, door = await join(house, ANNA), house.house
+    client = await door.get_client(next(iter(door.db["clients"])))
+    old = await door.load_refresh_token(client, anna["refresh_token"])
+    new = await door.exchange_refresh_token(client, old, [])
+    guest = host.Guest(house.state / "people/201/state")
+    assert guest.db["refresh"]
+    await door.revoke_token(await door.load_access_token(new.access_token))
+    assert not guest.db["refresh"] and not await door.load_refresh_token(client, anna["refresh_token"])
+
+
 async def test_one_invitation_cannot_flood_phones_with_codes(house):
     async with httpx.AsyncClient(base_url=house.url, headers={"origin": house.url}) as http:
         await http.get(link_of("Анна"))
