@@ -42,6 +42,7 @@ ignore = ["B904", "B905", "E501", "E731"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["E70", "E741", "B"]
+"tests/guest.py" = ["E402"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

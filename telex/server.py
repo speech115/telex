@@ -40,6 +40,7 @@ MAX_CHARS = 32_000
 PART = MAX_CHARS - 1000  # of a text file at a time, as JSON; the rest is for its name and link
 MAX_UPLOAD = 2_000_000_000
 MAX_IMAGE = 3_500_000
+ROOM = 500_000_000
 LONG_SPEECH = 900
 STATE, CONFIG = Path(call.STATE), Path(call.CONFIG)
 READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
@@ -74,6 +75,8 @@ class Telex:
         self.turns: dict[tuple, asyncio.Lock] = collections.defaultdict(asyncio.Lock)
         self.drafts = drafts.Drafts()
         self.leave = lambda: None
+        self.ended = ""
+        self.room = 0  # for files that wait to be fetched or sent; 0: as much as the disk has
 
     def tops(self) -> dict[str, dict[int, int]]:
         return {a.alias: {chat: last[1] for chat, last in a.latest.items()} for a in self.accounts}
@@ -157,6 +160,10 @@ class Telex:
             parts = [x for x in near if x and x.file and x.grouped_id == m.grouped_id]
         tg.FILES.mkdir(parents=True, exist_ok=True, mode=0o700)
 
+        self.forget_links()
+        if not self.has_room(sum(x.file.size or 0 for x in parts)):
+            raise api.Refused("no room for this file on this server now: the files asked for before go away within an hour")
+
         async def take(x):
             path = tg.FILES / secrets.token_urlsafe(32)
             await a.fetch(x, path)
@@ -164,14 +171,20 @@ class Telex:
 
         return await asyncio.gather(*map(take, parts))
 
-    def link(self, path: Path, name: str) -> str:
+    def has_room(self, more: int = 0) -> bool:
+        return not self.room or sum(f.stat().st_size for f in tg.FILES.glob("*")) + more <= self.room
+
+    def forget_links(self) -> None:
         now = time.time()
         for token, (until, old, _) in list(self.links.items()):
             if until < now:
                 old.unlink(missing_ok=True)
                 del self.links[token]
+
+    def link(self, path: Path, name: str) -> str:
+        self.forget_links()
         token = secrets.token_urlsafe(32)
-        self.links[token] = (now + 3600, path, name)
+        self.links[token] = (time.time() + 3600, path, name)
         return token
 
 
@@ -1024,11 +1037,13 @@ def register(server: MCPServer, app: Telex) -> None:
             return FileResponse(path, filename=name) if path.is_file() else JSONResponse({}, 404)
         if name != "upload" or path.exists():
             return JSONResponse({"error": "already used"}, 409)
-        size = 0
+        size, looked = 0, 0
         with path.open("wb") as sink:
             async for chunk in request.stream():
                 size += len(chunk)
-                if size > MAX_UPLOAD:
+                full = size - looked > 1 << 20 and not app.has_room()
+                looked = size if size - looked > 1 << 20 else looked
+                if size > MAX_UPLOAD or full:
                     path.unlink()
                     return JSONResponse({"error": "too large"}, 413)
                 sink.write(chunk)
@@ -1060,7 +1075,12 @@ def lifespan_of(app: Telex, config: dict, server_of, *more):
     async def lifespan(_):
         for left in tg.FILES.glob("*"):  # their links ended with the last run
             left.unlink()
+        known = list(accounts)
         await tg.start(accounts)
+        if not accounts and "behind" in config:
+            await asyncio.gather(*(a.connect() for a in known))
+            if not await ended(app, known):  # any trouble looks like "not logged in" to Telethon, and the host deletes on this word
+                raise RuntimeError("Telegram did not say that this login has ended: the host will start this Telex again")
         loops = [asyncio.create_task(voice.listen(accounts, config.get("voice"))), asyncio.create_task(slim()),
                  *map(asyncio.create_task, (work() for work in more)),
                  *(asyncio.create_task(clones.keep(app.jobs[a.alias])) for a in accounts),
@@ -1094,9 +1114,11 @@ async def at_home(app: Telex, config: dict) -> None:
 def serve() -> None:
     config, accounts = load()
     url = config.get("public_url", "").rstrip("/")
-    app = Telex(accounts, url)
+    app = Telex(accounts, config.get("behind", url))
     app.lanes = {a.alias: history.Lane(a, history.rules(config, a.alias)) for a in accounts}
-    if url:
+    if "behind" in config:
+        behind_a_host(app, config)
+    elif url:
         in_public(app, config, url)
     else:
         asyncio.run(at_home(app, config))
@@ -1125,12 +1147,74 @@ def in_public(app: Telex, config: dict, url: str) -> None:
     security = TransportSecuritySettings(allowed_hosts=[host], allowed_origins=[url])
     http = server.streamable_http_app(stateless_http=True, transport_security=security)
 
+    run_web(app, uvicorn.Config(http, host="127.0.0.1", port=config.get("port", 8766)))
+
+
+def run_web(app: Telex, config, sockets=None) -> None:
+    import uvicorn
+
     class Web(uvicorn.Server):
         def handle_exit(self, *signal):
             news.LEAVING.set()
             super().handle_exit(*signal)
 
-    web = Web(uvicorn.Config(http, host="127.0.0.1", port=config.get("port", 8766)))
+    web = Web(config)
     app.leave = lambda: web.handle_exit(signal.SIGTERM, None)
-    web.run()
+    web.run(sockets)
+
+
+def behind_a_host(app: Telex, config: dict) -> None:
+    """One person of `telex host` (host.py). The host checks who asks; its private socket is the only door here."""
+    import uvicorn
+    from mcp.server.auth.settings import AuthSettings
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    from . import host
+
+    url = re.match(r"https?://[^/]+", config["behind"])[0]
+    guest = host.Guest(STATE)
+    app.room = ROOM
+    waker = events.Events(app.accounts, guest, STATE, event)
+    server = local.Server(
+        "Telex", instructions=INSTRUCTIONS, lifespan=lifespan_of(app, config, lambda: server, waker.run, lambda: with_the_host(app)),
+        token_verifier=guest, extensions=[waker],
+        auth=AuthSettings(issuer_url=url, resource_server_url=f"{url}/mcp", validate_token_resource=False),
+    )  # fmt: skip
+    server.state = STATE
+    waker.advertise(server)
+    register(server, app)
+
+    @server.custom_route("/health", methods=["GET"], include_in_schema=False)
+    async def health(_):
+        return JSONResponse({"ended": await ended(app)})
+
+    @server.custom_route("/log_out", methods=["POST"], include_in_schema=False)
+    async def log_out(_):
+        return JSONResponse({"done": all([await a.log_out() for a in list(app.accounts)])})
+
+    security = TransportSecuritySettings(allowed_hosts=[url.split("//")[1]], allowed_origins=[url])
+    http = server.streamable_http_app(stateless_http=True, transport_security=security)
+    run_web(app, uvicorn.Config(http, access_log=False), [host.door(STATE)])
+
+
+async def with_the_host(app: Telex) -> None:
+    """If the host was killed, the next one starts this person's Telex anew: two on one login must not be."""
+    while os.getppid() == int(os.environ["TELEX_HOST"]):
+        await asyncio.sleep(2)
+    app.leave()
+
+
+async def ended(app: Telex, accounts: list[tg.Account] | None = None) -> str:
+    """The name of the error with which Telegram ended this login, or nothing. No answer from Telegram says nothing."""
+    for a in app.accounts if accounts is None else accounts:
+        try:
+            async with asyncio.timeout(10):
+                await a(tg.functions.users.GetUsersRequest([tg.types.InputUserSelf()]))
+        except errors.SessionPasswordNeededError:
+            pass
+        except (errors.UnauthorizedError, errors.AuthKeyError) as e:
+            app.ended = type(e).__name__
+        except (errors.RPCError, OSError, TimeoutError):
+            pass
+    return app.ended
 

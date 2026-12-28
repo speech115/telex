@@ -3,7 +3,7 @@ import sys
 
 STATE = os.environ.get("TELEX_STATE") or os.path.expanduser("~/.local/state/telex")
 CONFIG = os.environ.get("TELEX_CONFIG") or os.path.expanduser("~/.config/telex.toml")
-MANAGE = {"serve", "setup", "login", "start", "stop", "skill", "uninstall", "remote", "check", "launcher"}
+MANAGE = {"serve", "setup", "login", "start", "stop", "skill", "uninstall", "remote", "host", "check", "launcher"}
 WINDOWS = os.name == "nt"
 
 

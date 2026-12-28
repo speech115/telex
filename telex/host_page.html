@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="{{lang}}">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="robots" content="noindex">
+<title>Telex</title>
+<style nonce="{{nonce}}">
+:root { color-scheme: light dark; --line: #8884; --accent: #1c6fb0; }
+body { font: 17px/1.55 system-ui, sans-serif; max-width: 640px; margin: 0 auto; padding: 48px 20px; }
+h1 { font-size: 30px; line-height: 1.2; margin: 0 0 12px; text-wrap: balance; }
+h2 { font-size: 20px; margin: 36px 0 8px; }
+li { margin: 6px 0; }
+.address { display: flex; gap: 8px; margin: 24px 0; }
+code { flex: 1; min-width: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; overflow-wrap: anywhere; }
+button { font: inherit; padding: 0 18px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; cursor: pointer; }
+.small { font-size: 15px; opacity: .75; margin-top: 36px; }
+html[lang=ru] [data-lang=en], html[lang=en] [data-lang=ru] { display: none; }
+</style>
+<main data-lang="ru">
+  <h1>Telegram для вашего ИИ</h1>
+  <p>Подключите Telegram к ChatGPT или Claude и попросите: «Кому я не ответил?» Делайте это в том же браузере, где открыли ссылку-приглашение; телефон с Telegram держите рядом.</p>
+  <div class="address"><code>{{address}}</code><button type="button">Скопировать</button></div>
+  <h2>ChatGPT</h2>
+  <ol>
+    <li>Откройте <a href="https://chatgpt.com/plugins">плагины ChatGPT</a>, нажмите плюс и выберите <b>Add custom MCP server</b>. Если такого пункта нет, включите в настройках <b>Developer mode</b>; он есть не на всех тарифах.</li>
+    <li>Вставьте адрес, назовите подключение Telex, подтвердите предупреждение и установите плагин.</li>
+    <li>Откроется страница с QR-кодом. Отсканируйте его: Telegram → Настройки → Устройства → Подключить устройство.</li>
+  </ol>
+  <h2>Claude</h2>
+  <ol>
+    <li>Откройте <a href="https://claude.ai/customize/connectors">коннекторы Claude</a>, нажмите <b>Add</b>, затем <b>Add custom connector</b>.</li>
+    <li>Вставьте адрес, нажмите <b>Add</b>, затем <b>Connect</b>.</li>
+    <li>Отсканируйте QR-код так же.</li>
+  </ol>
+  <p class="small">Вход и копия переписки хранятся на этом сервере, и его владелец технически может их открыть. Чтобы отключить Telex и всё удалить, завершите сеанс Telex в Telegram: Настройки → Устройства.</p>
+</main>
+<main data-lang="en">
+  <h1>Telegram for your AI</h1>
+  <p>Connect Telegram to ChatGPT or Claude and ask: “Whom have I not answered?” Do it in the browser where you opened your invitation link, with your phone and Telegram at hand.</p>
+  <div class="address"><code>{{address}}</code><button type="button">Copy</button></div>
+  <h2>ChatGPT</h2>
+  <ol>
+    <li>Open <a href="https://chatgpt.com/plugins">ChatGPT plugins</a>, press the plus and choose <b>Add custom MCP server</b>. If it is not there, turn on <b>Developer mode</b> in the settings; not every plan has it.</li>
+    <li>Paste the address, name the connection Telex, accept the warning and install the plugin.</li>
+    <li>A page with a QR code opens. Scan it: Telegram → Settings → Devices → Link Desktop Device.</li>
+  </ol>
+  <h2>Claude</h2>
+  <ol>
+    <li>Open <a href="https://claude.ai/customize/connectors">Claude connectors</a>, press <b>Add</b>, then <b>Add custom connector</b>.</li>
+    <li>Paste the address, press <b>Add</b>, then <b>Connect</b>.</li>
+    <li>Scan the QR code in the same way.</li>
+  </ol>
+  <p class="small">The login and a copy of your messages are kept on this server, and its owner is technically able to open them. To disconnect Telex and delete everything, end the session Telex in Telegram: Settings → Devices.</p>
+</main>
+<script nonce="{{nonce}}">
+for (const button of document.querySelectorAll("button")) button.addEventListener("click", async () => {
+  await navigator.clipboard.writeText(button.previousElementSibling.textContent);
+  button.textContent = "✓";
+});
+</script>
+</html>

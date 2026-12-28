@@ -7,6 +7,7 @@
   telex serve                       the service itself, in this terminal
   telex check                       ask Telegram a few things (stop the service first)
   telex remote https://ADDRESS      let ChatGPT or claude.ai in from outside: docs/remote.md
+  telex host https://ADDRESS        let other people connect their own Telegram there: docs/host.md
   telex launcher                    a faster `telex` for programs that call it all the time"""
 
 import asyncio
@@ -21,7 +22,7 @@ from mcp.server.mcpserver import MCPServer
 from telethon import errors
 from telethon.sessions import SQLiteSession, StringSession
 
-from . import api, auth, server, service, setup, skill, tg
+from . import api, auth, host, server, service, setup, skill, tg
 
 
 def named(alias: str) -> tg.Account:
@@ -167,6 +168,8 @@ def main() -> None:
             skill.install()
         case ["uninstall"]:
             uninstall()
+        case ["host", *words]:
+            host.main(words)
         case ["remote", url]:
             remote(url)
         case ["login", *aliases] if aliases:

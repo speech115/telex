@@ -107,12 +107,12 @@ def shown(path: Path) -> str:
 
 
 class Flow:
-    def __init__(self, alias: str):
+    def __init__(self, alias: str, staged: Path | None = None):
         known = config()
         self.alias, self.step, self.error, self.user, self.hint = alias, "keys", None, None, None
         self.keys = (known["api_id"], known["api_hash"]) if "api_id" in known else None
         self.finished, self.turn = asyncio.Event(), asyncio.Lock()
-        self.staged = server.STATE / f"{alias}.setup.session"
+        self.staged = staged or server.STATE / f"{alias}.setup.session"
         self.client, self.watcher, self.failure = None, None, None
         self.qr, self.number, self.until = None, 0, 0.0
         self.phone, self.sent = "", ""
@@ -165,7 +165,7 @@ class Flow:
                 return "conflict"
             self.error = None
             try:
-                await do(self, form)
+                await getattr(self, do.__name__)(form)  # telex host has some of its own
             except Wrong as e:
                 self.error = e.said
                 return "invalid"

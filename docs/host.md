@@ -1,0 +1,71 @@
+# Telex for other people
+
+`telex host` gives several people one address. Each adds it to ChatGPT or Claude, scans a QR code with their phone, and has a
+Telex of their own there. They install nothing and need no keys of Telegram.
+
+You keep other people's logins and messages. Everyone's Telex is a separate process with a separate folder, and apps reach
+only the Telegram of the person who let them in. But whoever runs the server is able to open those folders, and the page says
+so. Use a machine for this alone, with an encrypted disk: Telex does not encrypt its files.
+
+## Set it up
+
+It needs Linux or macOS, about 150 MB of memory and 2 GB of disk for each person, and an `https` address.
+
+1. Register an app for this server at <https://my.telegram.org>, with a phone number that is not used for anything else.
+   Everybody here logs in through it: if Telegram closes it, everybody is out.
+2. Install Telex, and put the keys of the app into `~/.config/telex.toml`:
+
+   ```toml
+   api_id = 1234567
+   api_hash = "..."
+   ```
+
+3. Say the address, and invite people:
+
+   ```sh
+   telex host https://telex.example.com
+   telex host invite Anna            # prints a personal link for her
+   ```
+
+4. Point the address at `http://127.0.0.1:8766`, with Caddy or a Cloudflare Tunnel, and keep the host running. For systemd,
+   in `~/.config/systemd/user/telex-host.service`:
+
+   ```ini
+   [Unit]
+   Description=Telex for other people
+   After=network-online.target
+
+   [Service]
+   ExecStart=%h/.local/bin/telex host serve
+   Restart=always
+   RestartSec=5
+   TimeoutStopSec=60
+   NoNewPrivileges=yes
+
+   [Install]
+   WantedBy=default.target
+   ```
+
+   Then `systemctl --user enable --now telex-host` and `loginctl enable-linger`.
+
+Send each person their own link. It has the steps for ChatGPT and Claude, and lets in the first Telegram account that comes
+with it; nobody can begin a login without one.
+
+## Afterwards
+
+| | |
+|---|---|
+| `telex host people` | Who is invited, who is here and how much disk they take, and the links |
+| `telex host remove Anna` | Takes the invitation back, logs her out of Telegram, deletes all her files |
+
+A person leaves by ending the session `Telex` in Telegram, Settings > Devices. Within some minutes their folder is deleted.
+Removing Telex from ChatGPT or Claude alone does not do that.
+
+More settings, all above any section of `telex.toml`:
+
+```toml
+most_people = 20
+most_mb = 1500          # the past of one person is read until their file is this big; new messages still come
+apps = ["example.com"]  # more apps that may ask to be let in; ChatGPT, Claude and programs on one's own computer may already
+port = 8766
+```

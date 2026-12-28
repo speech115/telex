@@ -51,16 +51,15 @@ def plain(row: dict) -> dict:
     return {k: v for k, v in row.items() if k != "pair"}
 
 
-class Owner:
+class Door:
+    """The apps that were let in, and their tokens. Who may let them in is decided by what is built on it."""
+
     def __init__(self, url: str, state: Path):
         self.url, self.path = url, state / "oauth.json"
-        if not (state / "owner.json").exists():
-            raise SystemExit("nobody may come in from outside yet: telex remote " + url)
-        self.owner = json.loads((state / "owner.json").read_text())
         self.db = json.loads(self.path.read_text()) if self.path.exists() else {}
         for table in ("clients", "access", "refresh"):
             self.db.setdefault(table, {})
-        self.pending, self.codes, self.failures, self.last = {}, {}, [], 0
+        self.pending, self.codes = {}, {}
 
     def save(self) -> None:
         for table in ("access", "refresh"):
@@ -86,9 +85,9 @@ class Owner:
         self.pending[request] = (now + 600, client.client_id, params)
         return f"{self.url}/login?req={request}"
 
-    def issue(self, client_id, scopes, resource) -> OAuthToken:
+    def issue(self, client_id, scopes, resource, subject="owner") -> OAuthToken:
         access, refresh, now = secrets.token_urlsafe(32), secrets.token_urlsafe(32), int(time.time())
-        grant = {"client_id": client_id, "scopes": scopes, "resource": resource, "subject": "owner",
+        grant = {"client_id": client_id, "scopes": scopes, "resource": resource, "subject": subject,
                  "pair": secrets.token_hex(8)}  # fmt: skip
         self.db["access"][digest(access)] = {**grant, "expires_at": now + DAY}
         self.db["refresh"][digest(refresh)] = {**grant, "expires_at": now + 90 * DAY}
@@ -105,7 +104,7 @@ class Owner:
         if self.codes.pop(authorization_code.code, None) is None:
             raise TokenError("invalid_grant", "code already used")
         c = authorization_code
-        return self.issue(client.client_id, c.scopes, c.resource)
+        return self.issue(client.client_id, c.scopes, c.resource, c.subject)
 
     async def load_refresh_token(self, client, refresh_token):
         row = self.db["refresh"].get(digest(refresh_token))
@@ -119,7 +118,8 @@ class Owner:
             raise TokenError("invalid_scope", "a refresh cannot widen access")
         if self.db["refresh"].pop(digest(refresh_token.token), None) is None:
             raise TokenError("invalid_grant", "refresh token already used")
-        return self.issue(client.client_id, scopes or refresh_token.scopes, refresh_token.resource)
+        return self.issue(client.client_id, scopes or refresh_token.scopes, refresh_token.resource,
+                          refresh_token.subject)  # fmt: skip
 
     async def load_access_token(self, token):
         row = self.db["access"].get(digest(token))
@@ -134,6 +134,26 @@ class Owner:
 
     async def exchange_identity_assertion(self, client, params):
         raise TokenError("unsupported_grant_type", "not supported")
+
+    def let_in(self, client_id: str, params, subject: str) -> str:
+        """The address that takes the browser back to the app, with a code for it."""
+        code = secrets.token_urlsafe(32)
+        self.codes[code] = AuthorizationCode(
+            code=code, scopes=params.scopes or [], expires_at=time.time() + 300,
+            client_id=client_id, code_challenge=params.code_challenge,
+            redirect_uri=params.redirect_uri, resource=params.resource, subject=subject,
+            redirect_uri_provided_explicitly=params.redirect_uri_provided_explicitly,
+        )  # fmt: skip
+        return construct_redirect_uri(str(params.redirect_uri), code=code, state=params.state)
+
+
+class Owner(Door):
+    def __init__(self, url: str, state: Path):
+        super().__init__(url, state)
+        if not (state / "owner.json").exists():
+            raise SystemExit("nobody may come in from outside yet: telex remote " + url)
+        self.owner = json.loads((state / "owner.json").read_text())
+        self.failures, self.last = [], 0
 
     def check(self, password: str, code: str) -> bool:
         now = time.time()
@@ -161,15 +181,7 @@ class Owner:
         if request.method == "POST":
             if self.check(str(form.get("password", "")), str(form.get("totp", "")).strip()):
                 del self.pending[req]
-                code = secrets.token_urlsafe(32)
-                self.codes[code] = AuthorizationCode(
-                    code=code, scopes=params.scopes or [], expires_at=time.time() + 300,
-                    client_id=client_id, code_challenge=params.code_challenge,
-                    redirect_uri=params.redirect_uri, resource=params.resource, subject="owner",
-                    redirect_uri_provided_explicitly=params.redirect_uri_provided_explicitly,
-                )  # fmt: skip
-                target = construct_redirect_uri(str(params.redirect_uri), code=code, state=params.state)
-                return RedirectResponse(target, 302)
+                return RedirectResponse(self.let_in(client_id, params, "owner"), 302)
             note = "Wrong password or code. "
         who = html.escape(client.client_name or client_id if client else client_id)
         where = html.escape(params.redirect_uri.host or "")
