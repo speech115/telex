@@ -595,11 +595,25 @@ class Account(TelegramClient):
                 print(f"{self.alias}: no line yet: {type(e).__name__}", file=sys.stderr)
             await asyncio.sleep(5)
 
+    def behind(self) -> str:
+        """What keeps the news from being whole right now."""
+        return ("offline" if not self.online else "returning" if self.returning else "queue" if not self._updates_queue.empty()
+                else "handlers" if self._event_handler_tasks
+                else "difference" if ENTRY_ACCOUNT in self._message_box.getting_diff_for else "")  # fmt: skip
+
     async def caught_up(self) -> None:
-        async with asyncio.timeout(SILENCE):
-            while (not self.online or self.returning or not self._updates_queue.empty() or self._event_handler_tasks
-                   or ENTRY_ACCOUNT in self._message_box.getting_diff_for):  # fmt: skip
-                await asyncio.sleep(0.05)
+        held: dict[str, float] = {}
+        try:
+            async with asyncio.timeout(SILENCE):
+                while why := self.behind():
+                    begun = time.perf_counter()
+                    try:
+                        await asyncio.sleep(0.05)
+                    finally:
+                        held[why] = held.get(why, 0) + 1000 * (time.perf_counter() - begun)
+        finally:
+            if (trail := WIRE.get()) is not None:
+                trail.extend((f"behind: {why}", ms) for why, ms in held.items())
         if ALL_CHATS in self.torn or self.mending.locked():
             await self.mend()
 
