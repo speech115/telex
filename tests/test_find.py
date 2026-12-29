@@ -370,3 +370,14 @@ async def test_a_name_changed_in_silence_is_found_once_a_day(monkeypatch):
     a._mb_entity_cache.extend([a.people[95]], [])
     a.looked_at, a.named_at = 0, a.named_at - 2 * tg.DAY
     assert (await a.get_input_entity("Переименован")).user_id == 1095
+
+
+async def test_reading_asks_who_has_a_username_once_and_a_change_asks_again():
+    a = Fake()
+    tg.ERRAND.set(tg.Errand.READ)
+    assert await a.get_input_entity("@masha") == await a.get_input_entity("@Masha")
+    asked = len(a.sent)
+    assert asked == 1
+    tg.ERRAND.set(tg.Errand.CHANGE)
+    await a.get_input_entity("@masha")
+    assert len(a.sent) > asked

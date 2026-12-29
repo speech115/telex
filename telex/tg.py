@@ -436,6 +436,7 @@ SILENCE = 20
 CROWD = 1000
 SHUT = types.ChannelForbidden | types.ChatForbidden
 DAY = 24 * 60 * 60
+HELD = 5 * 60  # seconds for which reading trusts who had a @name
 PAGE = 100  # how many chats Telegram lists at once
 EPOCH = api.datetime.min.replace(tzinfo=UTC)
 FILTERS = {"photo": types.InputMessagesFilterPhotos, "video": types.InputMessagesFilterVideo,
@@ -499,6 +500,7 @@ class Account(TelegramClient):
         self.returning = False
         self.breaks = 0
         self.named_at, self.looked_at, self.naming = 0.0, 0.0, asyncio.Lock()
+        self.held: dict[str, tuple[float, object]] = {}
         self.add_event_handler(self._seen, events.NewMessage())
         self.add_event_handler(self._seen, events.MessageEdited())
         self.add_event_handler(self._served, events.Raw((types.UpdateNewMessage, types.UpdateNewChannelMessage)))
@@ -925,7 +927,16 @@ class Account(TelegramClient):
 
     async def holder(self, address: str):
         """Who has this @name or phone now. Both change hands, so the one who had it when last seen
-        is looked at first: that is cheap, and Telegram limits how often a name may be looked up."""
+        is looked at first: that is cheap, and Telegram limits how often a name may be looked up.
+        Reading asks once in some minutes, a change asks each time."""
+        seen, peer = self.held.get(address.lower(), (-HELD, None))
+        if ERRAND.get() is Errand.READ and time.monotonic() - seen < HELD:
+            return peer
+        peer = await self._holder(address)
+        self.held[address.lower()] = time.monotonic(), peer
+        return peer
+
+    async def _holder(self, address: str):
         phone = utils.parse_phone(address) if address.startswith("+") else None
         bare = phone or address.removeprefix("@").lower()
         with contextlib.suppress(ValueError, errors.BadRequestError, errors.ForbiddenError):
