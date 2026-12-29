@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import unicodedata
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -381,3 +382,76 @@ async def test_reading_asks_who_has_a_username_once_and_a_change_asks_again():
     tg.ERRAND.set(tg.Errand.CHANGE)
     await a.get_input_entity("@masha")
     assert len(a.sent) > asked
+
+
+class Crowd(Fake):
+    """Telegram with many chats, listed by page and by date as the real one does."""
+
+    def __init__(self, count, log=None):
+        super().__init__(log)
+        self.order = [(i, NOW - timedelta(minutes=i)) for i in range(1, count + 1)]
+        self.busy_now = self.most = self.asked = 0
+        self.meanwhile = lambda: None
+
+    async def __call__(self, r, *a, **k):
+        if not isinstance(r, f.messages.GetDialogsRequest):
+            return await super().__call__(r)
+        self.asked, self.busy_now = self.asked + 1, self.busy_now + 1
+        self.most = max(self.most, self.busy_now)
+        await asyncio.sleep(0.01)
+        rows = [(i, d) for i, d in self.order if not r.offset_date or d < r.offset_date][: r.limit]
+        self.meanwhile()
+        self.busy_now -= 1
+        people = [t.User(i, first_name=f"Гость{i}", access_hash=1) for i, _ in rows]
+        tops = [t.Message(i, t.PeerUser(i), message="а", date=d) for i, d in rows]
+        return t.messages.DialogsSlice(len(self.order), [
+            t.Dialog(m.peer_id, m.id, 0, 0, 0, 0, 0, 0, t.PeerNotifySettings()) for m in tops], tops, [], people)
+
+
+async def test_many_chats_are_listed_side_by_side_and_whole():
+    a = Crowd(1000)
+    await a.learn_names()
+    assert a.most == 1 and a.asked <= 11 and len(a.names) >= 1000
+    a.asked = 0
+    assert [d.id for d in await a.dialogs()] == list(range(1, 1001))
+    assert 1 < a.most <= tg.LANES and a.asked <= 12
+    a.asked = 0
+    assert [d.id for d in await a.dialogs(250)] == list(range(1, 251)) and a.asked <= 3
+
+
+async def test_a_start_knows_from_the_last_one_how_to_list_side_by_side():
+    first = Crowd(1000)
+    await first.learn_names()
+    again = Crowd(1000, first.log)
+    again.order = [(i, NOW + timedelta(minutes=2500 - i)) for i in range(2001, 2151)] + again.order
+    await again.learn_names()
+    assert again.most > 1 and set(range(1, 1001)) | set(range(2001, 2151)) <= set(again.names)
+
+
+async def test_a_chat_that_moved_up_while_the_chats_were_listed_is_not_lost():
+    a = Crowd(1000)
+    await a.learn_names()
+
+    def move():
+        a.meanwhile = lambda: None
+        a.order = [(700, NOW + timedelta(minutes=1)), *(x for x in a.order if x[0] != 700)]
+
+    a.meanwhile = move
+    assert sorted(d.id for d in await a.dialogs()) == list(range(1, 1001))
+
+
+async def test_chats_asked_for_by_name_go_side_by_side(monkeypatch):
+    a = Crowd(1000)
+    await a.learn_names()
+    now, most = 0, 0
+
+    async def asked(peers):
+        nonlocal now, most
+        now, most = now + 1, max(most, now + 1)
+        await asyncio.sleep(0.01)
+        now -= 1
+        return []
+
+    monkeypatch.setattr(a, "_asked", asked)
+    assert not [d async for d in a.confirmed(list(range(1, 1001)), 300)]
+    assert most == tg.LANES

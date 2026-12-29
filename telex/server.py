@@ -527,6 +527,8 @@ def register(server: MCPServer, app: Telex) -> None:
             source = a.waiting(limit) if unanswered else a.iter_dialogs(limit=limit)
             if not unanswered and (unread or kind):
                 source = a.listed(kind, unread=unread, limit=limit)
+            elif not unanswered and limit > tg.PAGE:
+                source = a.all_dialogs(limit + 1)
             async for d in source:
                 seen += 1
                 if d.id == api.SERVICE_PEER or (unread and not tg.unread_in(d)):

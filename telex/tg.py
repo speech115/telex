@@ -3,6 +3,7 @@ import base64
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -458,6 +459,7 @@ SHUT = types.ChannelForbidden | types.ChatForbidden
 DAY = 24 * 60 * 60
 HELD = 5 * 60  # seconds for which reading trusts who had a @name
 PAGE = 100  # how many chats Telegram lists at once
+STRIDE = 90
 EPOCH = api.datetime.min.replace(tzinfo=UTC)
 FILTERS = {"photo": types.InputMessagesFilterPhotos, "video": types.InputMessagesFilterVideo,
            "voice": types.InputMessagesFilterRoundVoice, "audio": types.InputMessagesFilterMusic,
@@ -816,8 +818,8 @@ class Account(TelegramClient):
         self.read_up_to.setdefault(event.chat_id, {})[who] = event.max_id
 
     async def learn_names(self) -> None:
-        tops = []
-        async for d in self.iter_dialogs():
+        tops, everyone = [], await self.dialogs()
+        for d in everyone:
             self._learn(d.entity)
             self._note(d)
             if d.is_user and d.message and d.id != api.SERVICE_PEER:
@@ -829,7 +831,41 @@ class Account(TelegramClient):
         if not self._message_box.is_empty():
             await self._save_states_and_entities()
         self.session.save()
+        self.log.remember("dates of chats", json.dumps([str(d.message.date) for d in everyone if d.message][::STRIDE]))
         self.named_at = self.looked_at = time.time()
+
+    async def dialogs(self, limit: int = 0) -> list:
+        """The newest chats, or all. One page after another takes as long as there are pages. A page can be asked for by date
+        too, and memory knows how the dates lie: so they go side by side, a little over each other."""
+        dates = sorted((last[0] for last in self.latest.values()), reverse=True)[::STRIDE]
+        dates = dates or [moment(x) for x in json.loads(self.log.fact("dates of chats") or "[]")]
+        cuts = [None, *dates[1:]]
+        parts = list(zip(cuts, [*cuts[1:], None], strict=True))[:-(-limit // STRIDE) if limit else None]
+        lanes, total = asyncio.Semaphore(LANES), 0
+
+        async def stretch(start, end) -> list:
+            nonlocal total
+            rows, found = self.iter_dialogs(offset_date=start, ignore_pinned=True) if start else self.iter_dialogs(), []
+            async with lanes:
+                async for d in rows:
+                    found.append(d)
+                    if len(found) % PAGE == 0 and (end and d.message and d.message.date < end or len(found) >= limit > 0):
+                        break
+            total = max(total, getattr(rows, "total", None) or 0)
+            return found
+
+        pages = await asyncio.gather(*(stretch(*x) for x in parts))
+        joined = lambda: {d.id: d for page in pages for d in page}
+        short = lambda: len(parts) > 1 and len(joined()) < min(total, limit or total)
+        if short():  # what got a message meanwhile has moved to the first page
+            pages.insert(0, await stretch(*parts[0]))
+        if short():
+            pages = [await stretch(None, None)]
+        return list(joined().values())[:limit or None]
+
+    async def all_dialogs(self, limit: int):
+        for d in await self.dialogs(limit):
+            yield d
 
     async def look_for_new_names(self) -> None:
         """A chat that is not known yet is new, so it stands near the top. Listing every chat takes many seconds
@@ -1073,8 +1109,8 @@ class Account(TelegramClient):
 
     async def listed(self, kind: str, *, unread: bool, limit: int):
         """Dialogs of one kind or with something unread, newest first. Telegram cannot filter, and
-        listing every chat makes it ask for a pause: the newest are listed, and only if memory
-        knows of more that fit are those asked for by name."""
+        listing every chat makes it ask for a pause: one page of the newest is listed, and if memory
+        knows of more that fit, those are asked for by name."""
         def fits(d) -> bool:
             return (not kind or sort(d.entity) == kind) and (not unread or unread_in(d))
 
@@ -1092,8 +1128,7 @@ class Account(TelegramClient):
             if self.named_at and len(seen) >= PAGE and len(seen) % PAGE == 0:
                 await self.caught_up()
                 left = [p for p in self.latest if p not in seen and likely(p)]
-                if len(left) <= PAGE:
-                    break
+                break
         else:
             return
         async for d in self.confirmed(sorted(left, key=self._when, reverse=True), limit):
@@ -1110,31 +1145,33 @@ class Account(TelegramClient):
 
     async def confirmed(self, peers: list[int], limit: int):
         size = min(100, limit + 10)
-        for start in range(0, len(peers), size):
-            asked = []
-            for peer in peers[start : start + size]:
-                with contextlib.suppress(ValueError):
-                    known = self._mb_entity_cache.get(peer)
-                    asked.append(types.InputDialogPeer(
-                        known._as_input_peer() if known else self.session.get_input_entity(peer)
-                    ))  # fmt: skip
-            if not asked:
-                continue
-            rows = []
-            for r in await self._asked(asked):
-                entities = {utils.get_peer_id(e): e for e in (*r.users, *r.chats)}
-                tops = {}
-                for m in r.messages:
-                    m._finish_init(self, entities, None)
-                    tops[m.chat_id] = m
-                rows += [custom.Dialog(self, d, entities, tops.get(utils.get_peer_id(d.peer)))
-                         for d in r.dialogs if utils.get_peer_id(d.peer) in entities]  # fmt: skip
-            rows = [d for d in rows if d.message and not getattr(d.entity, "left", False)
-                    and not getattr(d.entity, "deactivated", False)]  # fmt: skip
-            for d in rows:
-                self._note(d)
-            for d in sorted(rows, key=lambda d: self._when(d.id), reverse=True):
-                yield d
+        parts = [peers[start : start + size] for start in range(0, len(peers), size)]
+        for near in itertools.batched(parts, LANES if limit >= PAGE else 1):
+            for rows in await asyncio.gather(*map(self._confirmed, near)):
+                for d in rows:
+                    yield d
+
+    async def _confirmed(self, peers: list[int]) -> list:
+        asked, rows = [], []
+        for peer in peers:
+            with contextlib.suppress(ValueError):
+                known = self._mb_entity_cache.get(peer)
+                asked.append(types.InputDialogPeer(
+                    known._as_input_peer() if known else self.session.get_input_entity(peer)
+                ))  # fmt: skip
+        for r in await self._asked(asked) if asked else ():
+            entities = {utils.get_peer_id(e): e for e in (*r.users, *r.chats)}
+            tops = {}
+            for m in r.messages:
+                m._finish_init(self, entities, None)
+                tops[m.chat_id] = m
+            rows += [custom.Dialog(self, d, entities, tops.get(utils.get_peer_id(d.peer)))
+                     for d in r.dialogs if utils.get_peer_id(d.peer) in entities]  # fmt: skip
+        rows = [d for d in rows if d.message and not getattr(d.entity, "left", False)
+                and not getattr(d.entity, "deactivated", False)]  # fmt: skip
+        for d in rows:
+            self._note(d)
+        return sorted(rows, key=lambda d: self._when(d.id), reverse=True)
 
     async def fetch(self, m, path: Path) -> None:
         media = m.photo or m.document
