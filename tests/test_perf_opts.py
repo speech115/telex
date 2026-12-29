@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+import threading
 
 import pytest
 from conftest import NOW, USERS, Fake, message
@@ -459,6 +460,37 @@ def test_a_start_reads_only_the_messages_without_a_sender(tmp_path):
     assert plan == ["SCAN messages USING INDEX unsigned"]
     assert log.db.execute("SELECT from_id FROM messages WHERE message_id=5").fetchone() == (7,)
     assert [m["id"] for m in log.search("item", None, 9, 7)] == [5]
+
+
+@pytest.mark.parametrize("asked", [("read", {"chat": "101", "before_id": 1501}), ("read", {"chat": "101", "local": True}),
+                                   ("search", {"query": "слово", "local": True})])  # fmt: skip
+async def test_a_long_answer_is_made_aside_and_says_the_same(tmp_path, monkeypatch, asked):
+    log = tg.Log(tmp_path / "a.db")
+    log.add([{"chat_id": 101, "id": i, "from_id": 101, "from": "Маша", "text": f"слово {i}", "media": "voice",
+              "date": f"2026-12-{1 + i // 100:02}T06:00:00+00:00"} for i in range(1, 1501)])  # fmt: skip
+    log.heard((101, 1500), "сказано", "x")
+    with log.db:
+        log.span(101, 1, 1500)
+    log.follow.add(101)
+    a = LiveFake()
+    a.log, a.latest[101] = log, (NOW, 1500, False)
+    monkeypatch.setattr(server, "local_call", lambda: True)
+    mcp = MCPServer("x")
+    server.register(mcp, server.Telex([a], "http://x"))
+    name, args = asked
+    here, used = threading.get_ident(), []
+    monkeypatch.setattr(tg, "recall", lambda *row, old=tg.recall: used.append(threading.get_ident()) or old(*row))
+
+    async def ask():
+        used.clear()
+        result = str(await mcp.call_tool(name, args | {"limit": 1200}))
+        return re.sub(r"[0-9a-f]{6}⟧|⟦[0-9a-f]{6}", "", result), len(used) > 1000 and here not in used
+
+    a_long_one = await ask()
+    monkeypatch.setattr(tg, "LONG", 100_000)
+    a_plain_one = await ask()
+    assert "сказано" in a_long_one[0] and a_long_one[0] == a_plain_one[0]
+    assert (a_long_one[1], a_plain_one[1]) == (True, False)
 
 
 def work(log, ask) -> int:

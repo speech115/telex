@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import contextlib
+import copy
 import hashlib
 import io
 import itertools
@@ -134,6 +135,9 @@ PICKED: ContextVar[list | None] = ContextVar("picked", default=None)
 Errand = Enum("Errand", "UNKNOWN READ CHANGE BACKGROUND")
 ERRAND: ContextVar[Errand] = ContextVar("errand", default=Errand.UNKNOWN)
 VOICE_PARTS = ContextVar("voice_parts", default=None)
+
+
+LONG = 500  # messages: a longer answer is made in a thread
 
 
 class Log(Memory):
@@ -426,6 +430,20 @@ class Log(Memory):
             finally:
                 left = True
                 await asyncio.wait({work})
+
+    async def apart(self, many: int, name: str, *args):
+        """What a method that only reads the log says. A long answer comes from a thread and a line of its own,
+        so that nobody waits while thousands of messages are taken apart."""
+        if many <= LONG or not self.path:
+            return getattr(self, name)(*args)
+
+        def ask():
+            with contextlib.closing(sqlite3.connect(f"{self.path}?mode=ro", uri=True)) as line:
+                twin = copy.copy(self)
+                twin.db = line
+                return getattr(twin, name)(*args)
+
+        return await asyncio.to_thread(ask)
 
     async def counts(self, query: str, chat_id: int | None, sender: int | None = None,
                      since: str = "", until: str = "", kind: str = "") -> list[tuple[int, int | None, str, int, int]]:  # fmt: skip
