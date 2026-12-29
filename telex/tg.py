@@ -3,6 +3,7 @@ import base64
 import contextlib
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -458,6 +459,7 @@ SHUT = types.ChannelForbidden | types.ChatForbidden
 DAY = 24 * 60 * 60
 HELD = 5 * 60  # seconds for which reading trusts who had a @name
 PAGE = 100  # how many chats Telegram lists at once
+FAST = 3000  # longer reads go page by page with a second between them, or Telegram asks for a pause
 EPOCH = api.datetime.min.replace(tzinfo=UTC)
 FILTERS = {"photo": types.InputMessagesFilterPhotos, "video": types.InputMessagesFilterVideo,
            "voice": types.InputMessagesFilterRoundVoice, "audio": types.InputMessagesFilterMusic,
@@ -1031,6 +1033,8 @@ class Account(TelegramClient):
 
     async def page(self, peer, limit: int, since=None, had: int = 0, **how) -> tuple[list, bool]:
         """`had`: how many of the newest messages are here already, when `offset_id` goes on after them."""
+        if PAGE < limit <= FAST and not since and {k for k, v in how.items() if v} <= {"offset_id"}:
+            return await self._pages(peer, limit, had, how.get("offset_id") or 0)
         found, rows = self.iter_messages(peer, limit, **how), []
         async for m in found:
             if since and m.date < since:
@@ -1042,6 +1046,26 @@ class Account(TelegramClient):
         if not had and (how.get("offset_id") or how.get("offset_date") or how.get("min_id")):  # the total counts newer ones too
             return rows, found.left > 0 or len(rows) >= limit
         return rows, had + len(rows) < (found.total or 0)
+
+    async def _pages(self, peer, limit: int, had: int, offset_id: int) -> tuple[list, bool]:
+        """Every next page is counted from the last message of the first one, so none waits for the one before it.
+        If something is deleted meanwhile, that count shifts and a message would be lost: the total each page brings tells."""
+        rows = await self.get_messages(peer, PAGE, offset_id=offset_id)
+        lanes, total = asyncio.Semaphore(LANES), rows.total or 0
+
+        async def page(skipped: int) -> list:
+            async with lanes:
+                return await self.get_messages(peer, PAGE, offset_id=rows[-1].id, add_offset=skipped)
+
+        if (left := min(limit, total - had) - len(rows)) > 0 and rows:
+            pages = await asyncio.gather(*(page(n) for n in range(0, left, PAGE)))
+            if {page.total for page in pages} == {total}:
+                rows += itertools.chain(*pages)
+            else:
+                rows = await self.get_messages(peer, limit, offset_id=offset_id)
+        if not had and offset_id:  # the total counts newer ones too
+            return rows[:limit], len(rows) >= limit * 0.9
+        return rows[:limit], had + min(len(rows), limit) < total
 
     async def waiting(self, limit: int):
         begun = time.monotonic()
