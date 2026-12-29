@@ -167,3 +167,25 @@ def test_reading_the_same_message_again_writes_nothing():
     log.add([row | {"text": "два"}])
     assert [m["text"] for m in log.search("два", None, 5)] == ["два"]
     assert log.db.execute("SELECT count(*) FROM revisions").fetchone() == (1,)
+
+
+async def test_many_files_at_once_keep_to_one_pace(tmp_path):
+    a, m = files(1)
+    now = most = 0
+
+    def one_piece(*_, **__):
+        class Pieces:
+            async def __aiter__(self):
+                nonlocal now, most
+                now += 1
+                most = max(most, now)
+                await asyncio.sleep(0.001)
+                now -= 1
+                yield a.data
+
+            async def close(self):
+                pass
+        return Pieces()
+    a.iter_download = one_piece
+    await asyncio.gather(*(a.fetch(m, tmp_path / str(i)) for i in range(3 * tg.AT_ONCE)))
+    assert most == tg.AT_ONCE and all((tmp_path / str(i)).read_bytes() == a.data for i in range(3 * tg.AT_ONCE))

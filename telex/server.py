@@ -142,10 +142,15 @@ class Telex:
             raise api.Refused("no account is logged in. Connect one: telex setup")
         raise api.Refused(f"accounts: {[a.alias for a in self.accounts]}")
 
-    async def fetched(self, chat: str, message_id: int, account: str | None = None,
+    async def fetched(self, chat: str, message_id: int | list[int], account: str | None = None,
                       album: bool = False, story_id: int = 0) -> list[tuple[Path, str, str]]:  # fmt: skip
         a = self.account(account)
         peer = await a.get_input_entity(chat)
+        if isinstance(message_id, list):
+            found = dict(zip(message_id, await a.get_messages(peer, ids=message_id), strict=True))
+            if bare := [str(i) for i, m in found.items() if not m or not m.file]:
+                raise api.Refused(f"no file in messages {', '.join(bare)}: nothing was saved")
+            return await self.taken(a, list(found.values()))
         m = await story.one(a, peer, story_id) if story_id else await a.get_messages(peer, ids=message_id)
         if m and isinstance(m.media, tg.types.MessageMediaStory):
             raise api.Refused(f"that message shows a story: ask with chat={tg.utils.get_peer_id(m.media.peer)} and story_id={m.media.id}")
@@ -155,14 +160,21 @@ class Telex:
         if album and m.grouped_id:  # Telegram puts at most ten in one, side by side
             near = await a.get_messages(peer, ids=list(range(max(1, m.id - 9), m.id + 10)))
             parts = [x for x in near if x and x.file and x.grouped_id == m.grouped_id]
+        return await self.taken(a, parts)
+
+    async def taken(self, a, messages: list) -> list[tuple[Path, str, str]]:
         tg.FILES.mkdir(parents=True, exist_ok=True, mode=0o700)
-
-        async def take(x):
-            path = tg.FILES / secrets.token_urlsafe(32)
-            await a.fetch(x, path)
-            return path, x.file.name or f"{x.id}{x.file.ext or ''}", x.file.mime_type or ""
-
-        return await asyncio.gather(*map(take, parts))
+        paths = [tg.FILES / secrets.token_urlsafe(32) for _ in messages]
+        try:
+            async with asyncio.TaskGroup() as group:
+                for m, path in zip(messages, paths, strict=True):
+                    group.create_task(a.fetch(m, path))
+        except BaseException as e:
+            for path in paths:
+                path.unlink(missing_ok=True)
+            raise (e.exceptions[0] if isinstance(e, BaseExceptionGroup) else e) from None
+        return [(path, m.file.name or f"{m.id}{m.file.ext or ''}", m.file.mime_type or "")
+                for m, path in zip(messages, paths, strict=True)]  # fmt: skip
 
     def link(self, path: Path, name: str) -> str:
         now = time.time()

@@ -339,6 +339,76 @@ async def test_an_album_comes_whole(door, monkeypatch, capsys):
     assert len(list(goal.iterdir())) == 2 and not list((state / "files").iterdir())
 
 
+def pictures(account, monkeypatch, *there, broken=()):
+    """Messages `there` hold a picture each. Returns what Telegram was asked for."""
+    asked = []
+
+    def photo(i):
+        m = message(i, 101, "")
+        m.media = t.MessageMediaPhoto(photo=t.Photo(i, 2, b"", NOW, [t.PhotoSize("x", 5, 6, 7)], 4))
+        return m
+
+    async def get(peer, ids):
+        asked.append(ids)
+        return [photo(i) if i in there else None for i in ids]
+
+    async def fetch(m, path):
+        path.write_bytes(bytes([m.id]))
+        if m.id in broken:
+            raise errors.FloodWaitError(request=None, capture=90)
+    monkeypatch.setattr(account, "get_messages", get)
+    monkeypatch.setattr(account, "fetch", fetch)
+    return asked
+
+
+async def test_files_of_several_messages_come_in_one_call(door, monkeypatch, capsys):
+    account, state = door
+    asked = pictures(account, monkeypatch, 5, 7, 9)
+    assert await run(monkeypatch, "file", "chat=@masha", "message_id=9,5,7,5", f"to={state / 'new'}") == 0
+    saved = capsys.readouterr().out.splitlines()
+    assert [open(p, "rb").read() for p in saved] == [b"\x09", b"\x05", b"\x07"]
+    assert asked == [[9, 5, 7]] and len(calls(state)) == 1 and not list((state / "files").iterdir())
+
+
+async def test_a_message_without_a_file_is_named_before_anything_is_saved(door, monkeypatch, capsys):
+    account, state = door
+    pictures(account, monkeypatch, 5)
+    assert await run(monkeypatch, "file", "chat=@masha", "message_id=5,6,8", f"to={state / 'new'}") == 1
+    assert "no file in messages 6, 8" in capsys.readouterr().err and not (state / "new").exists()
+
+
+async def test_when_one_of_several_files_fails_nothing_is_left_behind(door, monkeypatch, capsys):
+    account, state = door
+    pictures(account, monkeypatch, 5, 6, broken=[6])
+    assert await run(monkeypatch, "file", "chat=@masha", "message_id=5,6", f"to={state / 'new'}") == 5
+    assert not (state / "new").exists() and not list((state / "files").iterdir())
+
+
+@pytest.mark.parametrize(("words", "why"), [
+    (["message_id=5,x", "to=new"], "message_id"),
+    (["message_id=5,6"], "to=FOLDER"),
+    (["message_id=5,6", "to=-"], "to=FOLDER"),
+    (["message_id=5,6", "album=true", "to=new"], "album"),
+    (["message_id=" + ",".join(map(str, range(1, 102))), "to=new"], "100"),
+])
+async def test_several_files_are_refused_in_words(door, monkeypatch, capsys, words, why):
+    account, state = door
+    asked = pictures(account, monkeypatch, 5, 6)
+    assert await run(monkeypatch, "file", "chat=@masha", *words) == 1
+    assert why in capsys.readouterr().err and not asked
+
+
+async def test_a_folder_that_is_named_as_one_is_made(door, monkeypatch, capsys):
+    account, state = door
+    pictures(account, monkeypatch, 5)
+
+    async def one(peer, ids, many=account.get_messages):
+        return (await many(peer, [ids]))[0]
+    monkeypatch.setattr(account, "get_messages", one)
+    assert await run(monkeypatch, "file", "chat=@masha", "message_id=5", f"to={state}/deep/new/") == 0
+    assert [p.read_bytes() for p in (state / "deep" / "new").iterdir()] == [b"\5"]
+
+
 @UNIX
 def test_the_launcher_runs_the_command(socket_dir, monkeypatch):
     from telex import cli

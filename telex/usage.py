@@ -6,6 +6,7 @@ USAGE = """telex TOOL key=value...
   telex send chat=@name text=-                  "-" takes the value from stdin
   telex send chat=@name files=a.jpg,b.pdf       local files
   telex file chat=@name message_id=5 to=x.jpg   "to=-" writes to stdout
+  telex file chat=@name message_id=5,7,9 to=folder   files of up to 100 messages at once
   telex file chat=@name message_id=5 album=true to=folder
   telex file chat=@name story_id=7 to=folder    a story; list them: read chat=@name stories=now
   telex draft_message chat=@name text=-         words for the input field; nothing is sent
