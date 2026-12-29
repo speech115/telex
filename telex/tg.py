@@ -385,25 +385,15 @@ class Log(Memory):
             return []
         sender_expr = "coalesce(m.payload->>'$.from.name', m.payload->>'$.from', '')"
         out_expr = "CASE WHEN coalesce(m.payload->>'$.out', m.payload->>'$.outgoing', 0) THEN 1 ELSE 0 END"
-        if query.strip() or kind:
-            match = self.match(query, c=chat_id, s=sender, k=SPOKEN if kind == "voice" else kind)
-            low, high = first_place(millis(since) // 1000), first_place(millis(until) // 1000) if until else 1 << 62
-            return self.db.execute(
-                f"SELECT m.peer_id, m.from_id, MAX({sender_expr}), {out_expr}, COUNT(*) FROM "
-                f"(SELECT rowid AS place FROM word_index WHERE {'word_index MATCH :match AND' if match else ''} "
-                "rowid>=:low AND rowid<:high) CROSS JOIN messages m "
-                f"ON m.id={ROW_OF_PLACE} WHERE m.deleted_at IS NULL AND m.peer_id<>{api.SERVICE_PEER} "
-                "GROUP BY m.peer_id, m.from_id, 4",
-                {"match": match, "low": low, "high": high},
-            ).fetchall()  # fmt: skip
-        filters = {"m.peer_id=?": chat_id, "m.from_id=?": sender, "m.date>=?": since, "m.date<?": until}
-        filters = {k: v for k, v in filters.items() if v}
+        match = self.match(query, c=chat_id, s=sender, k=SPOKEN if kind == "voice" else kind)
+        low, high = first_place(millis(since) // 1000), first_place(millis(until) // 1000) if until else 1 << 62
         return self.db.execute(
-            f"SELECT m.peer_id, m.from_id, MAX({sender_expr}), {out_expr}, COUNT(*) FROM messages m "
-            f"WHERE m.deleted_at IS NULL AND m.peer_id<>{api.SERVICE_PEER}"
-            + "".join(f" AND {k}" for k in filters)
-            + " GROUP BY m.peer_id, m.from_id, 4",
-            tuple(filters.values()),
+            f"SELECT m.peer_id, m.from_id, MAX({sender_expr}), {out_expr}, COUNT(*) FROM "
+            f"(SELECT rowid AS place FROM word_index WHERE {'word_index MATCH :match AND' if match else ''} "
+            "rowid>=:low AND rowid<:high) CROSS JOIN messages m "
+            f"ON m.id={ROW_OF_PLACE} WHERE m.deleted_at IS NULL AND m.peer_id<>{api.SERVICE_PEER} "
+            "GROUP BY m.peer_id, m.from_id, 4",
+            {"match": match, "low": low, "high": high},
         ).fetchall()  # fmt: skip
 
     def search(self, query: str, chat_id: int | None, limit: int, sender: int | None = None,

@@ -411,3 +411,17 @@ async def test_a_chat_that_ends_where_the_read_ends_has_nothing_older(ask, long_
     whole = await ask("read", chat="101", limit=200)
     assert trips(a) == 2 and len(whole["messages"]) == 200 and "older" not in whole
     assert "older" in await ask("read", chat="101", limit=199, live=True)
+
+
+async def test_counts_of_a_period_do_not_read_the_whole_log(ask):
+    log, seen = ask.account.log, []
+    log.add([{"chat_id": 101, "id": i, "from_id": 101, "text": "item", "date": f"2026-12-{i:02}T06:00:00+00:00"}
+             for i in range(1, 21)])
+    log.deleted([19], 101)
+    log.db.set_trace_callback(seen.append)
+    counted = await ask("search", since="2026-12-15", until="2026-12-19", counts=True, local=True)
+    log.db.set_trace_callback(None)
+    assert counted["total"] == 4
+    asked = next(q for q in seen if "COUNT(*)" in q)
+    plan = [step[3] for step in log.db.execute("EXPLAIN QUERY PLAN " + asked)]
+    assert not [step for step in plan if step.startswith("SCAN m")], plan
