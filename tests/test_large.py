@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import hashlib
 import os
 
 import pytest
@@ -22,7 +24,7 @@ class Telegram(Fake):
         self.tries = 0
 
     async def __call__(self, request, ordered=False, flood_sleep_threshold=None):
-        if isinstance(request, f.upload.SaveBigFilePartRequest):
+        if isinstance(request, (f.upload.SaveBigFilePartRequest, f.upload.SaveFilePartRequest)):
             return await tg.Account._call(self, self, request)
         return await super().__call__(request)
 
@@ -70,6 +72,19 @@ async def test_a_large_file_goes_in_large_pieces_side_by_side(telegram):
     assert isinstance(file, t.InputFileBig) and (file.name, file.parts) == ("Эфир.mp4", 23)
     assert b"".join(telegram.pieces[n] for n in range(file.parts)) == LARGE
     assert telegram.tries == 23 and telegram.most_up == tg.LANES
+
+
+@pytest.mark.parametrize("held", ["on the disk", "in memory"])
+async def test_a_small_file_goes_side_by_side_too(telegram, held):
+    small = LARGE[-9 * tg.PIECE:]
+    if held == "on the disk":
+        file = await up(telegram, small)
+    else:
+        file = await telegram.uploaded({"name": "Эфир.mp4", "base64": base64.b64encode(small).decode()})
+    assert isinstance(file, t.InputFile) and (file.name, file.parts) == ("Эфир.mp4", 9)
+    assert file.md5_checksum == hashlib.md5(small).hexdigest()
+    assert b"".join(telegram.pieces[n] for n in range(file.parts)) == small
+    assert telegram.tries == 9 and telegram.most_up == tg.LANES
 
 
 @pytest.mark.parametrize("trouble", [

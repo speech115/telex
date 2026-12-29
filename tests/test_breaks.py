@@ -502,7 +502,7 @@ async def test_reading_uploads_nothing(ask):
 
     async def upload(*args, **_):
         a.uploads.append(args)
-    a.upload_file = upload
+    a.sent_up = upload
     small = {"upload": {"name": "x", "text": "y"}}
     for q in (small, {"_": "InputMediaUploadedPhoto", "file": small}):
         with pytest.raises(Exception, match="must be str"):
