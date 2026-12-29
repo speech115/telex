@@ -136,6 +136,8 @@ VOICE_PARTS = ContextVar("voice_parts", default=None)
 class Log(Memory):
     def __init__(self, path: Path | str):
         self.db = sqlite3.connect(path, uri=True)
+        self.path = "" if str(path) == ":memory:" else Path(path).resolve().as_uri()
+        self.counting = asyncio.Lock()
         self.db.executescript(SCHEMA)
         self.prepare(norm)
 
@@ -379,22 +381,47 @@ class Log(Memory):
             return (cleaned, True) if cleaned is not None else (None, False)
         return None, False
 
-    def counts(self, query: str, chat_id: int | None, sender: int | None = None,
-               since: str = "", until: str = "", kind: str = "") -> list[tuple[int, int | None, str, int, int]]:  # fmt: skip
+    async def aside(self, question: str, values: dict) -> list[tuple]:
+        """The answer to a question that may take minutes, from a thread and a line of its own: on the usual line
+        every other command would wait for it. One at a time, so that they do not fight for the disk."""
+        if not self.path:
+            return self.db.execute(question, values).fetchall()
+        left = False
+
+        def ask() -> list[tuple]:
+            with contextlib.closing(sqlite3.connect(f"{self.path}?mode=ro", uri=True)) as line:
+                line.set_progress_handler(lambda: left, 10_000)  # interrupt() would miss a question not begun yet
+                try:
+                    return line.execute(question, values).fetchall()
+                except sqlite3.OperationalError:
+                    if left:
+                        return []
+                    raise
+
+        async with self.counting:
+            work = asyncio.create_task(asyncio.to_thread(ask))
+            try:
+                return await asyncio.shield(work)
+            finally:
+                left = True
+                await asyncio.wait({work})
+
+    async def counts(self, query: str, chat_id: int | None, sender: int | None = None,
+                     since: str = "", until: str = "", kind: str = "") -> list[tuple[int, int | None, str, int, int]]:  # fmt: skip
         if not norm(query) and query.strip():
             return []
         sender_expr = "coalesce(m.payload->>'$.from.name', m.payload->>'$.from', '')"
         out_expr = "CASE WHEN coalesce(m.payload->>'$.out', m.payload->>'$.outgoing', 0) THEN 1 ELSE 0 END"
         match = self.match(query, c=chat_id, s=sender, k=SPOKEN if kind == "voice" else kind)
         low, high = first_place(millis(since) // 1000), first_place(millis(until) // 1000) if until else 1 << 62
-        return self.db.execute(
+        return await self.aside(
             f"SELECT m.peer_id, m.from_id, MAX({sender_expr}), {out_expr}, COUNT(*) FROM "
             f"(SELECT rowid AS place FROM word_index WHERE {'word_index MATCH :match AND' if match else ''} "
             "rowid>=:low AND rowid<:high) CROSS JOIN messages m "
             f"ON m.id={ROW_OF_PLACE} WHERE m.deleted_at IS NULL AND m.peer_id<>{api.SERVICE_PEER} "
             "GROUP BY m.peer_id, m.from_id, 4",
             {"match": match, "low": low, "high": high},
-        ).fetchall()  # fmt: skip
+        )  # fmt: skip
 
     def search(self, query: str, chat_id: int | None, limit: int, sender: int | None = None,
                since: str = "", until: str = "", kind: str = "") -> list[dict]:  # fmt: skip

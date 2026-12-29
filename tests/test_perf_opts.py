@@ -9,7 +9,7 @@ from telethon._updates.messagebox import ENTRY_ACCOUNT
 from telethon.tl import functions as f
 from telethon.tl import types as t
 
-from telex import act, api, server
+from telex import act, api, server, tg
 
 
 class LiveFake(Fake):
@@ -425,3 +425,23 @@ async def test_counts_of_a_period_do_not_read_the_whole_log(ask):
     asked = next(q for q in seen if "COUNT(*)" in q)
     plan = [step[3] for step in log.db.execute("EXPLAIN QUERY PLAN " + asked)]
     assert not [step for step in plan if step.startswith("SCAN m")], plan
+
+
+SLOW = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<:most) SELECT max(i) FROM n"
+
+
+async def test_a_long_count_holds_nobody_and_stops_with_its_asker(tmp_path):
+    log = tg.Log(tmp_path / "a.db")
+    log.add([{"chat_id": 1, "id": 1, "from_id": 1, "from": "Маша", "text": "счет", "date": "2026-12-01T06:00:00+00:00"}])
+    assert await log.counts("счет", None) == [(1, 1, "Маша", 0, 1)]
+
+    long = asyncio.create_task(log.aside(SLOW, {"most": 10**12}))
+    begun = asyncio.get_running_loop().time()
+    await asyncio.sleep(0.05)
+    log.add([{"chat_id": 1, "id": 2, "from_id": 1, "text": "счет", "date": "2026-12-01T06:01:00+00:00"}])
+    assert len(log.search("счет", None, 9)) == 2 and not long.done()
+    long.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await long
+    assert asyncio.get_running_loop().time() - begun < 5
+    assert [row[4] for row in await log.counts("счет", None)] == [2]

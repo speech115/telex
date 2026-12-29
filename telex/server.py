@@ -644,7 +644,7 @@ def register(server: MCPServer, app: Telex) -> None:
             who = await a.marked(author) if author else None
             first, end = tg.moment(since), tg.moment(until, end=True)
             if counts:
-                return out(tally_search(a, chat_id, who, query, first, end, kind, min(limit, 200)))
+                return out(await tally_search(a, chat_id, who, query, first, end, kind, min(limit, 200)))
             live, more, limit = [], False, min(limit, 20_000 if local_call() else 200)
             now = app.tops()
             if not local and (peer or (query.strip() and not author)):  # Telegram finds a sender only in one chat
@@ -706,10 +706,11 @@ def register(server: MCPServer, app: Telex) -> None:
                 found = {"note": nothing(local)} | found
             return app.told(a.alias, now, out(found))
 
-    def tally_search(a: tg.Account, chat_id: int | None, who: int | None,
-                     query: str, first, end, kind: str, cap: int) -> dict:  # fmt: skip
+    async def tally_search(a: tg.Account, chat_id: int | None, who: int | None,
+                           query: str, first, end, kind: str, cap: int) -> dict:  # fmt: skip
         by_chat: dict[int, dict[tuple[int | None, int], tuple[str, int]]] = collections.defaultdict(dict)
-        for cid, from_id, sender_name, is_out, n in a.log.counts(query, chat_id, who, stamp(first), stamp(end), kind):
+        for cid, from_id, sender_name, is_out, n in await a.log.counts(
+                query, chat_id, who, stamp(first), stamp(end), kind):
             name = "the owner" if is_out else (
                 (a.place(from_id).get("name") if from_id else None) or sender_name or "?"
             )
