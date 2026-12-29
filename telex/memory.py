@@ -119,8 +119,11 @@ class Memory:
 
     def news(self, since: int, limit: int, *, match: str = "", chat: int = 0, sender: int = 0,
              me: int = 0, skip=()) -> list[tuple]:  # fmt: skip
+        few = match and len(self.db.execute("SELECT 1 FROM messages WHERE seq>? LIMIT ?", (since, MANY)).fetchall()) < MANY
+        said = (f"EXISTS(SELECT 1 FROM word_index WHERE word_index MATCH :match AND rowid={TIME_THEN_ROW})" if few
+                else f"m.id IN (SELECT {ROW_OF_PLACE} FROM (SELECT rowid AS place FROM word_index WHERE word_index MATCH :match))")
         rules = {"m.peer_id=:chat": chat, "m.from_id=:sender": sender, "m.from_id IS NOT :me": me,
-                 f"EXISTS(SELECT 1 FROM word_index WHERE word_index MATCH :match AND rowid={TIME_THEN_ROW})": match}  # fmt: skip
+                 said: match}  # fmt: skip
         if not chat:
             rules[f"m.peer_id NOT IN ({','.join(map(str, skip))})"] = bool(skip)
         return self.db.execute(
