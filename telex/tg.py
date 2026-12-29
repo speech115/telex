@@ -30,7 +30,7 @@ from .memory import PICTURE, ROW_BITS, ROW_OF_PLACE, Memory, first_place
 from .view import CLOSED, brief, sort
 
 SCHEMA = """
-PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=20000;
 CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, peer_id INTEGER,
   message_id INTEGER, date TEXT, from_id INTEGER, text TEXT, edited_at TEXT,
   deleted_at TEXT, payload TEXT, seq INTEGER, came INTEGER, UNIQUE(peer_id, message_id));
@@ -179,7 +179,9 @@ class Log(Memory):
                     self.db.execute("DELETE FROM pictures WHERE peer_id=? AND message_id=?", key)
                 if reworded or old[2] != m.get("edited"):
                     self.bump(old[:1], quiet=millis(m.get("edited") or m["date"]) < self.begun)
-                touched.append(old[0])
+                before = json.loads(old[3])
+                if reworded or old[2] != m.get("edited") or any(before.get(k) != m.get(k) for k in ("media", "media_kind")):
+                    touched.append(old[0])  # new views and reactions are nothing to look for
             if m.get("media") in SPOKEN:
                 self.db.execute("INSERT OR IGNORE INTO transcripts(peer_id, message_id, status, attempts, updated_at, "
                                 "media_kind, media_attempts, media_status) "
@@ -187,6 +189,37 @@ class Log(Memory):
                 if asked:
                     self.db.execute("UPDATE transcripts SET media_status='asked' WHERE peer_id=? AND message_id=?", key)
         self.index(touched)
+
+    async def tidy(self) -> None:
+        """The word index grows by pieces that have to be joined, and what is written has to be carried from the journal to
+        the file. SQLite does both inside of a write, while everybody waits: here it is done after it and little by little."""
+        for step in itertools.count(1):
+            before = self.db.total_changes
+            if self.pieces:
+                with self.db:
+                    self.db.execute("INSERT INTO word_index(word_index, rank) VALUES('merge', 64)")
+                self.pieces = self.db.total_changes - before > 1
+                await asyncio.sleep(0.02)
+            if self.path and self.carried != self.db.total_changes and (not self.pieces or step % 64 == 0):
+                self.carried = self.db.total_changes
+                await asyncio.to_thread(self._carry)
+            if not self.pieces:
+                break
+
+    def _carry(self) -> None:
+        with contextlib.closing(sqlite3.connect(self.path, uri=True)) as line:
+            line.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+
+    async def keep(self) -> None:
+        while True:
+            for _ in range(30):
+                await asyncio.sleep(1)
+                if self.pieces:
+                    break
+            try:
+                await self.tidy()
+            except sqlite3.OperationalError as e:
+                print(f"the log is not tidied now: {e}", file=sys.stderr)
 
     def has(self, chat_id: int, id: int) -> bool:
         return bool(self.db.execute(

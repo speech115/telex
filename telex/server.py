@@ -1107,6 +1107,7 @@ def lifespan_of(app: Telex, config: dict, server_of, *more):
                  *(asyncio.create_task(clones.keep(app.jobs[a.alias])) for a in accounts),
                  *(asyncio.create_task(app.lanes[a.alias].run()) for a in accounts),
                  *(asyncio.create_task(pictures.keep(app.lanes[a.alias], config.get("pictures"))) for a in accounts),
+                 *(asyncio.create_task(a.log.keep()) for a in accounts),
                  *(asyncio.create_task(a.stay()) for a in accounts)]  # fmt: skip
         door = await local.listen(server_of(), app)
         yield
