@@ -566,3 +566,32 @@ def test_messages_of_one_second_are_cut_by_number_however_they_came():
     for limit in range(1, 11):
         got = [m["id"] for m in log.read(101, limit, since="2026-12-01", until="2026-12-02")]
         assert got == list(range(9, 0, -1))[:limit]
+
+
+def store(log, *rows, **more):
+    log.add([{"chat_id": 101, "id": i, "text": text, "date": "2026-12-01T06:00:00+00:00", **more} for i, text in rows])
+
+
+def test_new_views_do_not_put_a_message_into_the_word_index_again():
+    log = tg.Log(":memory:")
+    store(log, (1, "договор"), views=1)
+    asked = []
+    log.db.set_trace_callback(asked.append)
+    store(log, (1, "договор"), views=2)
+    assert log.read(101, 1)[0]["views"] == 2 and not [q for q in asked if "INTO word_index" in q]
+    store(log, (1, "договор"), views=2, media="photo")
+    assert log.search("договор", None, 5, kind="photo")
+    store(log, (1, "оплата"), edited="2026-12-02T06:00:00+00:00")
+    assert not log.search("договор", None, 5) and log.search("оплата", None, 5)
+
+
+async def test_the_word_index_is_put_together_after_the_writes_and_not_in_them(tmp_path):
+    log = tg.Log(tmp_path / "a.db")
+    parts = lambda: log.db.execute("SELECT count(DISTINCT segid) FROM word_index_idx").fetchone()[0]
+    for i in range(1, 13):
+        store(log, *((i * 100 + n, f"слово{n} часть{i}") for n in range(40)))
+    assert parts() == 12
+    before = (tmp_path / "a.db").stat().st_size
+    await log.tidy()
+    assert parts() < 6 and (tmp_path / "a.db").stat().st_size > before
+    assert len(log.search("слово7", None, 50)) == 12 and len(log.search("часть5", None, 50)) == 40 and not log.unfindable()

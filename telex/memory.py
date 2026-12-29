@@ -84,6 +84,10 @@ class Memory:
                 self.db.execute("UPDATE messages SET seq=NULL WHERE seq IS NOT NULL")
                 self.db.execute("DROP TABLE IF EXISTS word_index")
         self.db.executescript(SCHEMA)
+        self.pieces, self.carried = True, 0
+        if self.db.execute("SELECT v FROM word_index_config WHERE k='automerge'").fetchone() != (0,):
+            with self.db:
+                self.db.execute("INSERT INTO word_index(word_index, rank) VALUES('automerge', 0)")  # see tidy()
         self.begun = self.fact("begun") or self.remember("begun", now_ms())
         self.number(commit=True)
 
@@ -141,7 +145,7 @@ class Memory:
             "FROM json_each(?) AS batch JOIN messages m ON m.id=batch.value "
             f"LEFT JOIN transcripts t USING(peer_id, message_id) WHERE m.peer_id<>{api.SERVICE_PEER}",
             (ids[0] if len(ids) == 1 else json.dumps(ids[start:start + 1000]),))]  # fmt: skip
-        found = set()
+        found, self.pieces = set(), self.pieces or bool(rows)
         for place, *texts, chat, sender, kind in sorted(rows):  # out of order each row would be a file of its own
             text = self.norm(" ".join(filter(None, texts)))
             found.update(text.split())
