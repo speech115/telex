@@ -144,7 +144,7 @@ class Telex:
             return rows, more
         left, last = limit - len(rows), rows[-1]["id"]
         if agrees and self.trusted_log(a, chat_id):
-            older, more = a.log.fresh_read(chat_id, left, last, 0, 0, "", "", rows[0]["id"])
+            older, more = await a.log.apart(left, "fresh_read", chat_id, left, last, 0, 0, "", "", rows[0]["id"])
             if older is not None:
                 a.log.mark_asked(older)
                 return rows + older, more
@@ -225,6 +225,11 @@ def ids_in(told: Any, account: str, chat: int = 0):
             yield from ids_in([told.get(k) for k in ("result", "chats", "news", "answers")], account, chat)
 
 
+async def made(rows: list, fn, *args):
+    """A long answer is put together in a thread, so that nobody waits for it."""
+    return await asyncio.to_thread(fn, *args) if len(rows) > tg.LONG else fn(*args)
+
+
 def lay(account: tg.Account, rows: list[dict], chat_id: int = 0) -> dict:
     people: dict[str, dict] = {}
     for row in rows:
@@ -235,7 +240,7 @@ def lay(account: tg.Account, rows: list[dict], chat_id: int = 0) -> dict:
               if name and len(ids) == 1}  # fmt: skip
     chats = {i: account.place(i) for i in {r["chat_id"] for r in rows} | {chat_id} if i}
     for i, chat in chats.items():
-        chat |= {f"{who}_read_up_to": n for who, n in account.read_up_to.get(i, {}).items()}
+        chat |= {f"{who}_read_up_to": n for who, n in dict(account.read_up_to.get(i, {})).items()}
     drop = {"chat_id"} if len(chats) == 1 else set()
     slim = [{k: v for k, v in row.items() if k not in drop and v not in (None, False, "")
              and not (k in ("from_id", "username") and row.get("from") in people)} for row in rows]  # fmt: skip
@@ -575,17 +580,18 @@ def register(server: MCPServer, app: Telex) -> None:
                 if topic:
                     raise api.Refused("the log does not know topics; leave out `local`")
                 newer = limit // 2 if around_id else 0
-                rows = a.log.read(chat_id, limit - newer, around_id + 1 if around_id else before_id,
-                                  after_id, *map(stamp, (first, end)))  # fmt: skip
+                rows = await a.log.apart(limit, "read", chat_id, limit - newer, around_id + 1 if around_id else before_id,
+                                         after_id, *map(stamp, (first, end)))  # fmt: skip
                 if around_id:
                     rows = a.log.after(chat_id, max(around_id, after_id), newer, *map(stamp, (first, end))) + rows
                 doubt = app.unchecked(a, chat_id, rows if len(rows) >= limit else [], first)
-                return app.told(a.alias, now, out((OLDER if len(rows) >= limit and not around_id else {}) | doubt | lay(a, rows)))
+                found = (OLDER if len(rows) >= limit and not around_id else {}) | doubt | await made(rows, lay, a, rows)
+                return app.told(a.alias, now, await made(rows, out, found))
             rows, more = None, False
             if not live and not topic and (before_id or around_id or since or until) and app.trusted_log(a, chat_id):
                 top_id = a.latest.get(chat_id, (None, 0))[1]
-                rows, more = a.log.fresh_read(chat_id, limit, before_id, after_id, around_id,
-                                              stamp(first), stamp(end), top_id)  # fmt: skip
+                rows, more = await a.log.apart(limit, "fresh_read", chat_id, limit, before_id, after_id, around_id,
+                                               stamp(first), stamp(end), top_id)  # fmt: skip
             if rows is not None:
                 a.log.mark_asked(rows)
             else:
@@ -604,14 +610,14 @@ def register(server: MCPServer, app: Telex) -> None:
                     older, more = await a.page(peer, limit - len(newer), first, **how)
                     rows = [tg.brief(m) for m in (*reversed(newer), *older)]
                     a.log.add(rows, asked=True)
-            found = lay(a, a.log.voiced(rows), chat_id)
+            found = await made(rows, lay, a, await a.log.apart(len(rows), "voiced", rows), chat_id)
             if rows and not (before_id or around_id or end or topic):
                 found = {"seen": rows[0]["id"]} | found
             if around_id and around_id not in {r["id"] for r in rows}:
                 kept = a.log.read(chat_id, 1, around_id + 1, around_id - 1)
                 gone = kept and kept[0].get("deleted")
                 found = {f"message_{around_id}": f"deleted, noticed {gone} UTC" if gone else "not in this chat"} | found
-            return app.told(a.alias, now, out((OLDER if more and not around_id else {}) | found))
+            return app.told(a.alias, now, await made(rows, out, (OLDER if more and not around_id else {}) | found))
 
     @tool(READ)
     async def search(query: str = "", chat: str = "", sender: str = "", since: str = "",
@@ -671,7 +677,7 @@ def register(server: MCPServer, app: Telex) -> None:
             asked, lost, fresh_chats = set(fresh), set(), {}
             while True:
                 rows = dict(fresh)
-                for row in a.log.search(query, chat_id, limit + 1, who, *map(stamp, (first, end)), kind):
+                for row in await a.log.apart(limit, "search", query, chat_id, limit + 1, who, *map(stamp, (first, end)), kind):
                     rows.setdefault((row["chat_id"], row["id"]), row)
                 newest = sorted(rows.values(), key=lambda r: r["date"], reverse=True)
                 if local:
@@ -692,19 +698,20 @@ def register(server: MCPServer, app: Telex) -> None:
                 lost |= await a.confirm(list(doubt.values()))
             for key in lost & rows.keys():
                 rows[key]["unconfirmed"] = "from the log; Telegram no longer shows this chat"
-            found = lay(a, a.log.voiced(newest[:limit]))
+            newest, longer = newest[:limit], len(newest) > limit
+            found = await made(newest, lay, a, await a.log.apart(len(newest), "voiced", newest))
             if not local_call():
                 [excerpt(row, query) for row in found["messages"]]
-            if more or len(newest) > limit:
+            if more or longer:
                 found = {"more": "other matches exist beyond these: raise `limit`, or go on with `until`"} | found
             elif author and not peer and not local:
                 found = {"note": "from the log alone, which may lack older messages: Telegram looks for a "
                                  "sender only inside one chat, so pass `chat` to be sure"} | found  # fmt: skip
             if local:
-                found = app.unchecked(a, chat_id, newest[:limit] if len(newest) > limit else [], first) | found
+                found = app.unchecked(a, chat_id, newest if longer else [], first) | found
             if not rows and query.strip():
                 found = {"note": nothing(local)} | found
-            return app.told(a.alias, now, out(found))
+            return app.told(a.alias, now, await made(newest, out, found))
 
     async def tally_search(a: tg.Account, chat_id: int | None, who: int | None,
                            query: str, first, end, kind: str, cap: int) -> dict:  # fmt: skip
