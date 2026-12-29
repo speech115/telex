@@ -4,13 +4,15 @@ import hashlib
 import os
 
 import pytest
-from conftest import Fake, message
+from conftest import NOW, USERS, Fake, message
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from telethon import errors
 from telethon.tl import functions as f
 from telethon.tl import types as t
 from test_local import door, run  # noqa: F401
 
-from telex import local, tg
+from telex import local, server, tg
 
 LARGE = b"".join(bytes([n]) * tg.PIECE for n in range(22)) + b"end"
 
@@ -153,3 +155,55 @@ async def test_a_large_local_file_takes_no_second_place_on_the_disk(tmp_path):
     (tmp_path / "a.mp4").write_bytes(LARGE)
     lent = tg.FILES / local.upload(tmp_path / "a.mp4")["token"]
     assert lent.samefile(tmp_path / "a.mp4")
+
+
+class Albums(Telegram):
+    """Gives every file a place, the first ones last, and remembers what album came in the end."""
+
+    broken = ""
+
+    async def __call__(self, r, *a, **k):
+        if isinstance(r, f.messages.UploadMediaRequest):
+            self.sent.append(r)
+            name = r.media.file.name
+            self.now_up += 1
+            self.most_up = max(self.most_up, self.now_up)
+            await REST(0.04 - 0.01 * int(name[0]))
+            self.now_up -= 1
+            if name == self.broken:
+                raise errors.MediaInvalidError(r)
+            made = t.Photo(int(name[0]), 1, b"", NOW, [], 2) if name.endswith("jpg") else t.Document(
+                int(name[0]), 1, b"", NOW, "text/plain", 1, 2, [])
+            return t.MessageMediaPhoto(photo=made) if name.endswith("jpg") else t.MessageMediaDocument(document=made)
+        if isinstance(r, f.messages.SendMultiMediaRequest):
+            self.sent.append(r)
+            return t.Updates([u for n, x in enumerate(r.multi_media, 50) for u in (
+                t.UpdateMessageID(n, x.random_id), t.UpdateNewMessage(message(n, 101, x.message), 1, 1))], USERS, [], NOW, 0)
+        return await super().__call__(r, *a, **k)
+
+
+def album(account):
+    mcp = MCPServer("x")
+    server.register(mcp, server.Telex([account], "http://x"))
+    files = [{"name": f"{n}.{end}", "text": "а"} for n, end in enumerate(("jpg", "txt", "jpg", "txt"))]
+    return mcp.call_tool("send", {"chat": "101", "text": "подпись", "files": files})
+
+
+async def test_the_files_of_an_album_go_side_by_side_and_keep_their_order(monkeypatch):
+    a = Albums()
+    monkeypatch.setattr(server, "audit", lambda *_: None)
+    await album(a)
+    [sent] = [r for r in a.sent if isinstance(r, f.messages.SendMultiMediaRequest)]
+    assert [x.media.id.id for x in sent.multi_media] == [0, 1, 2, 3]
+    assert [type(x.media) for x in sent.multi_media] == [t.InputMediaPhoto, t.InputMediaDocument] * 2
+    assert "подпись" in [x.message for x in sent.multi_media]
+    assert a.most_up == 4 and sum(isinstance(r, f.messages.UploadMediaRequest) for r in a.sent) == 4
+
+
+async def test_an_album_with_a_bad_file_is_not_sent(monkeypatch):
+    a = Albums()
+    a.broken = "2.jpg"
+    monkeypatch.setattr(server, "audit", lambda *_: None)
+    with pytest.raises(ToolError):
+        await album(a)
+    assert not any(isinstance(r, f.messages.SendMultiMediaRequest) for r in a.sent)
