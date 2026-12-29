@@ -398,3 +398,16 @@ async def test_a_long_read_of_a_log_that_is_behind_asks_telegram_for_all(ask, lo
     a.sent.clear()
     a.log.follow.discard(101)
     assert len((await ask("read", chat="101", limit=300))["messages"]) == 300 and trips(a) == 3
+
+
+async def test_a_chat_that_ends_where_the_read_ends_has_nothing_older(ask, long_chat):
+    a = long_chat
+    whole = await ask("read", chat="101", limit=350)
+    assert len(whole["messages"]) == 350 and "older" not in whole
+    a.log.db.execute("DELETE FROM spans")
+    a.chat_rows[101] = a.chat_rows[101][-200:]
+    a.log.db.execute("DELETE FROM messages WHERE message_id>200")
+    a.sent.clear()
+    whole = await ask("read", chat="101", limit=200)
+    assert trips(a) == 2 and len(whole["messages"]) == 200 and "older" not in whole
+    assert "older" in await ask("read", chat="101", limit=199, live=True)

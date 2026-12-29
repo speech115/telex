@@ -996,7 +996,8 @@ class Account(TelegramClient):
         await asyncio.gather(*(ask(*x) for x in places.items()))
         return lost
 
-    async def page(self, peer, limit: int, since=None, **how) -> tuple[list, bool]:
+    async def page(self, peer, limit: int, since=None, had: int = 0, **how) -> tuple[list, bool]:
+        """`had`: how many of the newest messages are here already, when `offset_id` goes on after them."""
         found, rows = self.iter_messages(peer, limit, **how), []
         async for m in found:
             if since and m.date < since:
@@ -1005,9 +1006,9 @@ class Account(TelegramClient):
             drained = found.index == len(found.buffer)
             if drained and len(rows) >= min(found.total, limit * 0.9):
                 break
-        if how.get("offset_id") or how.get("offset_date") or how.get("min_id"):  # the total counts newer ones too
+        if not had and (how.get("offset_id") or how.get("offset_date") or how.get("min_id")):  # the total counts newer ones too
             return rows, found.left > 0 or len(rows) >= limit
-        return rows, len(rows) < (found.total or 0)
+        return rows, had + len(rows) < (found.total or 0)
 
     async def waiting(self, limit: int):
         begun = time.monotonic()

@@ -148,7 +148,7 @@ class Telex:
             if older is not None:
                 a.log.mark_asked(older)
                 return rows + older, more
-        page, more = await a.page(peer, left, offset_id=last)
+        page, more = await a.page(peer, left, had=len(rows), offset_id=last)
         rows += [tg.brief(m) for m in page]
         a.record_top_page(chat_id, rows, more, asked=True)
         return rows, more
