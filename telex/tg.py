@@ -24,7 +24,7 @@ from telethon.network import ConnectionTcpFull
 from telethon.tl import custom, functions, types
 
 from . import api, call
-from .memory import PICTURE, ROW_OF_PLACE, Memory, first_place
+from .memory import PICTURE, ROW_BITS, ROW_OF_PLACE, Memory, first_place
 from .view import CLOSED, brief, sort
 
 SCHEMA = """
@@ -213,7 +213,9 @@ class Log(Memory):
 
     def last_word_theirs(self) -> list[int]:
         return [peer for (peer,) in self.db.execute(
-            "SELECT m.peer_id FROM (SELECT DISTINCT peer_id FROM messages WHERE peer_id>0) p "
+            "WITH RECURSIVE p(peer_id) AS (SELECT min(peer_id) FROM messages WHERE peer_id>0 UNION ALL "
+            "SELECT (SELECT min(peer_id) FROM messages WHERE peer_id>p.peer_id) FROM p WHERE p.peer_id IS NOT NULL) "
+            "SELECT m.peer_id FROM p "  # DISTINCT would walk over every message
             "JOIN messages m ON m.id=(SELECT id FROM messages x WHERE x.peer_id=p.peer_id "
             "AND x.deleted_at IS NULL ORDER BY x.message_id DESC LIMIT 1) "
             "WHERE m.from_id=m.peer_id AND m.peer_id<>? ORDER BY m.date DESC", (api.SERVICE_PEER,)
@@ -309,6 +311,22 @@ class Log(Memory):
                   "m.date>=?": since, "m.date<?": until}  # fmt: skip
         limits = {rule: value for rule, value in limits.items() if value}
         alive = " AND m.deleted_at IS NULL" if live_only else ""
+        if (since or until) and not (before or after):  # a chat is kept by number: dates would be looked for one by one
+            def ask(low: int, high: int, most: int) -> list[tuple]:
+                return self.db.execute(
+                    f"SELECT place, m.peer_id, m.from_id, m.payload, m.deleted_at, t.text, {PICTURE} FROM (SELECT rowid AS place "
+                    "FROM word_index WHERE word_index MATCH ? AND rowid>=? AND rowid<? ORDER BY rowid DESC) CROSS JOIN messages m "
+                    f"ON m.id={ROW_OF_PLACE} LEFT JOIN transcripts t USING(peer_id, message_id) "
+                    f"WHERE m.peer_id<>{api.SERVICE_PEER}{alive} ORDER BY place DESC LIMIT ?",
+                    (self.match("", c=chat_id), low, high, most)
+                ).fetchall()  # fmt: skip
+
+            low, high = places(since, until)
+            rows = ask(low, high, limit)
+            if len(rows) == limit > 0:  # within a second the places go as the messages came, not by number: take it whole
+                last = rows[-1][0]
+                rows += ask(max(low, last >> ROW_BITS << ROW_BITS), last, -1)
+            return sorted((recall(*row) for _, *row in rows), key=lambda m: m["id"], reverse=True)[:limit]
         rows = self.db.execute(
             f"SELECT m.peer_id, m.from_id, m.payload, m.deleted_at, t.text, {PICTURE} FROM messages m "
             "LEFT JOIN transcripts t USING(peer_id, message_id) "
@@ -415,14 +433,19 @@ class Log(Memory):
         sender_expr = "coalesce(m.payload->>'$.from.name', m.payload->>'$.from', '')"
         out_expr = "CASE WHEN coalesce(m.payload->>'$.out', m.payload->>'$.outgoing', 0) THEN 1 ELSE 0 END"
         match = self.match(query, c=chat_id, s=sender, k=SPOKEN if kind == "voice" else kind)
-        low, high = first_place(millis(since) // 1000), first_place(millis(until) // 1000) if until else 1 << 62
+        low, high = places(since, until)
+        # To look into every message for its sender costs more than to count them: names are taken from two of a group,
+        # and only a message of a channel or of nobody is asked whether the owner wrote it.
         return await self.aside(
-            f"SELECT m.peer_id, m.from_id, MAX({sender_expr}), {out_expr}, COUNT(*) FROM "
+            f"SELECT g.peer_id, g.from_id, coalesce(nullif((SELECT {sender_expr} FROM messages m WHERE m.id=g.last), ''), "
+            f"(SELECT {sender_expr} FROM messages m WHERE m.id=g.first)), g.mine, g.n FROM ("
+            f"SELECT m.peer_id, m.from_id, CASE WHEN m.from_id>0 AND :me THEN m.from_id=:me ELSE {out_expr} END AS mine, "
+            "COUNT(*) AS n, MIN(m.id) AS first, MAX(m.id) AS last FROM "
             f"(SELECT rowid AS place FROM word_index WHERE {'word_index MATCH :match AND' if match else ''} "
             "rowid>=:low AND rowid<:high) CROSS JOIN messages m "
             f"ON m.id={ROW_OF_PLACE} WHERE m.deleted_at IS NULL AND m.peer_id<>{api.SERVICE_PEER} "
-            "GROUP BY m.peer_id, m.from_id, 4",
-            {"match": match, "low": low, "high": high},
+            "GROUP BY m.peer_id, m.from_id, mine) g",
+            {"match": match, "low": low, "high": high, "me": self.owner()},
         )  # fmt: skip
 
     def search(self, query: str, chat_id: int | None, limit: int, sender: int | None = None,
@@ -430,7 +453,7 @@ class Log(Memory):
         if not norm(query) and (query.strip() or not (chat_id or sender or since or kind)):
             return []
         match = self.match(query, c=chat_id, s=sender, k=SPOKEN if kind == "voice" else kind)
-        low, high = first_place(millis(since) // 1000), first_place(millis(until) // 1000) if until else 1 << 62
+        low, high = places(since, until)
         rows = self.db.execute(
             f"SELECT m.peer_id, m.from_id, m.payload, m.deleted_at, t.text, {PICTURE} FROM "
             f"(SELECT rowid AS place FROM word_index WHERE {'word_index MATCH :match AND' if match else ''} "
@@ -440,6 +463,10 @@ class Log(Memory):
             {"match": match, "low": low, "high": high, "limit": limit},
         ).fetchall()  # fmt: skip
         return [recall(*row) for row in rows]
+
+
+def places(since: str, until: str) -> tuple[int, int]:
+    return first_place(millis(since) // 1000), first_place(millis(until) // 1000) if until else 1 << 62
 
 
 def millis(date: str | None) -> int:
