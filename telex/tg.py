@@ -703,17 +703,19 @@ class Account(TelegramClient):
             elif isinstance(u, types.UpdateDeleteChannelMessages):
                 self.gone(u.messages, utils.get_peer_id(types.PeerChannel(u.channel_id)))
 
-    def record_top_page(self, chat_id: int, rows: list[dict], more: bool, *, asked: bool = True) -> None:
+    def record_top_page(self, chat_id: int, rows: list[dict], more: bool, *, asked: bool = True) -> bool:
+        """True if the log had nothing in this page that Telegram does not have."""
         if chat_id not in self.log.follow or (not rows and more):
             self.log.add(rows, asked=asked)
-            return
+            return False
         high = rows[0]["id"] if rows else 0
         exact_whole = not more and (chat_id > -1000000000000 or not rows)
         low = 1 if exact_whole else rows[-1]["id"]
         if high >= low and set(self.log.within(chat_id, low, high)) - {r["id"] for r in rows}:
             self.log.add(rows, asked=asked)
-            return
+            return False
         self.log.page(chat_id, rows, low, high, asked=asked)
+        return True
 
     async def answers(self) -> bool:
         """Asked, not assumed: is_connected() stays true while Telethon dials again and nobody replies."""

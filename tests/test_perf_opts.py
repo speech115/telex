@@ -337,3 +337,64 @@ def test_compact_act_manual_is_shorter_and_keeps_hints():
     assert "join/create/profile" in short
     assert "take the reaction back" in short
     assert "makes it a quiz" in short
+
+
+@pytest.fixture
+def long_chat(ask, monkeypatch):
+    monkeypatch.setattr(server, "local_call", lambda: True)
+    a, count = ask.account, 350
+    a.chat_rows[101] = [message(i, 101, f"msg {i}") for i in range(count, 0, -1)]
+    a.latest[101] = (NOW, count, False)
+    return a
+
+
+def trips(a) -> int:
+    n = len([r for r in a.sent if isinstance(r, f.messages.GetHistoryRequest)])
+    a.sent.clear()
+    return n
+
+
+async def test_a_long_read_asks_telegram_for_the_newest_page_only(ask, long_chat):
+    a = long_chat
+    before = await ask("read", chat="101", limit=300)
+    assert trips(a) == 3
+    a.chat_rows[101].insert(0, message(351, 101, "new"))
+    again = await ask("read", chat="101", limit=300)
+    assert trips(a) == 1
+    assert [m["id"] for m in again["messages"]] == list(range(351, 51, -1))
+    assert again["messages"][1:] == before["messages"][:-1] and again["seen"] == 351 and "older" in again
+    await ask("read", chat="101", limit=300, live=True)
+    assert trips(a) == 3
+
+
+async def test_a_long_read_to_the_beginning_says_that_nothing_is_older(ask, long_chat):
+    a = long_chat
+    await ask("read", chat="101", limit=500)
+    a.sent.clear()
+    whole = await ask("read", chat="101", limit=500)
+    assert trips(a) == 1 and len(whole["messages"]) == 350 and "older" not in whole
+
+
+async def test_what_the_log_lacks_is_asked_for(ask, long_chat):
+    a = long_chat
+    await ask("read", chat="101", limit=150)
+    a.sent.clear()
+    rows = (await ask("read", chat="101", limit=300))["messages"]
+    assert trips(a) == 3 and [m["id"] for m in rows] == list(range(350, 50, -1))
+
+
+async def test_a_log_that_missed_a_deletion_is_not_believed(ask, long_chat):
+    a = long_chat
+    await ask("read", chat="101", limit=300)
+    a.sent.clear()
+    a.chat_rows[101] = [m for m in a.chat_rows[101] if m.id not in (340, 200)]
+    rows = (await ask("read", chat="101", limit=300))["messages"]
+    assert trips(a) == 3 and not {340, 200} & {m["id"] for m in rows}
+
+
+async def test_a_long_read_of_a_log_that_is_behind_asks_telegram_for_all(ask, long_chat):
+    a = long_chat
+    await ask("read", chat="101", limit=300)
+    a.sent.clear()
+    a.log.follow.discard(101)
+    assert len((await ask("read", chat="101", limit=300))["messages"]) == 300 and trips(a) == 3
