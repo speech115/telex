@@ -761,3 +761,23 @@ async def test_an_account_given_up_by_telethon_is_connected_again(monkeypatch, c
     await a.stay()
     assert done == ["connect", "connect", "catch up"] and not a.returning and a.breaks == 2
     assert "it had ended with ConnectionError" in capsys.readouterr().err
+
+
+async def test_the_call_log_says_what_held_the_news(monkeypatch):
+    monkeypatch.setattr(tg, "SILENCE", 0.2)
+    box, queue = SimpleNamespace(getting_diff_for=set()), asyncio.Queue()
+    a = SimpleNamespace(online=True, returning=False, _updates_queue=queue, _event_handler_tasks=set(), _message_box=box,
+                        torn=set(), mending=asyncio.Lock())
+    a.behind = lambda: tg.Account.behind(a)
+    trail = []
+    turn = tg.WIRE.set(trail)
+    try:
+        await tg.Account.caught_up(a)
+        assert trail == []
+        box.getting_diff_for.add(tg.ENTRY_ACCOUNT)
+        with pytest.raises(TimeoutError):
+            await tg.Account.caught_up(a)
+    finally:
+        tg.WIRE.reset(turn)
+    [(why, ms)] = trail
+    assert why == "behind: difference" and ms > 100
