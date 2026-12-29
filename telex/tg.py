@@ -1063,6 +1063,7 @@ class Account(TelegramClient):
                 rows += itertools.chain(*pages)
             else:
                 rows = await self.get_messages(peer, limit, offset_id=offset_id)
+                total = rows.total or 0
         if not had and offset_id:  # the total counts newer ones too
             return rows[:limit], len(rows) >= limit * 0.9
         return rows[:limit], had + min(len(rows), limit) < total

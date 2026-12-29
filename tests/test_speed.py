@@ -206,9 +206,10 @@ class Long(Fake):
         self.most = max(self.most, self.open)
         await asyncio.sleep(0.01 * (1 + r.add_offset // 100))
         rows = [i for i in self.ids if not r.offset_id or i < r.offset_id][r.add_offset : r.add_offset + r.limit]
+        total = len(self.ids)
         self.meanwhile()
         self.open -= 1
-        return t.messages.MessagesSlice(len(self.ids), [message(i, 101, "а") for i in rows], [], [], USERS)
+        return t.messages.MessagesSlice(total, [message(i, 101, "а") for i in rows], [], [], USERS)
 
 
 @pytest.mark.parametrize(("count", "limit", "how", "got", "left"), [
@@ -235,3 +236,15 @@ async def test_a_message_deleted_during_a_long_read_takes_no_other_with_it():
     rows, _ = await a.page(101, 500)
     ids = [m.id for m in rows]
     assert set(range(min(ids), 2001)) - set(ids) <= {1850} and len(ids) == 500
+
+
+async def test_a_message_that_comes_during_a_long_read_leaves_the_oldest_one_to_be_told_of():
+    a = Long(500)
+
+    def come():
+        if a.ids[0] == 500:
+            a.ids.insert(0, 501)
+
+    a.meanwhile = come
+    rows, more = await a.page(101, 500)
+    assert [m.id for m in rows] == list(range(501, 1, -1)) and more
