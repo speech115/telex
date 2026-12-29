@@ -189,3 +189,62 @@ async def test_many_files_at_once_keep_to_one_pace(tmp_path):
     a.iter_download = one_piece
     await asyncio.gather(*(a.fetch(m, tmp_path / str(i)) for i in range(3 * tg.AT_ONCE)))
     assert most == tg.AT_ONCE and all((tmp_path / str(i)).read_bytes() == a.data for i in range(3 * tg.AT_ONCE))
+
+
+class Long(Fake):
+    """A chat as Telegram pages it: by number and by how many to leave out."""
+
+    def __init__(self, count):
+        super().__init__()
+        self.ids, self.open, self.most, self.meanwhile = list(range(count, 0, -1)), 0, 0, lambda: None
+
+    async def __call__(self, r, *a, **k):
+        if not isinstance(r, f.messages.GetHistoryRequest):
+            return await super().__call__(r)
+        self.sent.append(r)
+        self.open += 1
+        self.most = max(self.most, self.open)
+        await asyncio.sleep(0.01 * (1 + r.add_offset // 100))
+        rows = [i for i in self.ids if not r.offset_id or i < r.offset_id][r.add_offset : r.add_offset + r.limit]
+        total = len(self.ids)
+        self.meanwhile()
+        self.open -= 1
+        return t.messages.MessagesSlice(total, [message(i, 101, "а") for i in rows], [], [], USERS)
+
+
+@pytest.mark.parametrize(("count", "limit", "how", "got", "left"), [
+    (2000, 500, {}, 500, True), (500, 500, {}, 500, False), (450, 1000, {}, 450, False), (101, 150, {}, 101, False),
+    (2000, 300, {"offset_id": 1001, "min_id": 0, "offset_date": None}, 300, True), (2000, 400, {"offset_id": 201}, 200, False),
+    (2000, 400, {"offset_id": 1901, "had": 100}, 400, True),
+])  # fmt: skip
+async def test_a_long_read_takes_its_pages_side_by_side(count, limit, how, got, left):
+    a = Long(count)
+    top = how.get("offset_id") or count + 1
+    rows, more = await a.page(101, limit, **how)
+    assert [m.id for m in rows] == list(range(top - 1, top - 1 - got, -1)) and more == left
+    assert a.most > 1 or got <= 200
+
+
+async def test_a_message_deleted_during_a_long_read_takes_no_other_with_it():
+    a = Long(2000)
+
+    def delete():
+        if len(a.sent) > 1 and 1850 in a.ids:
+            a.ids.remove(1850)
+
+    a.meanwhile = delete
+    rows, _ = await a.page(101, 500)
+    ids = [m.id for m in rows]
+    assert set(range(min(ids), 2001)) - set(ids) <= {1850} and len(ids) == 500
+
+
+async def test_a_message_that_comes_during_a_long_read_leaves_the_oldest_one_to_be_told_of():
+    a = Long(500)
+
+    def come():
+        if a.ids[0] == 500:
+            a.ids.insert(0, 501)
+
+    a.meanwhile = come
+    rows, more = await a.page(101, 500)
+    assert [m.id for m in rows] == list(range(501, 1, -1)) and more
