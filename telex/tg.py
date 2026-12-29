@@ -435,6 +435,7 @@ LINK = re.compile(r"(?:https?://)?(?:www\.)?(?:t\.me|telegram\.(?:me|dog))/", re
 SILENCE = 20
 CROWD = 1000
 SHUT = types.ChannelForbidden | types.ChatForbidden
+DAY = 24 * 60 * 60
 PAGE = 100  # how many chats Telegram lists at once
 EPOCH = api.datetime.min.replace(tzinfo=UTC)
 FILTERS = {"photo": types.InputMessagesFilterPhotos, "video": types.InputMessagesFilterVideo,
@@ -497,7 +498,7 @@ class Account(TelegramClient):
         self.flagged: set[int] = set()
         self.returning = False
         self.breaks = 0
-        self.named_at = 0.0
+        self.named_at, self.looked_at, self.naming = 0.0, 0.0, asyncio.Lock()
         self.add_event_handler(self._seen, events.NewMessage())
         self.add_event_handler(self._seen, events.MessageEdited())
         self.add_event_handler(self._served, events.Raw((types.UpdateNewMessage, types.UpdateNewChannelMessage)))
@@ -789,7 +790,35 @@ class Account(TelegramClient):
         if not self._message_box.is_empty():
             await self._save_states_and_entities()
         self.session.save()
-        self.named_at = time.time()
+        self.named_at = self.looked_at = time.time()
+
+    async def look_for_new_names(self) -> None:
+        """A chat that is not known yet is new, so it stands near the top. Listing every chat takes many seconds
+        and makes Telegram ask for a pause: stop at the first page where every name was known."""
+        fresh, seen = False, 0
+        async for d in self.iter_dialogs():
+            seen += 1
+            before = self.names.get(d.id)
+            self._learn(d.entity)
+            fresh = fresh or self.names.get(d.id) != before
+            if seen % PAGE == 0:
+                if not fresh:
+                    break
+                fresh = False
+        for user in (await self(functions.contacts.GetContactsRequest(hash=0))).users:
+            self._learn(user)
+        self.looked_at = time.time()
+
+    async def named(self, text: str) -> list[int]:
+        """Who is called so. Several questions at once about names nobody has share one look."""
+        if found := self.candidates(text):
+            return found
+        async with self.naming:
+            if not self.named_at or time.time() - self.named_at > DAY:
+                await self.learn_names()
+            elif time.time() - self.looked_at > 60:
+                await self.look_for_new_names()
+        return self.candidates(text)
 
     def _note(self, d) -> None:
         marks = {"owner": d.dialog.read_inbox_max_id, "them": d.dialog.read_outbox_max_id}
@@ -847,11 +876,10 @@ class Account(TelegramClient):
                 peer = await self.holder(text)
             elif text.lower() in ("me", "self", "я", "избранное", "saved messages"):
                 peer = "me"
+            elif not link and text.lower() in self.usernames.values() and not self.candidates(text):
+                peer = await self.holder(f"@{text}")
             elif not link and not re.match(r"@|\+\d|https?://", text):
-                found = self.candidates(text)
-                if not found and time.time() - self.named_at > 60:
-                    await self.learn_names()
-                    found = self.candidates(text)
+                found = await self.named(text)
                 if not found:
                     if shut := [i for i, (name, _) in self.former.items() if name == norm(text)]:
                         raise api.Refused(f"{text!r} is closed to this account now. What the log kept of it: read with local, "

@@ -314,3 +314,59 @@ async def test_the_same_words_again_are_not_a_failure(account, monkeypatch):
     account.now = {5: message(5, 101, "готово")}
     done = await act.edit(account, await account.get_input_entity(101), 5, "готово")
     assert done["text"] == "готово" and "already" in done["note"]
+
+
+def walk(count):
+    """An account with many chats: how many pages of them were asked for shows in `sent`."""
+    a = Fake()
+    people = [t.User(id=1000 + i, first_name=f"Гость{i}", access_hash=1) for i in range(count)]
+    a.people = people
+
+    async def dialogs():
+        for i, who in enumerate(a.people):
+            if i % tg.PAGE == 0:
+                a.sent.append("page")
+            yield SimpleNamespace(entity=who, id=who.id, is_user=True, message=None, dialog=SimpleNamespace(
+                read_inbox_max_id=0, read_outbox_max_id=0, pinned=False, unread_mark=False))
+
+    a.iter_dialogs = dialogs
+    return a
+
+
+async def test_a_username_without_its_sign_is_found_without_listing_every_chat(monkeypatch):
+    a = Fake()
+    await a.learn_names()
+    a.named_at = 1
+    monkeypatch.setattr(a, "learn_names", None)
+    assert (await a.get_input_entity("masha")).user_id == MASHA.id
+
+
+async def test_a_wrong_name_asks_for_the_newest_chats_only(monkeypatch):
+    monkeypatch.setattr(tg, "PAGE", 10)
+    a = walk(100)
+    await a.learn_names()
+    assert a.sent.count("page") == 10
+    a.named_at -= 100
+    a.looked_at, a.sent[:] = 0, []
+    tries = await asyncio.gather(*(a.get_input_entity("Никто") for _ in range(3)), return_exceptions=True)
+    assert all("matches no chat" in str(e) for e in tries) and a.sent.count("page") <= 2
+
+
+async def test_a_new_chat_is_found_by_name(monkeypatch):
+    monkeypatch.setattr(tg, "PAGE", 10)
+    a = walk(100)
+    await a.learn_names()
+    a.looked_at, a.sent[:] = 0, []
+    a.people.insert(0, t.User(id=5, first_name="Новенький", access_hash=1))
+    a._mb_entity_cache.extend([a.people[0]], [])
+    assert (await a.get_input_entity("Новенький")).user_id == 5 and a.sent.count("page") <= 3
+
+
+async def test_a_name_changed_in_silence_is_found_once_a_day(monkeypatch):
+    monkeypatch.setattr(tg, "PAGE", 10)
+    a = walk(100)
+    await a.learn_names()
+    a.people[95] = t.User(id=1095, first_name="Переименован", access_hash=1)
+    a._mb_entity_cache.extend([a.people[95]], [])
+    a.looked_at, a.named_at = 0, a.named_at - 2 * tg.DAY
+    assert (await a.get_input_entity("Переименован")).user_id == 1095
