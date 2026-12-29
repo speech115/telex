@@ -445,3 +445,17 @@ async def test_a_long_count_holds_nobody_and_stops_with_its_asker(tmp_path):
         await long
     assert asyncio.get_running_loop().time() - begun < 5
     assert [row[4] for row in await log.counts("счет", None)] == [2]
+
+
+def test_a_start_reads_only_the_messages_without_a_sender(tmp_path):
+    log, seen = tg.Log(tmp_path / "a.db"), []
+    log.add([{"chat_id": 1, "id": i, "from_id": None if i == 5 else 1, "out": i == 5, "text": "item",
+              "date": f"2026-12-{i:02}T06:00:00+00:00"} for i in range(1, 21)])  # fmt: skip
+    log.db.set_trace_callback(seen.append)
+    log.own(7)
+    log.db.set_trace_callback(None)
+    asked = next(q for q in seen if "from_id IS NULL" in q)
+    plan = [step[3] for step in log.db.execute("EXPLAIN QUERY PLAN " + asked)]
+    assert plan == ["SCAN messages USING INDEX unsigned"]
+    assert log.db.execute("SELECT from_id FROM messages WHERE message_id=5").fetchone() == (7,)
+    assert [m["id"] for m in log.search("item", None, 9, 7)] == [5]
