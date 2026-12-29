@@ -491,3 +491,78 @@ async def test_a_long_answer_is_made_aside_and_says_the_same(tmp_path, monkeypat
     a_plain_one = await ask()
     assert "сказано" in a_long_one[0] and a_long_one[0] == a_plain_one[0]
     assert (a_long_one[1], a_plain_one[1]) == (True, False)
+
+
+def work(log, ask) -> int:
+    """How many steps of SQLite a question takes: unlike time, the same on every machine."""
+    steps = [0]
+
+    def step():
+        steps[0] += 1
+
+    log.db.set_progress_handler(step, 1)
+    ask()
+    log.db.set_progress_handler(None, 0)
+    return steps[0]
+
+
+def filled(many: int) -> tg.Log:
+    log = tg.Log(":memory:")
+    log.own(7)
+    log.begun = 0
+    log.add([{"chat_id": 1 + i % 5, "id": i, "from_id": 1 + i % 5, "from": "Аня", "text": "редкость" if i % 400 == 7 else "слово",
+              "date": f"2026-{1 + i // 28 // 60 % 12:02}-{1 + i // 60 % 28:02}T06:{i % 60:02}:00+00:00"} for i in range(1, many + 1)])  # fmt: skip
+    return log
+
+
+@pytest.mark.parametrize("ask", [
+    lambda log: log.read(1, 30, since="2026-01-02T00:00:00+00:00", until="2026-01-03T00:00:00+00:00"),
+    lambda log: log.last_word_theirs(),
+])
+def test_a_longer_log_does_not_make_an_answer_dearer(ask):
+    small, large = filled(1000), filled(8000)
+    assert ask(small) and ask(large)
+    assert work(large, lambda: ask(large)) < 2 * work(small, lambda: ask(small))
+
+
+def test_messages_between_two_dates_come_by_number_as_before():
+    log = tg.Log(":memory:")
+    log.add([{"chat_id": 1, "id": i, "from_id": 1, "text": "слово", "date": f"2026-12-{day:02}T06:00:00+00:00"}
+             for i, day in ((1, 1), (2, 2), (3, 4), (4, 3), (5, 5))] + [
+             {"chat_id": 2, "id": 6, "from_id": 2, "text": "слово", "date": "2026-12-03T06:00:00+00:00"}])  # fmt: skip
+    log.deleted([2], None)
+    since, until = "2026-12-02T00:00:00+00:00", "2026-12-05T06:00:00+00:00"
+    assert [m["id"] for m in log.read(1, 9, since=since, until=until)] == [4, 3, 2]
+    assert [m["id"] for m in log.read(1, 9, since=since, until=until, live_only=True)] == [4, 3]
+    assert [m["id"] for m in log.read(1, 9, since=since)] == [5, 4, 3, 2]
+    assert [m["id"] for m in log.read(1, 9, before=4, since=since)] == [3, 2]
+
+
+async def test_counts_name_a_sender_and_tell_the_owner_apart():
+    log = tg.Log(":memory:")
+    log.own(7)
+    row = {"chat_id": -5, "text": "слово", "date": "2026-12-02T06:00:00+00:00"}
+    log.add([row | {"id": 1, "from_id": 1, "from": "Аня"}, row | {"id": 2, "from_id": 1},
+             row | {"id": 3, "from_id": 7, "from": "Я", "out": True}, row | {"id": 4, "from_id": -9, "from": "Канал", "out": True},
+             row | {"id": 5, "from_id": -9, "from": "Канал"}, row | {"id": 6, "from": "Группа"}])  # fmt: skip
+    assert sorted(await log.counts("слово", None), key=str) == sorted(
+        [(-5, 1, "Аня", 0, 2), (-5, 7, "Я", 1, 1), (-5, -9, "Канал", 1, 1), (-5, -9, "Канал", 0, 1), (-5, None, "Группа", 0, 1)], key=str)
+
+
+def test_news_with_a_word_are_the_same_after_a_minute_and_after_a_month():
+    log = filled(1000)
+    start = log.head()
+    log.add([{"chat_id": 3, "id": 2, "from_id": 3, "text": "редкость", "edited": "2026-12-20T06:00:00+00:00",
+              "date": "2026-01-01T06:02:00+00:00"}])  # fmt: skip
+    word = log.match("редкость")
+    assert [row[5] for row in log.news(start, 30, match=word)] == [3]
+    assert [json.loads(row[6])["id"] for row in log.news(0, 30, match=word)] == [7, 407, 807, 2]
+
+
+def test_messages_of_one_second_are_cut_by_number_however_they_came():
+    log = tg.Log(":memory:")
+    rows = [{"chat_id": 101, "id": i, "text": "а", "date": f"2026-12-01T06:00:{0 if i < 5 else 1:02}+00:00"} for i in range(1, 10)]
+    log.add(rows[::-1])  # history comes newest first
+    for limit in range(1, 11):
+        got = [m["id"] for m in log.read(101, limit, since="2026-12-01", until="2026-12-02")]
+        assert got == list(range(9, 0, -1))[:limit]

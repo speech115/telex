@@ -532,6 +532,8 @@ def register(server: MCPServer, app: Telex) -> None:
             source = a.waiting(limit) if unanswered else a.iter_dialogs(limit=limit)
             if not unanswered and (unread or kind):
                 source = a.listed(kind, unread=unread, limit=limit)
+            elif not unanswered and limit > tg.PAGE:
+                source = a.all_dialogs(limit + 2)  # one to know that there are more, one for the service chat
             async for d in source:
                 seen += 1
                 if d.id == api.SERVICE_PEER or (unread and not tg.unread_in(d)):
@@ -827,7 +829,7 @@ def register(server: MCPServer, app: Telex) -> None:
             audit(a.alias, "send", {"chat": chat, "text": text, "files": len(files or [])})
             common = {"reply_to": reply_to, "comment_to": comment_on, "schedule": when, "silent": silent or None,
                       "parse_mode": format or None}  # fmt: skip
-            media = [f["url"] if "url" in f else await a.uploaded(f) for f in files or []]
+            media = await a.media(peer, files) if files else []
             async with app.turns[a.alias, here]:
                 if not comment_on:
                     await app.unchanged(a, peer, here, seen)
