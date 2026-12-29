@@ -101,7 +101,7 @@ async def test_a_cursor_of_one_account_hides_nothing_of_another(two, ask):
 
 async def test_an_account_that_does_not_know_the_chat_is_named_and_waited_for(two, ask):
     a, b = two
-    b.names, b.named_at = {}, time.time()
+    b.names, b.named_at, b.looked_at = {}, time.time(), time.time()
     start = (await ask("search", after="now"))["next"]
     b.log.add([row(1, "for work")])
     a.log.add([row(2, "for main")])
