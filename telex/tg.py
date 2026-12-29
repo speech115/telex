@@ -191,7 +191,7 @@ class Log(Memory):
                 raise api.Refused(f"its log belongs to another Telegram user, {known}")
             self.db.execute("INSERT OR IGNORE INTO owner VALUES(?)", (me,))
             self.index([i for (i,) in self.db.execute(
-                "UPDATE messages SET from_id=? WHERE from_id IS NULL AND peer_id>0 "
+                "UPDATE messages INDEXED BY unsigned SET from_id=? WHERE from_id IS NULL AND peer_id>0 "
                 "AND coalesce(json_extract(payload, '$.out', '$.outgoing'), '') LIKE '%true%' RETURNING id",
                 (me,),
             ).fetchall()])  # fmt: skip

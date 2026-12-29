@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS picture_texts(hash TEXT PRIMARY KEY, text TEXT, recog
 CREATE VIRTUAL TABLE IF NOT EXISTS word_index USING fts5(text, tags, detail=column, content='',
   contentless_delete=1, prefix='2 3', tokenize='unicode61');
 CREATE INDEX IF NOT EXISTS by_seq ON messages(seq, came);
+CREATE INDEX IF NOT EXISTS unsigned ON messages(id) WHERE from_id IS NULL AND peer_id>0;
 CREATE TRIGGER IF NOT EXISTS gone_before_it_came AFTER INSERT ON messages BEGIN
   UPDATE messages SET deleted_at=t.deleted_at FROM tombstones t WHERE messages.id=NEW.id AND t.message_id=NEW.message_id
     AND t.peer_id IN (NEW.peer_id, iif(NEW.peer_id>-1000000000000, 0, NEW.peer_id));
