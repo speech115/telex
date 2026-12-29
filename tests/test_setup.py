@@ -136,7 +136,7 @@ async def test_a_wrong_clock_does_not_keep_a_dead_code_on_the_page(world, behind
     world.behind, world.waited, flow = behind, None, setup.Flow("main")
     await flow.act("keys", {"api_id": "17", "api_hash": HASH})
     await until(lambda: world.waited)
-    assert 25 < flow.view()["qr"]["expires_in"] <= 30 and 25 < world.waited <= 30
+    assert 25 < flow.view()["qr"]["expires_in"] <= 30 and 25 < world.waited < 30.01  # the clocks may stand still, and floats round
     await flow.close()
 
 
