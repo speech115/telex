@@ -24,7 +24,7 @@ from telethon.network import ConnectionTcpFull
 from telethon.tl import custom, functions, types
 
 from . import api, call
-from .memory import PICTURE, ROW_OF_PLACE, Memory, first_place
+from .memory import PICTURE, ROW_BITS, ROW_OF_PLACE, Memory, first_place
 from .view import CLOSED, brief, sort
 
 SCHEMA = """
@@ -312,14 +312,21 @@ class Log(Memory):
         limits = {rule: value for rule, value in limits.items() if value}
         alive = " AND m.deleted_at IS NULL" if live_only else ""
         if (since or until) and not (before or after):  # a chat is kept by number: dates would be looked for one by one
-            rows = self.db.execute(
-                f"SELECT m.peer_id, m.from_id, m.payload, m.deleted_at, t.text, {PICTURE} FROM (SELECT rowid AS place "
-                "FROM word_index WHERE word_index MATCH ? AND rowid>=? AND rowid<? ORDER BY rowid DESC) CROSS JOIN messages m "
-                f"ON m.id={ROW_OF_PLACE} LEFT JOIN transcripts t USING(peer_id, message_id) "
-                f"WHERE m.peer_id<>{api.SERVICE_PEER}{alive} ORDER BY place DESC LIMIT ?",
-                (self.match("", c=chat_id), *places(since, until), limit)
-            ).fetchall()  # fmt: skip
-            return sorted((recall(*row) for row in rows), key=lambda m: m["id"], reverse=True)
+            def ask(low: int, high: int, most: int) -> list[tuple]:
+                return self.db.execute(
+                    f"SELECT place, m.peer_id, m.from_id, m.payload, m.deleted_at, t.text, {PICTURE} FROM (SELECT rowid AS place "
+                    "FROM word_index WHERE word_index MATCH ? AND rowid>=? AND rowid<? ORDER BY rowid DESC) CROSS JOIN messages m "
+                    f"ON m.id={ROW_OF_PLACE} LEFT JOIN transcripts t USING(peer_id, message_id) "
+                    f"WHERE m.peer_id<>{api.SERVICE_PEER}{alive} ORDER BY place DESC LIMIT ?",
+                    (self.match("", c=chat_id), low, high, most)
+                ).fetchall()  # fmt: skip
+
+            low, high = places(since, until)
+            rows = ask(low, high, limit)
+            if len(rows) == limit > 0:  # within a second the places go as the messages came, not by number: take it whole
+                last = rows[-1][0]
+                rows += ask(max(low, last >> ROW_BITS << ROW_BITS), last, -1)
+            return sorted((recall(*row) for _, *row in rows), key=lambda m: m["id"], reverse=True)[:limit]
         rows = self.db.execute(
             f"SELECT m.peer_id, m.from_id, m.payload, m.deleted_at, t.text, {PICTURE} FROM messages m "
             "LEFT JOIN transcripts t USING(peer_id, message_id) "

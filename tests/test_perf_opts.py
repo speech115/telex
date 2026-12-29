@@ -525,3 +525,12 @@ def test_news_with_a_word_are_the_same_after_a_minute_and_after_a_month():
     word = log.match("редкость")
     assert [row[5] for row in log.news(start, 30, match=word)] == [3]
     assert [json.loads(row[6])["id"] for row in log.news(0, 30, match=word)] == [7, 407, 807, 2]
+
+
+def test_messages_of_one_second_are_cut_by_number_however_they_came():
+    log = tg.Log(":memory:")
+    rows = [{"chat_id": 101, "id": i, "text": "а", "date": f"2026-12-01T06:00:{0 if i < 5 else 1:02}+00:00"} for i in range(1, 10)]
+    log.add(rows[::-1])  # history comes newest first
+    for limit in range(1, 11):
+        got = [m["id"] for m in log.read(101, limit, since="2026-12-01", until="2026-12-02")]
+        assert got == list(range(9, 0, -1))[:limit]
