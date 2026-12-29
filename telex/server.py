@@ -820,7 +820,7 @@ def register(server: MCPServer, app: Telex) -> None:
             audit(a.alias, "send", {"chat": chat, "text": text, "files": len(files or [])})
             common = {"reply_to": reply_to, "comment_to": comment_on, "schedule": when, "silent": silent or None,
                       "parse_mode": format or None}  # fmt: skip
-            media = [f["url"] if "url" in f else await a.uploaded(f) for f in files or []]
+            media = await a.media(peer, files) if files else []
             async with app.turns[a.alias, here]:
                 if not comment_on:
                     await app.unchanged(a, peer, here, seen)

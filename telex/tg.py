@@ -49,7 +49,7 @@ SPOKEN = ("voice", "video_note")
 VOLATILE = ("reactions", "views", "forwards", "comments", "not_played")
 ATTEMPTS = 5
 PIECE, LANES = 512 * 1024, 4
-AT_ONCE = 2 * LANES  # pieces of files that one account asks for at a time, whoever wants them
+AT_ONCE = 2 * LANES  # pieces of files that one account asks for, or sends, at a time, whoever wants them
 BIG = 10 * 1024 * 1024  # above it only saveBigFilePart is taken: https://core.telegram.org/api/files#uploading-files
 STUBBORN = 5
 WAITS = errors.FloodWaitError | errors.FloodPremiumWaitError
@@ -505,6 +505,7 @@ class Account(TelegramClient):
         self.on_lost = lambda chat: None
         self.on_own = lambda chat, message: None
         self.mending = asyncio.Lock()
+        self.sending = asyncio.Semaphore(AT_ONCE)
         self.busy, self.quiet = 0, 0.0
         self.crowds: set[int] = set()
         self.alias, self.log = alias, log
@@ -1183,6 +1184,19 @@ class Account(TelegramClient):
             raise api.Refused("Telegram's login-code chat is closed")
         return api.dump(await self(request))
 
+    async def media(self, peer, files: list[dict]) -> list:
+        """What to give to `send_file`. Telethon takes the files of an album one after another, and to each asks Telegram for
+        its place: here all of them are ready before it begins."""
+        async def ready(source: dict):
+            file = source["url"] if "url" in source else await self.uploaded(source)
+            if len(files) == 1:
+                return file
+            _, media, _ = await self._file_to_media(file, nosound_video=True)
+            kept = await self(functions.messages.UploadMediaRequest(peer, media))
+            return utils.get_input_media(getattr(kept, "photo", None) or kept.document)
+
+        return await together([ready(f) for f in files])
+
     async def uploaded(self, source: dict, kind: str = "InputFile"):
         if ERRAND.get() is Errand.READ:
             raise api.Refused("reading takes no file: use `do`")
@@ -1202,23 +1216,18 @@ class Account(TelegramClient):
             before = state()
             size = before.st_size if before else len(data)
             number, parts, big = secrets.randbits(63), -(-size // PIECE), size > BIG
-            whole = None if big else hashlib.md5(source.read(), usedforsecurity=False)  # Telegram asks it of small ones
+            whole = None if big else await asyncio.to_thread(checksum, source)  # Telegram asks it of small ones
 
             async def lane(first: int) -> None:
                 ERRAND.set(Errand.READ)  # a piece that is sent twice is still one piece
                 for at in range(first, parts, LANES):
-                    source.seek(at * PIECE)
-                    piece = source.read(PIECE)
-                    await self._insist(functions.upload.SaveBigFilePartRequest(number, at, parts, piece) if big
-                                       else functions.upload.SaveFilePartRequest(number, at, piece))  # fmt: skip
+                    async with self.sending:
+                        source.seek(at * PIECE)
+                        piece = source.read(PIECE)
+                        await self._insist(functions.upload.SaveBigFilePartRequest(number, at, parts, piece) if big
+                                           else functions.upload.SaveFilePartRequest(number, at, piece))  # fmt: skip
 
-            lanes = [asyncio.create_task(lane(n)) for n in range(LANES)]
-            try:
-                await asyncio.gather(*lanes)
-            finally:
-                for task in lanes:
-                    task.cancel()
-                await asyncio.gather(*lanes, return_exceptions=True)
+            await together([lane(n) for n in range(LANES)])
             after = state()
         if before and (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise api.Refused(f"{name} changed while it was read: nothing was sent")
@@ -1233,6 +1242,21 @@ class Account(TelegramClient):
                 if not left:
                     raise
                 await asyncio.sleep(2)
+
+
+async def together(works: list) -> list:
+    """If one fails, the others stop before the failure is told."""
+    tasks = [asyncio.ensure_future(work) for work in works]
+    try:
+        return await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def checksum(source):
+    return hashlib.md5(source.read(), usedforsecurity=False)
 
 
 def weight(size) -> int:
