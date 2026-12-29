@@ -1,6 +1,8 @@
 import asyncio
 import base64
 import contextlib
+import hashlib
+import io
 import json
 import os
 import re
@@ -1187,27 +1189,28 @@ class Account(TelegramClient):
         if kind not in ("InputFile", "InputMedia"):
             raise api.Refused(f"an upload cannot fill {kind}")
         data, name = file_bytes(source)
-        if isinstance(data, str) and os.path.getsize(data) > BIG:
-            file = await self.sent_up(Path(data), name)
-        else:
-            file = await self.upload_file(data, file_name=name)
+        file = await self.sent_up(data, name)
         if kind == "InputFile":
             return file
         _, media, _ = await self._file_to_media(file, force_document=True)
         return media
 
-    async def sent_up(self, path: Path, name: str) -> types.InputFileBig:
+    async def sent_up(self, data: bytes | str, name: str) -> types.TypeInputFile:
         """Telethon sends one piece at a time, and gives the whole file up when one of them is lost."""
-        with path.open("rb", buffering=0) as source:
-            before = os.fstat(source.fileno())
-            number, parts = secrets.randbits(63), -(-before.st_size // PIECE)
+        with io.BytesIO(data) if isinstance(data, bytes) else open(data, "rb", buffering=0) as source:
+            state = lambda: None if isinstance(data, bytes) else os.fstat(source.fileno())
+            before = state()
+            size = before.st_size if before else len(data)
+            number, parts, big = secrets.randbits(63), -(-size // PIECE), size > BIG
+            whole = None if big else hashlib.md5(source.read(), usedforsecurity=False)  # Telegram asks it of small ones
 
             async def lane(first: int) -> None:
                 ERRAND.set(Errand.READ)  # a piece that is sent twice is still one piece
                 for at in range(first, parts, LANES):
                     source.seek(at * PIECE)
-                    data = source.read(PIECE)
-                    await self._insist(functions.upload.SaveBigFilePartRequest(number, at, parts, data))
+                    piece = source.read(PIECE)
+                    await self._insist(functions.upload.SaveBigFilePartRequest(number, at, parts, piece) if big
+                                       else functions.upload.SaveFilePartRequest(number, at, piece))  # fmt: skip
 
             lanes = [asyncio.create_task(lane(n)) for n in range(LANES)]
             try:
@@ -1216,10 +1219,10 @@ class Account(TelegramClient):
                 for task in lanes:
                     task.cancel()
                 await asyncio.gather(*lanes, return_exceptions=True)
-            after = os.fstat(source.fileno())
-        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            after = state()
+        if before and (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise api.Refused(f"{name} changed while it was read: nothing was sent")
-        return types.InputFileBig(number, parts, name)
+        return types.InputFileBig(number, parts, name) if big else custom.InputSizedFile(number, parts, name, whole, size)
 
     async def _insist(self, request) -> None:
         for left in reversed(range(STUBBORN)):
