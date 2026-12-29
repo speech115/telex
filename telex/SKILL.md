@@ -15,7 +15,7 @@ description: Read, search and answer the user's own Telegram with the `telex` co
 | Read | `telex --plain read chat=CHAT limit=50` · `before_id=` `after_id=` `around_id=` `since=` `until=` `topic=` · `local=true` (from the copy on this computer, keeps deleted messages) |
 | Search | `telex --plain search query="words"` · `chat=CHAT` `sender=me` `kind=voice` `since=2026-12-01`; alternatives: `query="a OR b"` |
 | Who is it, members, who read | `telex --plain about chat=CHAT` · `what=members`, `admins` or `read_by message_id=N` |
-| Download | `telex file chat=CHAT message_id=N to=photo.jpg` · an album: `album=true to=folder` |
+| Download | `telex file chat=CHAT message_id=N to=photo.jpg` · of several messages: one call, `message_id=5,7,9 to=folder` · an album: `album=true to=folder` |
 | Draft, nothing is sent | `telex --plain draft_message chat=CHAT text=-` with the text on stdin |
 | Send | `telex --plain send chat=CHAT text=-` with the text on stdin · `reply_to=N` `files=a.jpg,b.pdf` `format=md` `at=ISO` `silent=true` |
 | Edit, delete, react, forward, mute | `telex --plain act edit chat=CHAT message_id=N text=...` |

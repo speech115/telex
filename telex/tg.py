@@ -47,6 +47,7 @@ SPOKEN = ("voice", "video_note")
 VOLATILE = ("reactions", "views", "forwards", "comments", "not_played")
 ATTEMPTS = 5
 PIECE, LANES = 512 * 1024, 4
+AT_ONCE = 2 * LANES  # pieces of files that one account asks for at a time, whoever wants them
 BIG = 10 * 1024 * 1024  # above it only saveBigFilePart is taken: https://core.telegram.org/api/files#uploading-files
 STUBBORN = 5
 WAITS = errors.FloodWaitError | errors.FloodPremiumWaitError
@@ -501,6 +502,7 @@ class Account(TelegramClient):
         self.breaks = 0
         self.named_at, self.looked_at, self.naming = 0.0, 0.0, asyncio.Lock()
         self.held: dict[str, tuple[float, object]] = {}
+        self.pace = asyncio.Semaphore(AT_ONCE)
         self.add_event_handler(self._seen, events.NewMessage())
         self.add_event_handler(self._seen, events.MessageEdited())
         self.add_event_handler(self._served, events.Raw((types.UpdateNewMessage, types.UpdateNewChannelMessage)))
@@ -1112,7 +1114,12 @@ class Account(TelegramClient):
                 pieces = self.iter_download(location, offset=at, stride=LANES * PIECE,
                                             request_size=PIECE, dc_id=media.dc_id)  # fmt: skip
                 try:
-                    async for piece in pieces:
+                    ahead = aiter(pieces)
+                    while True:
+                        async with self.pace:
+                            piece = await anext(ahead, None)
+                        if piece is None:
+                            break
                         sink.seek(at), sink.write(piece)  # Windows has no pwrite
                         got, at = got + len(piece), at + LANES * PIECE
                         if at >= total:

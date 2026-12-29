@@ -22,6 +22,7 @@ HERE: ContextVar[bool] = ContextVar("here", default=False)
 WINDOWS = os.name == "nt"
 KEEP = 5_000_000
 PATIENCE, MEMORY, NAMED_MEMORY = 50, 3600, 86400
+MOST = 100  # messages that Telegram gives by number at once
 NAMED = "--once="
 WORDS = {"about", "button", "emoji", "first_name", "format", "kind", "last_name",
          "link", "question", "text", "title", "until", "username"}  # fmt: skip
@@ -161,13 +162,31 @@ def keep(path: Path, place: Path, *, free: bool) -> Path:
             place, n = wanted.with_stem(f"{wanted.stem}-{n + 1}"), n + 1
 
 
+def numbers(args: dict, to: str) -> int | list[int]:
+    """One message, or several that are saved in one call."""
+    text = args.get("message_id") or "0"
+    if not re.fullmatch(r"\d+(,\d+)*", text):
+        raise ToolError(f"message_id is a number, or several with commas between them, not {text!r}")
+    ids = list(dict.fromkeys(map(int, text.split(","))))
+    if "," not in text:
+        return ids[0]
+    if to in ("", "-"):
+        raise ToolError("files of several messages need a folder: to=FOLDER")
+    if args.get("album") == "true" or args.get("story_id"):
+        raise ToolError("an album or a story goes alone: leave it out, or give one message_id")
+    if len(ids) > MOST:
+        raise ToolError(f"at most {MOST} messages in one call, not {len(ids)}")
+    return ids
+
+
 async def saved(server, app, args: dict, to: str, folder: Path) -> bytes:
     with noted(server.state, "file"):
-        files = await app.fetched(args["chat"], int(args.get("message_id") or 0), args.get("account"),
+        which = numbers(args, to)
+        files = await app.fetched(args["chat"], which, args.get("account"),
                                   args.get("album") == "true", int(args.get("story_id") or 0))  # fmt: skip
     goal, said = folder / Path(to).expanduser(), b""
     try:
-        if len(files) > 1 and to != "-":
+        if isinstance(which, list) or to.endswith(("/", os.sep)) or (len(files) > 1 and to != "-"):
             goal.mkdir(parents=True, exist_ok=True)
         for path, name, _ in files:
             if to == "-":
@@ -212,7 +231,7 @@ async def answer(server: Server, app, words: list[str], folder: Path) -> bytes:
             asked = {a: await lane.check(set(map(int, ids))) for a, lane in app.lanes.items() if lane.rules}
             return f"{json.dumps(asked, ensure_ascii=False)}\n".encode()
     tool, args, to = meaning(words, folder)
-    if to:
+    if to or (tool == "file" and "," in args.get("message_id", "")):
         return await saved(server, app, args, to, folder)
     with lent(args) as args:
         text = said(await server.call_tool(tool, args))
