@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import re
 import unicodedata
 from datetime import timedelta
 from types import SimpleNamespace
@@ -455,3 +456,11 @@ async def test_chats_asked_for_by_name_go_side_by_side(monkeypatch):
     monkeypatch.setattr(a, "_asked", asked)
     assert not [d async for d in a.confirmed(list(range(1, 1001)), 300)]
     assert most == tg.LANES
+
+
+async def test_a_list_with_the_service_chat_in_it_still_says_that_there_are_more(monkeypatch):
+    a = Crowd(200)
+    a.order[5] = (server.api.SERVICE_PEER, a.order[5][1])
+    monkeypatch.setattr(server, "local_call", lambda: True)
+    assert server.MANY.keys() <= set(re.findall(r"\w+", await tools(a)("chats", limit=101)))
+    assert not server.MANY.keys() & set(re.findall(r"\w+", await tools(a)("chats", limit=199)))
