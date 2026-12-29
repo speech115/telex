@@ -703,17 +703,19 @@ class Account(TelegramClient):
             elif isinstance(u, types.UpdateDeleteChannelMessages):
                 self.gone(u.messages, utils.get_peer_id(types.PeerChannel(u.channel_id)))
 
-    def record_top_page(self, chat_id: int, rows: list[dict], more: bool, *, asked: bool = True) -> None:
+    def record_top_page(self, chat_id: int, rows: list[dict], more: bool, *, asked: bool = True) -> bool:
+        """True if the log had nothing in this page that Telegram does not have."""
         if chat_id not in self.log.follow or (not rows and more):
             self.log.add(rows, asked=asked)
-            return
+            return False
         high = rows[0]["id"] if rows else 0
         exact_whole = not more and (chat_id > -1000000000000 or not rows)
         low = 1 if exact_whole else rows[-1]["id"]
         if high >= low and set(self.log.within(chat_id, low, high)) - {r["id"] for r in rows}:
             self.log.add(rows, asked=asked)
-            return
+            return False
         self.log.page(chat_id, rows, low, high, asked=asked)
+        return True
 
     async def answers(self) -> bool:
         """Asked, not assumed: is_connected() stays true while Telethon dials again and nobody replies."""
@@ -994,7 +996,8 @@ class Account(TelegramClient):
         await asyncio.gather(*(ask(*x) for x in places.items()))
         return lost
 
-    async def page(self, peer, limit: int, since=None, **how) -> tuple[list, bool]:
+    async def page(self, peer, limit: int, since=None, had: int = 0, **how) -> tuple[list, bool]:
+        """`had`: how many of the newest messages are here already, when `offset_id` goes on after them."""
         found, rows = self.iter_messages(peer, limit, **how), []
         async for m in found:
             if since and m.date < since:
@@ -1003,9 +1006,9 @@ class Account(TelegramClient):
             drained = found.index == len(found.buffer)
             if drained and len(rows) >= min(found.total, limit * 0.9):
                 break
-        if how.get("offset_id") or how.get("offset_date") or how.get("min_id"):  # the total counts newer ones too
+        if not had and (how.get("offset_id") or how.get("offset_date") or how.get("min_id")):  # the total counts newer ones too
             return rows, found.left > 0 or len(rows) >= limit
-        return rows, len(rows) < (found.total or 0)
+        return rows, had + len(rows) < (found.total or 0)
 
     async def waiting(self, limit: int):
         begun = time.monotonic()

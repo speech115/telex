@@ -134,6 +134,25 @@ class Telex:
     def trusted_log(self, a: tg.Account, chat_id: int) -> bool:
         return a.log_is_fresh(chat_id) and not self.unchecked(a, chat_id, [], None)
 
+    async def newest(self, a: tg.Account, peer, chat_id: int, limit: int, live: bool) -> tuple[list[dict], bool]:
+        """Telegram tells the newest page. What is older comes from the log, if it has all of it."""
+        size = limit if live or not self.trusted_log(a, chat_id) else min(limit, tg.PAGE)
+        page, more = await a.page(peer, size)
+        rows = [tg.brief(m) for m in page]
+        agrees = a.record_top_page(chat_id, rows, more, asked=True)
+        if size == limit or not more or not rows:
+            return rows, more
+        left, last = limit - len(rows), rows[-1]["id"]
+        if agrees and self.trusted_log(a, chat_id):
+            older, more = a.log.fresh_read(chat_id, left, last, 0, 0, "", "", rows[0]["id"])
+            if older is not None:
+                a.log.mark_asked(older)
+                return rows + older, more
+        page, more = await a.page(peer, left, had=len(rows), offset_id=last)
+        rows += [tg.brief(m) for m in page]
+        a.record_top_page(chat_id, rows, more, asked=True)
+        return rows, more
+
     def account(self, alias: str | None) -> tg.Account:
         for found in self.accounts:
             if found.alias == (alias or self.default):
@@ -579,11 +598,11 @@ def register(server: MCPServer, app: Telex) -> None:
                     how |= {"offset_id": around_id + 1}
                 elif around_id:
                     how |= {"offset_id": around_id, "add_offset": -(limit // 2) - 1}
-                older, more = await a.page(peer, limit - len(newer), first, **how)
-                rows = [tg.brief(m) for m in (*reversed(newer), *older)]
                 if not (before_id or after_id or around_id or since or until or topic):
-                    a.record_top_page(chat_id, rows, more, asked=True)
+                    rows, more = await app.newest(a, peer, chat_id, limit, live)
                 else:
+                    older, more = await a.page(peer, limit - len(newer), first, **how)
+                    rows = [tg.brief(m) for m in (*reversed(newer), *older)]
                     a.log.add(rows, asked=True)
             found = lay(a, a.log.voiced(rows), chat_id)
             if rows and not (before_id or around_id or end or topic):
