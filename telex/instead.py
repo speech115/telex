@@ -2,7 +2,6 @@ import copy as copying
 import re
 from bisect import bisect_right
 from dataclasses import dataclass
-from itertools import accumulate
 
 from telethon.tl import functions, types
 
@@ -171,14 +170,47 @@ def words(node) -> str:
 
 def wide(text: str) -> int:
     """UTF-16 units: https://core.telegram.org/api/entities#entity-length"""
-    return len(text.encode("utf-16-le")) // 2
+    return len(text) if text.isascii() else len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
-def piece(text: str, marks, start: int, end: int) -> tuple[str, list]:
-    start += len(text[start:end]) - len(text[start:end].lstrip())
-    words = text[start:end].rstrip()
-    low, high, found = wide(text[:start]), wide(text[:start]) + wide(words), []
-    for e in marks or []:
+def _smp_positions(text: str) -> list[int]:
+    return [i for i, c in enumerate(text) if ord(c) > 0xFFFF]
+
+
+def _utf16_offset(idx: int, smp: list[int] | None) -> int:
+    return idx if smp is None else idx + bisect_right(smp, idx - 1)
+
+
+def _max_char_for_utf16(at: int, u_limit: int, total_chars: int, smp: list[int] | None) -> int:
+    if smp is None:
+        return min(total_chars, u_limit)
+    lo, hi = at, min(total_chars, u_limit)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if mid + bisect_right(smp, mid - 1) <= u_limit:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def piece(text: str, marks, start: int, end: int, *, _smp: list[int] | None = None, _bmp: bool = False) -> tuple[str, list]:
+    chunk = text[start:end]
+    stripped = chunk.lstrip()
+    start += len(chunk) - len(stripped)
+    words = stripped.rstrip()
+    if not marks:
+        return words, []
+    if _bmp:
+        low, high = start, start + len(words)
+    elif _smp is not None:
+        low = _utf16_offset(start, _smp)
+        high = _utf16_offset(start + len(words), _smp)
+    else:
+        low = wide(text[:start])
+        high = low + wide(words)
+    found = []
+    for e in marks:
         a, b = max(e.offset, low), min(e.offset + e.length, high)
         if a < b:
             found.append(e := copying.copy(e))
@@ -189,19 +221,27 @@ def piece(text: str, marks, start: int, end: int) -> tuple[str, list]:
 def cut(text: str, marks, first: int, rest: int) -> list[tuple[str, list]]:
     if len(text) <= first and len(marks or []) <= ASSUMED_MOST_MARKS:
         return [(text, marks)]
-    pieces, at, places = [], 0, list(accumulate((wide(c) for c in text), initial=0))
-    starts = sorted(e.offset for e in marks or [])
-    while text[at:].strip():
+    n_chars = len(text)
+    is_bmp = wide(text) == n_chars
+    smp = None if is_bmp else _smp_positions(text)
+    starts = sorted(e.offset for e in marks or []) if marks else ()
+    pieces, at = [], 0
+    while at < n_chars and text[at:].strip():
         most = first if not pieces else rest
-        crowd = starts[bisect_right(starts, places[at] - 1) :][ASSUMED_MOST_MARKS:]
-        if crowd:
-            most = max(1, min(most, bisect_right(places, crowd[0]) - 1 - at))
-        end = len(text)
-        if end - at > most:
-            window = text[at : at + most + 1]
-            stop = next((n for pause in ("\n\n", "\n", ". ", " ") if (n := window.rfind(pause) + (pause == ". ")) > most // 2), most)
+        u_at = _utf16_offset(at, smp)
+        max_end = at + most  # the limit counts code points: https://core.telegram.org/constructor/config
+        if starts:
+            crowd_idx = bisect_right(starts, u_at - 1) + ASSUMED_MOST_MARKS
+            if crowd_idx < len(starts):
+                crowd_end = _max_char_for_utf16(at, starts[crowd_idx], n_chars, smp)
+                max_end = max(at + 1, min(max_end, crowd_end))
+        end = n_chars
+        if end > max_end:
+            span = max_end - at
+            window = text[at : max_end + 1]
+            stop = next((n for pause in ("\n\n", "\n", ". ", " ") if (n := window.rfind(pause) + (pause == ". ")) > span // 2), span)
             end = at + stop
-        if (found := piece(text, marks, at, end))[0]:
+        if (found := piece(text, marks, at, end, _smp=smp, _bmp=is_bmp))[0]:
             pieces.append(found)
         at = end
     return pieces
