@@ -109,9 +109,10 @@ class Memory:
         return self.db.execute("SELECT max(seq) FROM messages").fetchone()[0] or 0
 
     def busiest(self, me: int | None) -> list[int]:
-        """Supergroups and channels with news of the last day. The plus signs keep SQLite on the index by time."""
+        """Supergroups with news of the last day; the names of chats are not known yet after a start. The plus signs keep SQLite on the index by time."""
         return [p for (p,) in self.db.execute(
             "SELECT peer_id FROM messages WHERE seq>=? AND came>0 AND +peer_id<-1000000000000 "
+            "AND NOT EXISTS(SELECT 1 FROM chats c WHERE c.peer_id=messages.peer_id AND c.kind='channel') "
             "GROUP BY +peer_id ORDER BY sum(from_id IS ?)>0 DESC, count(*) DESC", (now_ms() - 86_400_000, me))]  # fmt: skip
 
     def attached(self, since: str, kinds: tuple[str, ...]) -> list[tuple[int, int]]:

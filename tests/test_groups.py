@@ -52,18 +52,41 @@ async def test_nothing_is_fetched_twice():
     assert await groups.look(a, GROUP) == groups.LATEST and len(a.sent) == asked
 
 
-async def test_ten_groups_are_open_first_those_where_the_owner_speaks():
+async def test_ten_groups_are_open_from_the_start_first_those_where_the_owner_speaks():
     a = Silent()
     a._mb_entity_cache.set_self_user(7, False, 5)
     row = lambda chat, id, who: {"chat_id": chat, "id": id, "from_id": who, "text": "а", "date": tg.datetime.now(tg.UTC).isoformat()}
     for n in range(12):
-        a.kinds[GROUP - n] = "group"
         a.log.add([row(GROUP - n, i, 101) for i in range(1, 3 + n)], live=True)
     a.kinds[GROUP - 50] = "channel"
-    a.log.add([row(GROUP - 50, i, 101) for i in range(1, 40)], live=True)
+    a.log.db.execute("INSERT INTO chats(peer_id, kind) VALUES(?, 'channel')", (GROUP - 51,))
+    for channel in (GROUP - 50, GROUP - 51):
+        a.log.add([row(channel, i, 101) for i in range(1, 40)], live=True)
     a.log.add([row(GROUP, 90, 7), row(101, 1, 7)], live=True)
     found = await groups.chosen(a)
     assert found == [GROUP, *(GROUP - n for n in range(11, 2, -1))]
+
+
+async def test_trouble_in_one_group_does_not_silence_the_others(monkeypatch):
+    a, asked = Silent(), []
+
+    async def chosen(_):
+        return [1, 2, 3]
+
+    async def look(_, chat):
+        asked.append(chat)
+        if chat == 2:
+            raise errors.PersistentTimestampOutdatedError(None)
+        return 30
+
+    async def sleep(_):
+        raise asyncio.CancelledError
+    monkeypatch.setattr(groups, "chosen", chosen)
+    monkeypatch.setattr(groups, "look", look)
+    monkeypatch.setattr(groups, "asyncio", SimpleNamespace(sleep=sleep))
+    with pytest.raises(asyncio.CancelledError):
+        await groups.keep(a)
+    assert asked == [1, 2, 3]
 
 
 async def test_a_closed_group_is_left_alone_and_a_pause_is_kept(monkeypatch):
