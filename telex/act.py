@@ -412,6 +412,7 @@ async def act(a, name: str, args: dict) -> dict:
         raise api.Refused(f"use {usage(name)}")
     if "chat" in args:
         args = args | {"chat": await a.get_input_entity(args["chat"])}
-        await belongs(a, args["chat"], args.get("message_id"))
+        if name not in ("vote", "click"):  # they look at the message themselves
+            await belongs(a, args["chat"], args.get("message_id"))
     done = await ACTIONS[name](a, **args)
     return {"done": name} | (done or {})
