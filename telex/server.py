@@ -521,15 +521,17 @@ def register(server: MCPServer, app: Telex) -> None:
                 want = min(few * 4, 100)
                 got = None
                 if app.trusted_log(a, row["id"]):
-                    got, _ = a.log.fresh_read(row["id"], want, 0, 0, 0, "", "", top_id)
-                if got is not None:
+                    got, _ = await a.log.aloof("fresh_read", row["id"], want, 0, 0, 0, "", "", top_id)
+                from_log = got is not None
+                if from_log:
                     a.log.mark_asked(got)
                 else:
                     async with turn:
                         live_page, more_page = await a.page(row["id"], want)
                     got = [tg.brief(m) for m in live_page]
                     a.record_top_page(row["id"], got, more_page, asked=True)
-                row |= {"messages": lay(a, folded(a.log.voiced(got))[:few])["messages"]}
+                shown = got if from_log else await a.log.aloof("voiced", got)
+                row |= {"messages": lay(a, folded(shown)[:few])["messages"]}
                 row |= {"seen": got[0]["id"]} if got else {}
                 row.pop("last", None)
 
@@ -598,7 +600,8 @@ def register(server: MCPServer, app: Telex) -> None:
                 rows = await a.log.apart(limit, "read", chat_id, limit - newer, around_id + 1 if around_id else before_id,
                                          after_id, *map(stamp, (first, end)))  # fmt: skip
                 if around_id:
-                    rows = a.log.after(chat_id, max(around_id, after_id), newer, *map(stamp, (first, end))) + rows
+                    after_rows = await a.log.apart(limit, "after", chat_id, max(around_id, after_id), newer, *map(stamp, (first, end)))
+                    rows = after_rows + rows
                 doubt = app.unchecked(a, chat_id, rows if len(rows) >= limit else [], first)
                 found = (OLDER if len(rows) >= limit and not around_id else {}) | doubt | await made(rows, lay, a, rows)
                 return app.told(a.alias, now, await made(rows, out, found))
@@ -607,7 +610,8 @@ def register(server: MCPServer, app: Telex) -> None:
                 top_id = a.latest.get(chat_id, (None, 0))[1]
                 rows, more = await a.log.apart(limit, "fresh_read", chat_id, limit, before_id, after_id, around_id,
                                                stamp(first), stamp(end), top_id)  # fmt: skip
-            if rows is not None:
+            from_log = rows is not None
+            if from_log:
                 a.log.mark_asked(rows)
             else:
                 how = {"offset_id": before_id, "min_id": after_id, "reply_to": topic,
@@ -625,7 +629,8 @@ def register(server: MCPServer, app: Telex) -> None:
                     older, more = await a.page(peer, limit - len(newer), first, **how)
                     rows = [tg.brief(m) for m in (*reversed(newer), *older)]
                     a.log.add(rows, asked=True)
-            found = await made(rows, lay, a, await a.log.apart(len(rows), "voiced", rows), chat_id)
+            shown = rows if from_log else await a.log.apart(len(rows), "voiced", rows)
+            found = await made(rows, lay, a, shown, chat_id)
             if rows and not (before_id or around_id or end or topic):
                 found = {"seen": rows[0]["id"]} | found
             if around_id and around_id not in {r["id"] for r in rows}:
@@ -714,7 +719,11 @@ def register(server: MCPServer, app: Telex) -> None:
             for key in lost & rows.keys():
                 rows[key]["unconfirmed"] = "from the log; Telegram no longer shows this chat"
             newest, longer = newest[:limit], len(newest) > limit
-            found = await made(newest, lay, a, await a.log.apart(len(newest), "voiced", newest))
+            if fresh:
+                need_voice = [r for r in newest if (r["chat_id"], r["id"]) in fresh]
+                if need_voice:
+                    await a.log.apart(len(need_voice), "voiced", need_voice)
+            found = await made(newest, lay, a, newest)
             if not local_call():
                 [excerpt(row, query) for row in found["messages"]]
             if more or longer:
@@ -1130,6 +1139,8 @@ def lifespan_of(app: Telex, config: dict, server_of, *more):
         for task in (*loops, *(t for j in app.jobs.values() for t in j.tasks)):
             task.cancel()
         await asyncio.gather(*(a.disconnect() for a in accounts))
+        for a in accounts:
+            a.log.close_readers()
 
     return lifespan
 

@@ -149,12 +149,10 @@ async def catch_up(account: tg.Account, http: httpx.AsyncClient, limit: int = 20
     log = account.log
     progress = progress or Progress(0)
     if progress.last_done is None:
-        progress.last_done = log.db.execute(
-            "SELECT max(unixepoch(updated_at)) FROM transcripts WHERE status='done'"
-        ).fetchone()[0] or 0
+        progress.last_done = await log.aloof("last_heard")
     if (log.fact("voice_wait") or 0) > time.time():
         return 0
-    waiting = log.unheard(limit, for_worker=True, since=since)
+    waiting = await log.aloof("unheard", limit, for_worker=True, since=since)
     if not waiting:
         return 0
     progress.mark("health")

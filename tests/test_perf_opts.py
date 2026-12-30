@@ -626,3 +626,172 @@ async def test_status_survives_a_call_log_that_is_put_away_meanwhile(tmp_path, m
     monkeypatch.setattr(asyncio, "to_thread", later)
     status = await local.status(tmp_path, server.Telex([LiveFake()], "http://x"))
     assert status["calls_7_days"]["read"]["calls"] == 1
+
+
+async def test_pictures_look_uses_covering_index_and_runs_off_loop(tmp_path, monkeypatch):
+    from telex import history, pictures
+
+    monkeypatch.setattr(tg, "FILES", tmp_path / "files")
+    a = LiveFake()
+    a.log = tg.Log(tmp_path / "a.db")
+    a.log.add([
+        {"chat_id": 101, "id": 1, "date": "2026-12-01T00:00:00+00:00", "text": "", "media": "photo"},
+        {"chat_id": 101, "id": 2, "date": "2026-12-02T00:00:00+00:00", "text": "plain"},
+    ], live=True)
+
+    for hist in (True, False):
+        seen = []
+        a.log.db.set_trace_callback(seen.append)
+        got = a.log.unpictured(hist, 20)
+        a.log.db.set_trace_callback(None)
+        assert got == [(101, 1, None)]
+        asked = next(q for q in seen if "pictures" in q)
+        plan = " ".join(r[3] for r in a.log.db.execute("EXPLAIN QUERY PLAN " + asked))
+        ops = [r[1] for r in a.log.db.execute("EXPLAIN " + asked)]
+        assert "USING INDEX photos_by_date" in plan and "TEMP B-TREE" not in plan, plan
+        assert "SeekRowid" not in ops, ops
+
+    # pictures.look() must query off the event loop (not on log.db)
+    seen = []
+    a.log.db.set_trace_callback(seen.append)
+    monkeypatch.setattr(pictures, "recognise", lambda cmd, p: asyncio.sleep(0, result=("ok", "t")))
+    async def fetch(m, path):
+        path.write_bytes(b"img")
+    a.fetch = fetch
+    a.get_messages = lambda chat, ids: asyncio.sleep(0, result=None)
+    lane = history.Lane(a, history.USUAL | {"pace": 0})
+    a.quiet = -9
+    await pictures.look(lane, ["x"], history=True)
+    a.log.db.set_trace_callback(None)
+    assert not any("NOT EXISTS" in q for q in seen), seen
+    a.log.close_readers()
+
+
+async def test_voice_and_attachments_tidy_run_off_loop(tmp_path, monkeypatch):
+    import os
+
+    from telex import attachments, voice
+
+    monkeypatch.setattr(tg, "KEPT", tmp_path / "kept")
+    a = LiveFake()
+    a.log = tg.Log(tmp_path / "a.db")
+    a.log.add([
+        {"chat_id": 101, "id": 1, "date": "2026-12-01T00:00:00+00:00", "text": "", "media": "voice"},
+        {"chat_id": 101, "id": 2, "date": "2026-12-01T00:00:00+00:00", "text": "", "media": "photo"},
+        {"chat_id": 101, "id": 3, "date": "2026-12-01T00:00:00+00:00", "text": "", "media": "photo"},
+    ], live=True)
+    a.log.deleted([3], 101)
+
+    # voice.catch_up() queries transcripts off the event loop
+    import httpx2 as httpx
+    http = httpx.AsyncClient(
+        base_url="http://speech.test/v1/audio/transcriptions",
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": False})),
+    )
+    seen = []
+    a.log.db.set_trace_callback(seen.append)
+    async with http:
+        assert await voice.catch_up(a, http) == 0
+    a.log.db.set_trace_callback(None)
+    assert not any("FROM transcripts" in q for q in seen), seen
+
+    # attachments.Shelf.tidy_aside() checks deleted messages off the event loop
+    shelf = attachments.Shelf(a, attachments.USUAL)
+    old_ts = time.time() - 20 * 86_400
+    f_expired = shelf.folder / "101_2_99.jpg"
+    f_deleted = shelf.folder / "101_3_99.jpg"
+    f_fresh = shelf.folder / "101_1_99.ogg"
+    for path in (f_expired, f_deleted, f_fresh):
+        path.write_bytes(b"x")
+    for path in (f_expired, f_deleted):
+        os.utime(path, (old_ts, old_ts))
+
+    seen.clear()
+    a.log.db.set_trace_callback(seen.append)
+    await shelf.tidy_aside()
+    a.log.db.set_trace_callback(None)
+    assert not f_expired.exists() and f_deleted.exists() and f_fresh.exists()
+    assert not any("deleted_at" in q for q in seen), seen
+    a.log.close_readers()
+
+
+async def test_chats_messages_and_read_around_run_disk_reads_off_loop(tmp_path, monkeypatch):
+    a = LiveFake()
+    a.log = tg.Log(tmp_path / "a.db")
+    a.log.add([
+        {"chat_id": 101, "id": i, "from_id": 101, "from": "Маша", "text": f"слово {i}", "media": "voice",
+         "date": f"2026-12-{1 + i // 40:02}T06:00:00+00:00"} for i in range(1, 201)
+    ], live=True)
+    a.log.heard((101, 200), "голос", "m")
+    with a.log.db:
+        a.log.span(101, 1, 200)
+    a.log.follow.add(101)
+    a.latest[101] = (NOW, 200, False)
+    a.names[101] = ("маша", "Маша")
+    monkeypatch.setattr(server, "local_call", lambda: True)
+    mcp = MCPServer("x")
+    server.register(mcp, server.Telex([a], "http://x"))
+
+    # chats(query=..., messages=5) runs fresh_read off loop and skips redundant voiced()
+    seen = []
+    a.log.db.set_trace_callback(seen.append)
+    res_chats = str(await mcp.call_tool("chats", {"query": "Маша", "messages": 5}))
+    a.log.db.set_trace_callback(None)
+    assert "голос" in res_chats and "слово 200" in res_chats
+    assert not any("FROM messages" in q or "LEFT JOIN transcripts" in q for q in seen), seen
+
+    # read(local=True, around_id=100, limit=100) runs BOTH read and after off loop
+    seen.clear()
+    a.log.db.set_trace_callback(seen.append)
+    res_read = str(await mcp.call_tool("read", {"chat": "101", "local": True, "around_id": 100, "limit": 100}))
+    a.log.db.set_trace_callback(None)
+    assert "слово 100" in res_read and "слово 120" in res_read
+    assert not any("FROM messages" in q for q in seen), seen
+
+    # read(before_id=..., limit=100) via fresh_read skips redundant voiced()
+    seen.clear()
+    a.log.db.set_trace_callback(seen.append)
+    res_hist = str(await mcp.call_tool("read", {"chat": "101", "before_id": 201, "limit": 100}))
+    a.log.db.set_trace_callback(None)
+    assert "голос" in res_hist
+    assert not any("LEFT JOIN transcripts" in q for q in seen), seen
+    a.log.close_readers()
+
+
+async def test_aloof_reuses_ro_connections_without_pinning_wal_and_span_seeks(tmp_path, monkeypatch):
+    import sqlite3
+
+    log = tg.Log(tmp_path / "a.db")
+    log.add([{"chat_id": 101, "id": i, "date": "2026-12-01T00:00:00+00:00", "text": f"проект {i}"} for i in range(1, 51)])
+    with log.db:
+        log.db.executemany("INSERT OR REPLACE INTO spans VALUES(101, ?, ?)", [(i * 10, i * 10 + 5) for i in range(1, 200)])
+
+    # span_containing uses reverse index seek instead of scanning from lowest span
+    seen = []
+    log.db.set_trace_callback(seen.append)
+    assert log.span_containing(101, 1992) == (1990, 1995)
+    log.db.set_trace_callback(None)
+    asked = next(q for q in seen if "FROM spans" in q)
+    assert "ORDER BY low DESC" in asked, asked
+
+    # Sequential aloof() calls reuse pooled RO connection (1 connect for 5 calls) and do not pin WAL
+    opens = 0
+    real_connect = sqlite3.connect
+
+    def counting_connect(*args, **kwargs):
+        nonlocal opens
+        opens += 1
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(tg.sqlite3, "connect", counting_connect)
+    for _ in range(5):
+        rows = await log.aloof("search", "проект", None, 10)
+        assert len(rows) == 10
+    assert opens == 1, f"expected 1 pooled RO connect for 5 sequential aloof() calls, got {opens}"
+
+    # Open idle pooled RO connection must not pin WAL checkpoint
+    log.add([{"chat_id": 101, "id": 999, "date": "2026-12-02T00:00:00+00:00", "text": "fresh"}])
+    busy, _, _ = log.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+    assert busy == 0
+    log.close_readers()
+

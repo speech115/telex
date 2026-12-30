@@ -18,7 +18,6 @@ import sys
 from telethon import errors
 
 from . import tg
-from .memory import NEVER_NEWS
 
 EVERY, LIMIT, LONGEST, MOST = 60, 20, 60, 20_000
 
@@ -44,11 +43,7 @@ async def recognise(command: list[str], path) -> tuple[str, str]:
 
 async def look(lane, command: list[str], *, history: bool) -> int:
     a, log = lane.a, lane.a.log
-    waiting = log.db.execute(
-        "SELECT peer_id, message_id, edited_at FROM messages m WHERE payload->>'$.media'='photo' AND deleted_at IS NULL "
-        f"AND {'TRUE' if history else f'NOT {NEVER_NEWS}'} AND NOT EXISTS(SELECT 1 FROM pictures p "
-        "WHERE p.peer_id=m.peer_id AND p.message_id=m.message_id) ORDER BY date DESC LIMIT ?", (LIMIT,)
-    ).fetchall()  # fmt: skip
+    waiting = await log.aloof("unpictured", history, LIMIT)
     tg.FILES.mkdir(parents=True, exist_ok=True, mode=0o700)
     program = asyncio.Lock()  # it takes a whole processor: one at a time, while the next picture comes
 
