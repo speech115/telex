@@ -141,6 +141,14 @@ VOICE_PARTS = ContextVar("voice_parts", default=None)
 LONG = 50  # messages: a longer answer is made in a thread
 
 
+def owner_in(path: Path) -> int | None:
+    """Whose log this is, without a change to it. A log that cannot be read is an error: it may belong to the same user."""
+    with contextlib.closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as line:
+        if not line.execute("SELECT 1 FROM sqlite_master WHERE name='owner'").fetchone():
+            return None
+        return (line.execute("SELECT id FROM owner").fetchone() or [None])[0]
+
+
 class Log(Memory):
     def __init__(self, path: Path | str):
         self.db = sqlite3.connect(path, uri=True)
