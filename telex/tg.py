@@ -26,6 +26,7 @@ from telethon import TelegramClient, errors, events, utils
 from telethon._updates import MessageBox
 from telethon._updates.messagebox import ENTRY_ACCOUNT
 from telethon.network import ConnectionTcpFull
+from telethon.sessions import SQLiteSession
 from telethon.tl import custom, functions, types
 
 from . import api, call
@@ -732,6 +733,8 @@ class Account(TelegramClient):
         extra.setdefault("flood_sleep_threshold", 0)
         super().__init__(session, api_id, api_hash, catch_up=True, raise_last_call_error=True,
                          connection=Line.of_one(), **DEVICE, **extra)
+        if isinstance(self.session, SQLiteSession):  # Telethon reads all it has ever met to find one @username
+            self.session._cursor().execute("CREATE INDEX IF NOT EXISTS telex_username ON entities(username)")
         self._message_box = News(self._log["messagebox"])
         self._message_box.lost = self._lost
         self.torn: set[int] = set()
