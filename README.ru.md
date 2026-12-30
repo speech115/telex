@@ -11,10 +11,7 @@ Claude, Codex, Gemini или любой другой читает чаты, на
 
 </div>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/telex-hero-dark.jpg">
-  <img alt="Маленький телетайп, бумажная лента которого складывается в самолётик" src="docs/assets/telex-hero-light.jpg" width="100%">
-</picture>
+<img alt="Наглый чёрный кот играет с бумажным самолётиком на телексной ленте" src="docs/assets/telex-cat-cover.svg" width="100%">
 
 ## Установка
 

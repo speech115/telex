@@ -15,10 +15,7 @@ Claude, Codex, Gemini or any other can read your chats, find anything and reply 
 
 </div>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/telex-hero-dark.jpg">
-  <img alt="A small teletype whose paper ribbon folds into a paper airplane" src="docs/assets/telex-hero-light.jpg" width="100%">
-</picture>
+<img alt="A grinning black cat plays with a paper airplane on a strip of telex tape" src="docs/assets/telex-cat-cover.svg" width="100%">
 
 ## Install
 
