@@ -6,6 +6,8 @@ the news (see news.py) that moves only after the address said 2xx, so a restart 
 import asyncio
 import base64
 import binascii
+import collections
+import contextlib
 import hashlib
 import hmac
 import http.client
@@ -16,6 +18,7 @@ import os
 import secrets
 import socket
 import ssl
+import threading
 import time
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
@@ -98,32 +101,138 @@ def signed(keys: list[str], id: str, body: bytes) -> dict[str, str]:
     return {"webhook-id": id, "webhook-timestamp": at, "webhook-signature": " ".join(f"v1,{m}" for m in marks)}
 
 
-def public(host: str, port: int) -> str:
-    found = [ipaddress.ip_address(x[4][0]) for x in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
-    for a in found:
+_SSL_CTX: ssl.SSLContext | None = None
+_SSL_LOCK = threading.Lock()
+_POOL_LOCK = threading.Lock()
+_POOL: dict[tuple[str, int], list[tuple[float, "Pinned"]]] = {}
+_KEEPALIVE_EXPIRY = 55.0
+
+
+def _ssl_context() -> ssl.SSLContext:
+    global _SSL_CTX
+    if _SSL_CTX is None:
+        with _SSL_LOCK:
+            if _SSL_CTX is None:
+                _SSL_CTX = ssl.create_default_context()
+    return _SSL_CTX
+
+
+def public_addrs(host: str, port: int) -> list[tuple]:
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not infos:
+        raise PermissionError(f"{host} has no public address")
+    for info in infos:
+        a = ipaddress.ip_address(info[4][0])
         inner = getattr(a, "ipv4_mapped", None) or getattr(a, "sixtofour", None)
         if not a.is_global or a.is_multicast or a.version == 6 and a in NAT64 or inner and not inner.is_global:
             raise PermissionError(f"{host} is not a public address")
-    return str(found[0])
+    return infos
+
+
+def public(host: str, port: int) -> str:
+    return str(public_addrs(host, port)[0][4][0])
+
+
+def _interleave_families(infos: list[tuple]) -> list[tuple]:
+    v6 = [x for x in infos if x[0] == socket.AF_INET6]
+    v4 = [x for x in infos if x[0] == socket.AF_INET]
+    other = [x for x in infos if x[0] not in (socket.AF_INET6, socket.AF_INET)]
+    out = []
+    for i in range(max(len(v6), len(v4))):
+        if i < len(v6):
+            out.append(v6[i])
+        if i < len(v4):
+            out.append(v4[i])
+    return out + other
+
+
+def _dial_happy_eyeballs(infos: list[tuple], timeout: float) -> socket.socket:
+    ordered = _interleave_families(infos)
+    deadline = time.monotonic() + (timeout or PATIENCE)
+    last_err: OSError | None = None
+    for idx, (family, socktype, proto, _, sockaddr) in enumerate(ordered):
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            break
+        # RFC 8305 style bounded probe when fallback addresses exist
+        step_timeout = min(rem, 0.25) if idx < len(ordered) - 1 else rem
+        raw = socket.socket(family, socktype, proto)
+        try:
+            raw.settimeout(step_timeout)
+            raw.connect(sockaddr)
+            raw.settimeout(timeout)
+            with contextlib.suppress(OSError):
+                raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            return raw
+        except OSError as e:
+            raw.close()
+            last_err = e
+    if last_err is not None:
+        raise last_err
+    raise TimeoutError("timed out")
 
 
 class Pinned(http.client.HTTPSConnection):
     """Goes to the address that was checked, not to what the name means a moment later."""
 
     def connect(self):
-        raw = socket.create_connection((public(self.host, self.port), self.port), self.timeout)
-        self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=self.host)
+        addrs = public_addrs(self.host, self.port)
+        raw = _dial_happy_eyeballs(addrs, self.timeout)
+        self.sock = _ssl_context().wrap_socket(raw, server_hostname=self.host)
+
+
+def _acquire_conn(host: str, port: int) -> Pinned:
+    now = time.monotonic()
+    with _POOL_LOCK:
+        bucket = _POOL.get((host, port))
+        while bucket:
+            ts, conn = bucket.pop()
+            if now - ts < _KEEPALIVE_EXPIRY and conn.sock is not None:
+                return conn
+            with contextlib.suppress(OSError):
+                conn.close()
+    return Pinned(host, port, timeout=PATIENCE)
+
+
+def _release_conn(host: str, port: int, conn: Pinned) -> None:
+    if conn.sock is None:
+        return
+    with _POOL_LOCK:
+        bucket = _POOL.setdefault((host, port), [])
+        if len(bucket) < AT_ONCE:
+            bucket.append((time.monotonic(), conn))
+            return
+    with contextlib.suppress(OSError):
+        conn.close()
 
 
 def post(url: str, body: bytes, headers: dict[str, str]) -> tuple[int, bytes]:
     parts = urlsplit(url)
-    line = Pinned(parts.hostname, parts.port or 443, timeout=PATIENCE)
-    try:
-        line.request("POST", (parts.path or "/") + (f"?{parts.query}" if parts.query else ""), body, headers)
-        answer = line.getresponse()
-        return answer.status, answer.read(65536)
-    finally:
-        line.close()
+    host, port = parts.hostname, parts.port or 443
+    target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    reused = False
+    for attempt in range(2):
+        line = _acquire_conn(host, port)
+        reused = line.sock is not None
+        try:
+            line.request("POST", target, body, headers)
+            answer = line.getresponse()
+            data = answer.read(65536)
+            close_hdr = (answer.getheader("connection") or "").lower() == "close"
+            if answer.will_close or close_hdr or not answer.isclosed():  # the rest of a long answer would meet the next one
+                line.close()
+            else:
+                _release_conn(host, port, line)
+            return answer.status, data
+        except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+            with contextlib.suppress(OSError):
+                line.close()
+            if not reused or attempt == 1:
+                raise
+        except BaseException:
+            with contextlib.suppress(OSError):
+                line.close()
+            raise
 
 
 def address(url) -> str:
@@ -342,7 +451,7 @@ class Events(Extension):
         wishes = [(a, {"chat": sub["chat"], "sender": 0, "me": own, "query": ""}) for a, own in zip(mine, me, strict=True)]
         rows = news.look(wishes, at, PAGE)
         chats: dict[tuple, list] = {}
-        queue, told = [], self.told.setdefault(id, {})
+        queue, told = collections.deque(), self.told.setdefault(id, {})
         for a, row in rows:
             said = tg.recall(*row[4:])
             key = a.alias, row[4], said["id"]
@@ -354,16 +463,19 @@ class Events(Extension):
             queue.append((*work, after))
             if event:
                 chats.setdefault((a.alias, row[4]), []).append(work)
-        again, held = id in self.failed, False
+        again, held, dirty = id in self.failed, False, False
         going = asyncio.Semaphore(1 if again else AT_ONCE)  # an address that failed is tried with one
 
         def forward() -> None:
             """The place moves over what was taken, up to the first that was not."""
+            nonlocal dirty
             after, taken = {}, False
             while queue and (not queue[0][0] or told.get(queue[0][1], 0) >= queue[0][2]):
-                _, key, _, after = queue.pop(0)
+                _, key, _, after = queue.popleft()
                 taken = bool(told.pop(key, 0)) or taken
-            self.move(id, after, save=taken)
+            if after:
+                self.move(id, after, save=False)
+                dirty = dirty or taken
 
         async def lane(works: list[tuple]) -> None:
             nonlocal held
@@ -380,9 +492,16 @@ class Events(Extension):
                     forward()
 
         forward()
-        await tg.together([lane(works) for works in chats.values()])
-        if held and not again and id in self.subs:  # several may have failed, or come through, side by side: it is one failure
-            self.failed[id] = 1, time.time() + 2
+        try:
+            await tg.together([lane(works) for works in chats.values()])
+        finally:
+            if dirty and id in self.subs:
+                self.save()
+        if held and id in self.subs:
+            if not again:  # several may have failed, or come through, side by side: it is one failure
+                self.failed[id] = 1, time.time() + 2
+            elif id not in self.failed:  # sibling succeeded after another failed: preserve backoff
+                self.failed[id] = 1, time.time() + 2
         if not queue and len(rows) < PAGE:
             self.move(id, {x: max(n, head.get(x, 0)) for x, n in at.items()})
 
