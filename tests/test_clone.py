@@ -794,3 +794,66 @@ async def test_recall_uses_one_snapshot_after_reading_the_copy(ledger, monkeypat
         assert ledger.losses()[1] == {"split": "part", "guess": clone.GUESS}
         assert ledger.losses()[2] == {"guess": clone.GUESS}
     assert statements.count("SELECT id, copy FROM ledger WHERE copy IS NOT NULL") == 1
+
+
+class Counted(Telegram):
+    pages = ()
+
+    async def get_messages(self, peer, limit=None, offset_id=0, min_id=0, ids=None):
+        if limit == 100 and not min_id:
+            self.pages = (*self.pages, number(peer))
+        return await super().get_messages(peer, limit, offset_id, min_id, ids)
+
+
+async def test_a_run_reads_each_channel_whole_only_as_often_as_it_changes(ledger):
+    tg = Counted(channel())
+    assert (await clone.run(tg, ledger)).ok
+    tg.pages = ()
+    assert (await clone.run(tg, ledger)).ok
+    assert sorted(tg.pages) == [HERE, HERE, THERE, THERE], "a page and the empty one after it, each once"
+    tg.pages, tg.edits = (), ()
+    tg.chats[HERE][14].message = "исправлен"
+    tg.chats[HERE][2].pinned = False
+    report = await clone.run(tg, ledger)
+    assert report.ok and not report.different and tg.edits and "исправлен" in texts(tg)
+    assert sorted(tg.pages) == [HERE, HERE, THERE, THERE]
+
+
+async def test_an_edit_that_telegram_did_not_keep_is_not_called_done(ledger):
+    class Deaf(Telegram):
+        async def __call__(self, r):
+            if isinstance(r, f.messages.EditMessageRequest):
+                return
+            return await super().__call__(r)
+
+    tg = Deaf(channel())
+    await clone.run(tg, ledger)
+    tg.chats[HERE][14].message = "исправлен"
+    assert (await clone.run(tg, ledger)).different == {14: ["message"]}
+
+
+async def test_a_copy_reads_its_first_pages_at_once_and_the_rest_one_a_second(monkeypatch):
+    now, slept = [0.0], []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+        now[0] += seconds
+    monkeypatch.setattr(clone.lookup, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(clone.lookup, "asyncio", SimpleNamespace(sleep=sleep))
+    pace = clone.lookup.Pace()
+    for _ in range(clone.lookup.AT_ONCE + 30):
+        await pace.turn()
+    assert len(slept) == 30 and now[0] == pytest.approx(30)
+    now[0] += 5
+    for _ in range(6):
+        await pace.turn()
+    assert now[0] == pytest.approx(36)
+
+
+async def test_the_parts_of_split_posts_are_read_as_often_for_many_posts_as_for_few(ledger):
+    tg = Telegram(channel())
+    await clone.run(tg, ledger)
+    asked, rest = [], ledger.rest
+    ledger.rest = lambda: asked.append(1) or rest()
+    assert (await clone.run(tg, ledger)).ok
+    assert len(asked) < 5 < len(ledger.pairs())

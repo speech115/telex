@@ -1,26 +1,42 @@
 import asyncio
 import json
+import time
 from pathlib import Path
+from weakref import WeakKeyDictionary
 
 from telethon.sessions import SQLiteSession, StringSession
 from telethon.tl import types
 
 from . import tg
 
+AT_ONCE, EVERY = 20, 1  # requests of a copy that may go without a pause; then one a second, or Telegram makes everybody wait
 DETAIL = ("ids_by_outcome", "different", "check_bytes", "extra")
+
+
+class Pace:
+    def __init__(self):
+        self.free, self.at = float(AT_ONCE), time.monotonic()
+
+    async def turn(self) -> None:
+        now = time.monotonic()
+        self.free, self.at = min(AT_ONCE, self.free + (now - self.at) / EVERY) - 1, now
+        if self.free < 0:
+            await asyncio.sleep(-self.free * EVERY)
+
+
+PACES: WeakKeyDictionary[tg.Account, Pace] = WeakKeyDictionary()  # its copies share one
 
 
 async def every_id(client, channel: int, top: int | None = None, at_least: int = 0) -> dict[int, object]:
     peer = await client.get_input_entity(types.PeerChannel(channel))
     seen, last, total = {}, 0, None
-    while page := await client.get_messages(peer, limit=100, offset_id=last):
+    while page := await asked(client, peer, limit=100, offset_id=last):
         total = page.total if total is None else total
         ids = [m.id for m in page]
         if ids != sorted(set(ids), reverse=True) or (last and ids[0] >= last):
             raise RuntimeError("history pages overlap")
         seen |= {m.id: m for m in page}
         last = ids[-1]
-        await asyncio.sleep(client.pause)
     top = max([at_least, *seen]) if top is None else top
     gaps = [i for i in range(1, top + 1) if i not in seen]
     answers = {i: seen.get(i) for i in range(1, top + 1)}
@@ -28,12 +44,25 @@ async def every_id(client, channel: int, top: int | None = None, at_least: int =
         return answers
     for first in range(0, len(gaps), 100):
         ids = gaps[first : first + 100]
-        got = await client.get_messages(peer, ids=ids)
+        got = await asked(client, peer, ids=ids)
         if len(got) != len(ids) or any(m and m.id != i for i, m in zip(ids, got, strict=True)):
             raise RuntimeError("answers do not match the ids asked for")
         answers |= dict(zip(ids, got, strict=True))
-        await asyncio.sleep(client.pause)
     return answers
+
+
+async def asked(client, peer, **what):
+    if client.pause:
+        await client.pages.turn()
+    return await client.get_messages(peer, **what)
+
+
+async def renewed(client, channel: int, messages: dict[int, object], ids) -> dict[int, object]:
+    peer, ids = await client.get_input_entity(types.PeerChannel(channel)), sorted(set(ids))
+    for first in range(0, len(ids), 100):
+        some = ids[first : first + 100]
+        messages = messages | dict(zip(some, await asked(client, peer, ids=some), strict=True))
+    return messages
 
 
 class Reader(tg.TelegramClient):
@@ -54,7 +83,7 @@ def reader(account: tg.Account) -> tg.TelegramClient:
         key, account.api_id, account.api_hash, receive_updates=False, flood_sleep_threshold=60,
         raise_last_call_error=True, connection=tg.Line.of_one(), **tg.DEVICE,
     )
-    client.pause = 1
+    client.pause, client.pages = 1, PACES.setdefault(account, Pace())
     if isinstance(account.session, SQLiteSession):
         rows = account.session._cursor().execute("SELECT id, hash, username, phone, name FROM entities")
         key._entities.update(rows)
