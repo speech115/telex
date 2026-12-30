@@ -23,6 +23,7 @@ from telethon import TelegramClient, errors, events, utils
 from telethon._updates import MessageBox
 from telethon._updates.messagebox import ENTRY_ACCOUNT
 from telethon.network import ConnectionTcpFull
+from telethon.sessions import SQLiteSession
 from telethon.tl import custom, functions, types
 
 from . import api, call
@@ -58,6 +59,105 @@ WAITS = errors.FloodWaitError | errors.FloodPremiumWaitError
 ALL_CHATS = 0
 FILES = Path(call.STATE) / "files"
 KEPT = Path(call.STATE) / "attachments"
+
+
+class CachedSQLiteSession(SQLiteSession):
+    """WAL-backed SQLiteSession with RAM entity mirror + batched dirty flush and sync write-through for auth/DC."""
+
+    def __init__(self, session_id=None):
+        self._by_id: dict[int, tuple] = {}
+        self._by_user: dict[str, tuple] = {}
+        self._by_phone: dict[str, tuple] = {}
+        self._user_of_id: dict[int, str] = {}
+        self._phone_of_id: dict[int, str] = {}
+        self._dirty: dict[int, tuple] = {}
+        super().__init__(session_id)
+        if self._conn is not None:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.execute("PRAGMA busy_timeout=5000")
+            self._conn.execute("PRAGMA cache_size=-8192")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_entities_username ON entities(username)")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_entities_phone ON entities(phone)")
+            self._conn.commit()
+            for row in self._conn.execute(
+                "SELECT id, hash, username, phone, name, date FROM entities ORDER BY COALESCE(date, 0) ASC"
+            ):
+                self._cache_row(row)
+
+    def _cache_row(self, row: tuple) -> None:
+        eid, ehash, username, phone, _name, _date = row
+        self._by_id[eid] = (eid, ehash)
+        old_user = self._user_of_id.pop(eid, None)
+        if old_user and self._by_user.get(old_user, (None,))[0] == eid:
+            self._by_user.pop(old_user, None)
+        if username:
+            low = username.lower()
+            self._by_user[low] = (eid, ehash)
+            self._user_of_id[eid] = low
+        old_phone = self._phone_of_id.pop(eid, None)
+        if old_phone and self._by_phone.get(old_phone, (None,))[0] == eid:
+            self._by_phone.pop(old_phone, None)
+        if phone:
+            p = str(phone)
+            self._by_phone[p] = (eid, ehash)
+            self._phone_of_id[eid] = p
+
+    def process_entities(self, tlo) -> None:
+        if not self.save_entities:
+            return
+        rows = self._entities_to_rows(tlo)
+        if not rows:
+            return
+        now = int(time.time())
+        for row in rows:
+            full = (*row, now)
+            self._cache_row(full)
+            self._dirty[row[0]] = full
+        if len(self._dirty) >= 64:
+            self._flush_entities()
+
+    def _flush_entities(self) -> None:
+        if not self._dirty or self._conn is None:
+            return
+        rows = list(self._dirty.values())
+        self._dirty.clear()
+        c = self._conn.cursor()
+        try:
+            c.executemany("INSERT OR REPLACE INTO entities VALUES (?,?,?,?,?,?)", rows)
+            self._conn.commit()
+        finally:
+            c.close()
+
+    def get_entity_rows_by_phone(self, phone):
+        return self._by_phone.get(str(phone)) if phone else None
+
+    def get_entity_rows_by_username(self, username):
+        if not username:
+            return None
+        return self._by_user.get(username.lower())
+
+    def get_entity_rows_by_id(self, id, exact=True):
+        if exact:
+            return self._by_id.get(id)
+        for cand in (utils.get_peer_id(types.PeerUser(id)), utils.get_peer_id(types.PeerChat(id)),
+                     utils.get_peer_id(types.PeerChannel(id))):
+            if row := self._by_id.get(cand):
+                return row
+        return None
+
+    def _update_session_table(self) -> None:
+        super()._update_session_table()
+        if self._conn is not None:
+            self._conn.commit()
+
+    def save(self) -> None:
+        self._flush_entities()
+        super().save()
+
+    def close(self) -> None:
+        self._flush_entities()
+        super().close()
 
 
 def norm(text: str) -> str:
@@ -586,6 +686,7 @@ DEVICE = {"device_model": "Telex", "system_version": {"darwin": "macOS", "win32"
 class Account(TelegramClient):
     def __init__(self, alias, session, api_id, api_hash, log: Log, **extra):
         extra.setdefault("flood_sleep_threshold", 0)
+        extra.setdefault("entity_cache_limit", 50_000)
         super().__init__(session, api_id, api_hash, catch_up=True, raise_last_call_error=True,
                          connection=Line.of_one(), **DEVICE, **extra)
         self._message_box = News(self._log["messagebox"])

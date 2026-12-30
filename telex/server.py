@@ -1101,7 +1101,7 @@ def load(only: str | None = None) -> tuple[dict, list[tg.Account]]:
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     config = tomllib.loads(CONFIG.read_text())
     return config, [
-        tg.Account(alias, str(STATE / alias), config["api_id"], config["api_hash"],
+        tg.Account(alias, tg.CachedSQLiteSession(str(STATE / alias)), config["api_id"], config["api_hash"],
                    tg.Log(STATE / f"{alias}.db"))
         for alias in config["accounts"] if only in (None, alias)
     ]  # fmt: skip
