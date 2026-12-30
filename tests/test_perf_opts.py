@@ -711,7 +711,22 @@ async def test_voice_and_attachments_tidy_run_off_loop(tmp_path, monkeypatch):
     await shelf.tidy_aside()
     a.log.db.set_trace_callback(None)
     assert not f_expired.exists() and f_deleted.exists() and f_fresh.exists()
-    assert not any("deleted_at" in q for q in seen), seen
+    assert sum("deleted_at" in q for q in seen) == 1, seen  # only the file that goes is looked at once more
+
+    # A message that is deleted while the others are looked at keeps its file
+    late = shelf.folder / "101_1_98.jpg"
+    late.write_bytes(b"x")
+    os.utime(late, (old_ts, old_ts))
+    aloof = a.log.aloof
+
+    async def then_deleted(name, *args):
+        found = await aloof(name, *args)
+        a.log.deleted([1], 101)
+        return found
+
+    monkeypatch.setattr(a.log, "aloof", then_deleted)
+    await shelf.tidy_aside()
+    assert late.exists()
     a.log.close_readers()
 
 

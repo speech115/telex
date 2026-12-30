@@ -1432,10 +1432,11 @@ class Account(TelegramClient):
                 rows = [*rows, *joined]
                 if not offset_id and max_total > total:
                     delta = max_total - total
-                    if delta <= PAGE:
-                        newer = [m for m in await self.get_messages(peer, delta) if m.id > rows[0].id]
+                    # from the first one here, not the last `delta`: another may have come since they were counted
+                    newer = await self.get_messages(peer, PAGE, min_id=rows[0].id) if delta <= PAGE else []
+                    if 0 < len(newer) < PAGE:
                         rows = [*newer, *rows]
-                        total = max_total
+                        total = max(max_total, total + len(newer))
                     else:
                         rows = await self.get_messages(peer, limit, offset_id=offset_id)
                         total = rows.total or 0

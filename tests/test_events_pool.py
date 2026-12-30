@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import http.client
 import http.server
+import selectors
 import socket
 import ssl
 import threading
@@ -12,7 +13,7 @@ import time
 import pytest
 from conftest import Fake
 
-from telex import events
+from telex import events, news
 
 
 async def test_events_coalesces_saves_per_batch(tmp_path, monkeypatch):
@@ -90,3 +91,59 @@ def test_a_long_answer_does_not_spoil_the_next_post(monkeypatch):
             assert [events.post(f"https://127.0.0.1:{there.server_port}/", b"{}", {})[0] for _ in range(3)] == [200] * 3
         finally:
             there.shutdown()
+
+
+def test_a_slow_address_is_not_given_up_for_one_that_does_not_answer(monkeypatch):
+    monkeypatch.setattr(events, "STAGGER", 0.05)
+    asked = []
+
+    class Slow(socket.socket):
+        """The first one is ready after 0.3 s, the second never."""
+
+        def connect_ex(self, address):
+            asked.append(address)
+            if len(asked) == 1:
+                threading.Timer(0.3, super().connect_ex, (address,)).start()
+            return 0
+
+    class Selector(selectors.SelectSelector):
+        def select(self, timeout=None):
+            begun = time.monotonic()
+            while time.monotonic() - begun < timeout:
+                for key in list(self.get_map().values()):
+                    try:
+                        key.fileobj.getpeername()
+                    except OSError:
+                        continue
+                    return [(key, selectors.EVENT_WRITE)]
+                time.sleep(0.01)
+            return []
+
+    with socket.create_server(("127.0.0.1", 0)) as there:
+        monkeypatch.setattr(events.socket, "socket", Slow)
+        monkeypatch.setattr(events.selectors, "DefaultSelector", Selector)
+        port = there.getsockname()[1]
+        infos = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)), (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 9))]
+        with contextlib.closing(events._dial_happy_eyeballs(infos, 3)) as won:
+            assert won.getpeername()[1] == port and len(asked) == 2
+
+
+def test_an_address_that_refuses_gives_way_to_the_next():
+    with socket.create_server(("127.0.0.1", 0)) as there, socket.create_server(("127.0.0.1", 0)) as gone:
+        port, shut = there.getsockname()[1], gone.getsockname()[1]
+        gone.close()
+        infos = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", p)) for p in (shut, port)]
+        with contextlib.closing(events._dial_happy_eyeballs(infos, 5)) as won:
+            assert won.getpeername()[1] == port and won.gettimeout() == 5
+        there.close()
+        with contextlib.suppress(TimeoutError), pytest.raises(ConnectionError):  # Windows tries for longer than this
+            events._dial_happy_eyeballs(infos, 1)
+
+
+async def test_the_events_end_when_telex_leaves(tmp_path, monkeypatch):
+    monkeypatch.setattr(news, "LEAVING", asyncio.Event())
+    owner = type("O", (), {"db": {"access": {}, "refresh": {}}})()
+    running = asyncio.create_task(events.Events([Fake()], owner, tmp_path, None).run())
+    await asyncio.sleep(0.05)
+    news.LEAVING.set()
+    await asyncio.wait_for(running, 1)

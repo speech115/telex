@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import secrets
+import selectors
 import socket
 import ssl
 import threading
@@ -42,6 +43,7 @@ LATE_WORDS = HOUR
 MOST, PAGE, AT_ONCE = 16, 50, 4
 TRIES, SLOWEST = 10, 300
 PATIENCE = 10
+STAGGER = 0.25  # seconds
 BOTH_KEYS, TRUSTED = 300, 900
 NAT64 = ipaddress.ip_network("64:ff9b::/96")
 CATALOG = [{
@@ -147,29 +149,35 @@ def _interleave_families(infos: list[tuple]) -> list[tuple]:
 
 
 def _dial_happy_eyeballs(infos: list[tuple], timeout: float) -> socket.socket:
-    ordered = _interleave_families(infos)
-    deadline = time.monotonic() + (timeout or PATIENCE)
-    last_err: OSError | None = None
-    for idx, (family, socktype, proto, _, sockaddr) in enumerate(ordered):
-        rem = deadline - time.monotonic()
-        if rem <= 0:
-            break
-        # RFC 8305 style bounded probe when fallback addresses exist
-        step_timeout = min(rem, 0.25) if idx < len(ordered) - 1 else rem
-        raw = socket.socket(family, socktype, proto)
-        try:
-            raw.settimeout(step_timeout)
-            raw.connect(sockaddr)
-            raw.settimeout(timeout)
-            with contextlib.suppress(OSError):
-                raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            return raw
-        except OSError as e:
-            raw.close()
-            last_err = e
-    if last_err is not None:
-        raise last_err
-    raise TimeoutError("timed out")
+    """The next address is tried when the ones before it are silent for a while, but they are not given up:
+    https://www.rfc-editor.org/rfc/rfc8305"""
+    left, end = _interleave_families(infos), time.monotonic() + (timeout or PATIENCE)
+    error: OSError = TimeoutError("timed out")
+    with selectors.DefaultSelector() as going, contextlib.ExitStack() as rest:
+        while (left or going.get_map()) and (now := time.monotonic()) < end:
+            if left:
+                family, kind, proto, _, address = left.pop(0)
+                try:
+                    raw = rest.enter_context(contextlib.closing(socket.socket(family, kind, proto)))
+                    raw.setblocking(False)
+                    raw.connect_ex(address)
+                    going.register(raw, selectors.EVENT_WRITE)
+                except OSError as e:
+                    error = e
+                    continue
+            for key, _ in going.select(min(STAGGER, end - now) if left else end - now):
+                raw = key.fileobj
+                going.unregister(raw)
+                if code := raw.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR):
+                    error = OSError(code, os.strerror(code))
+                    raw.close()
+                    continue
+                won = raw.dup()
+                won.settimeout(timeout)
+                with contextlib.suppress(OSError):
+                    won.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                return won
+    raise error
 
 
 class Pinned(http.client.HTTPSConnection):
@@ -407,7 +415,7 @@ class Events(Extension):
                    for table in ("access", "refresh") for row in self.owner.db[table].values())  # fmt: skip
 
     async def run(self) -> None:
-        while True:
+        while not news.LEAVING.is_set():
             gens = [(self._wake, self._wake.gen), *((a.log.changed, a.log.changed.gen) for a in self.accounts)]
             failed = False
             try:
