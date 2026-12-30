@@ -19,6 +19,7 @@ def dial():
         with open(f"{STATE}/telex.door") as f:
             port, password = f.read().split()
         wire, place = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM), ("127.0.0.1", int(port))
+        wire.setsockopt(_socket.IPPROTO_TCP, _socket.TCP_NODELAY, 1)
     else:
         wire, place, password = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM), f"{STATE}/telex.sock", ""
     wire.connect(place)

@@ -31,7 +31,7 @@ async def ask(server, readers: set[str], calls: list[dict], fit, room: int) -> l
             return {"tool": tool, "error": local.bare(str(e))}
 
     done = await asyncio.gather(*map(one, calls))
-    whole = [len(json.dumps(x, ensure_ascii=False)) for x in done]
+    whole = [len(json.dumps(x, ensure_ascii=False, separators=(",", ":"))) for x in done]
     for x, size, most in zip(done, whole, shares(whole, room - 100 * len(done)), strict=True):
         if size > most and "result" in x:
             x["result"], cut = fit(x["result"], most - 100)
