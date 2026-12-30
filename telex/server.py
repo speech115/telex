@@ -86,6 +86,7 @@ class Telex:
         self.sent: dict[Reader, set] = collections.defaultdict(set)
         self.forwarded: dict[Reader, set] = collections.defaultdict(set)
         self.turns: _Locks = _Locks()
+        self.ahead: dict[str, collections.deque] = collections.defaultdict(collections.deque)
         self.drafts = drafts.Drafts()
         self.leave = lambda: None
 
@@ -429,6 +430,7 @@ EVENT_CHARS = 4000
 NEWS, PAGE = 20, 100
 SIDES = 4
 AHEAD = 16  # chats asked about while Telegram is still searching; 30 matches of a rare word lie in up to 13
+AHEAD_A_MINUTE = 60  # for an account; Telegram asked for a pause after some hundred of such questions in half a minute
 DELETE_METHODS = frozenset({
     "channels.deleteMessages",
     "channels.deleteParticipantHistory",
@@ -761,7 +763,7 @@ def register(server: MCPServer, app: Telex) -> None:
                 return out(await tally_search(a, chat_id, who, query, first, end, kind, min(limit, 200)))
             live, more, limit = [], False, min(limit, 20_000 if local_call() else 200)
             now = app.tops()
-            asked, lost, fresh_chats = set(), set(), {}
+            asked, lost, unsure, fresh_chats = set(), set(), set(), {}
 
             async def logged() -> list[dict]:
                 return await a.log.aloof("search", query, chat_id, limit + 1, who, *map(stamp, (first, end)), kind)
@@ -783,9 +785,13 @@ def register(server: MCPServer, app: Telex) -> None:
             async def ahead() -> None:
                 """Asks beside the search, not after it. What fails here is asked again below, if it is still needed."""
                 doubt = doubted((await logged())[:limit])
-                if doubt and len({cid for cid, _ in doubt}) <= AHEAD:
+                chats, recent, at = len({cid for cid, _ in doubt}), app.ahead[a.alias], time.monotonic()
+                while recent and recent[0] < at - 60:
+                    recent.popleft()
+                if doubt and chats <= AHEAD and len(recent) + chats <= AHEAD_A_MINUTE:
+                    recent.extend([at] * chats)
                     with contextlib.suppress(errors.RPCError):
-                        lost.update(await a.confirm(list(doubt.values())))
+                        lost.update(await a.confirm(list(doubt.values()), unsure=unsure))
                         asked.update(doubt)
 
             if not local and (peer or (query.strip() and not author)):  # Telegram finds a sender only in one chat
@@ -804,6 +810,7 @@ def register(server: MCPServer, app: Telex) -> None:
                     a._learn(m.chat)
             asked |= fresh.keys()
             lost -= fresh.keys()
+            unsure -= fresh.keys()
             fresh_chats.clear()  # the news may have broken off meanwhile
             while True:
                 rows = dict(fresh)
@@ -816,9 +823,11 @@ def register(server: MCPServer, app: Telex) -> None:
                 if not doubt:
                     break
                 asked |= doubt.keys()
-                lost |= await a.confirm(list(doubt.values()))
+                lost |= await a.confirm(list(doubt.values()), unsure=unsure)
             for key in lost & rows.keys():
                 rows[key]["unconfirmed"] = "from the log; Telegram no longer shows this chat"
+            for key in unsure & rows.keys():
+                rows[key]["unconfirmed"] = "from the log; Telegram asked for a pause, so it may be edited or deleted by now"
             newest, longer = newest[:limit], len(newest) > limit
             if fresh:
                 need_voice = [r for r in newest if (r["chat_id"], r["id"]) in fresh]

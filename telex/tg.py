@@ -201,6 +201,7 @@ class News(MessageBox):
 PICKED: ContextVar[list | None] = ContextVar("picked", default=None)
 Errand = Enum("Errand", "UNKNOWN READ CHANGE BACKGROUND")
 ERRAND: ContextVar[Errand] = ContextVar("errand", default=Errand.UNKNOWN)
+HURRY: ContextVar[bool] = ContextVar("hurry", default=False)  # a pause Telegram asks for is told at once, not waited out
 VOICE_PARTS = ContextVar("voice_parts", default=None)
 
 
@@ -827,7 +828,7 @@ class Account(TelegramClient):
                 if isinstance(request, functions.updates.GetDifferenceRequest) and (waits or abs(e.code or 500) >= 500):
                     await asyncio.sleep(e.seconds if waits else 5)  # Telethon would call it done, with the news missing
                     continue
-                if not waits or e.seconds > PATIENCE or ERRAND.get() is Errand.BACKGROUND:
+                if not waits or e.seconds > PATIENCE or HURRY.get() or ERRAND.get() is Errand.BACKGROUND:
                     if abs(e.code or 500) < 500 and CHANGED.get() and CHANGED.get()[-1] == api.name_of(type(request)):
                         CHANGED.get().pop()
                     raise
@@ -1360,18 +1361,25 @@ class Account(TelegramClient):
         row = {"name": (self.names.get(chat_id) or self.former.get(chat_id, ("", None)))[1], "username": handle, "link": link}
         return {k: v for k, v in row.items() if v}
 
-    async def confirm(self, rows: list[dict], *, quiet: bool = False) -> set:
+    async def confirm(self, rows: list[dict], *, quiet: bool = False, unsure: set | None = None) -> set:
+        """`unsure`: do not wait when Telegram asks for a pause, but put here what was not asked because of it."""
         places, lost = {}, set()
         for r in rows:  # outside channels the ids are unique per account and one question will do
             places.setdefault(r["chat_id"] if r["chat_id"] < -1000000000000 else None, []).append(r)
 
         async def ask(place, rows):
             ids = [r["id"] for r in rows]
+            HURRY.set(unsure is not None)  # gather() gives every question a context of its own
             try:
                 now = [m for i in range(0, len(ids), 100)
                        for m in await self.get_messages(place, ids=ids[i : i + 100])]  # fmt: skip
             except (ValueError, errors.BadRequestError, errors.ForbiddenError):
                 lost.update((r["chat_id"], r["id"]) for r in rows)
+                return
+            except WAITS:
+                if unsure is None:
+                    raise
+                unsure.update((r["chat_id"], r["id"]) for r in rows)
                 return
             self.log.add([brief(m) for m in now if m])
             self.log.deleted([i for i, m in zip(ids, now, strict=True) if not m], place, quiet=quiet)

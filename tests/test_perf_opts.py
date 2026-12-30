@@ -227,7 +227,7 @@ async def test_search_checks_gaps_and_rechecks_coverage_after_confirmation(ask):
     a.log.span(102, 1, 7)
     checks = []
 
-    async def confirm(rows):
+    async def confirm(rows, **more):
         checks.append([(r["chat_id"], r["id"]) for r in rows])
         a.log.db.execute("DELETE FROM spans WHERE peer_id=101 AND low=4")
         return set()
@@ -895,3 +895,80 @@ async def test_search_of_many_chats_does_not_ask_ahead(ask, monkeypatch):
     a.page, a.confirm = paged, seen
     await ask("search", query="rareword")
     assert order == ["search", "confirm"]
+
+
+def _paused(a, monkeypatch, seconds=20):
+    """Telegram wants a pause before any question about a message; `slept` is what Telex waited."""
+    slept, sleep = [], asyncio.sleep
+
+    async def refuse(self, sender, request, ordered=False, flood_sleep_threshold=None):
+        if isinstance(request, f.messages.GetMessagesRequest) and not slept:
+            raise tg.errors.FloodWaitError(request, capture=seconds)
+        return await type(self).__call__(self, request)
+
+    async def counted(delay, *rest):
+        if delay >= seconds:
+            slept.append(delay)
+            delay = 0
+        return await sleep(delay, *rest)
+
+    async def through(request, ordered=False, flood_sleep_threshold=None):
+        if isinstance(request, f.messages.GetMessagesRequest):
+            a.sent.append(request)
+            return await tg.Account._call(a, None, request)
+        return await type(a).__call__(a, request)
+
+    monkeypatch.setattr(tg.TelegramClient, "_call", refuse)
+    monkeypatch.setattr(tg.asyncio, "sleep", counted)
+    return slept, through
+
+
+async def test_search_does_not_wait_out_a_pause_for_the_log(ask, monkeypatch):
+    a = ask.account
+    _untrusted(a, 3)
+    slept, through = _paused(a, monkeypatch)
+    real = a.get_messages
+
+    async def get_messages(peer, *args, ids=None, **more):
+        return await through(f.messages.GetMessagesRequest([t.InputMessageID(i) for i in ids])) if ids else await real(peer, *args, **more)
+
+    a.get_messages = get_messages
+    found = await ask("search", query="rareword")
+    assert slept == []
+    assert len([r for r in a.sent if isinstance(r, f.messages.GetMessagesRequest)]) == 1
+    [row] = found["messages"]
+    assert row["id"] == 3 and "pause" in row["unconfirmed"]
+
+
+async def test_others_still_wait_out_a_pause(account, monkeypatch):
+    slept, _ = _paused(account, monkeypatch)
+    tg.ERRAND.set(tg.Errand.READ)
+    account._sender = None
+    monkeypatch.setattr(type(account), "online", property(lambda self: True))
+    await tg.Account._call(account, None, f.messages.GetMessagesRequest([t.InputMessageID(1)]))
+    assert slept == [20]
+    with pytest.raises(tg.errors.FloodWaitError):
+        slept.clear()
+        tg.HURRY.set(True)
+        await tg.Account._call(account, None, f.messages.GetMessagesRequest([t.InputMessageID(1)]))
+
+
+async def test_many_searches_in_a_minute_ask_after_the_search_again(ask, monkeypatch):
+    a = ask.account
+    monkeypatch.setattr(server, "AHEAD_A_MINUTE", 2)
+    _untrusted(a, 3)
+    order, page, confirm = [], a.page, a.confirm
+
+    async def paged(*args, **more):
+        await asyncio.sleep(0.02)
+        order.append("search")
+        return await page(*args, **more)
+
+    async def seen(rows, **more):
+        order.append("confirm")
+        return await confirm(rows, **more)
+
+    a.page, a.confirm = paged, seen
+    for _ in range(3):
+        await ask("search", query="rareword")
+    assert order == ["confirm", "search"] * 2 + ["search", "confirm"]
