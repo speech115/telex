@@ -19,6 +19,7 @@ def dial():
         with open(f"{STATE}/telex.door") as f:
             port, password = f.read().split()
         wire, place = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM), ("127.0.0.1", int(port))
+        wire.setsockopt(_socket.IPPROTO_TCP, _socket.TCP_NODELAY, 1)
     else:
         wire, place, password = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM), f"{STATE}/telex.sock", ""
     wire.connect(place)
@@ -42,6 +43,9 @@ def exchange(words: list[str]) -> tuple[int, bytes, str]:
     return int(code), answer, receipt.decode()
 
 
+VERSION = "1.0.0"
+
+
 def main() -> int:
     words = sys.argv[1:]
     if WINDOWS:
@@ -49,9 +53,7 @@ def main() -> int:
             if hasattr(stream, "reconfigure"):
                 stream.reconfigure(encoding="utf-8")
     if words in (["--version"], ["version"]):
-        from importlib.metadata import version
-
-        print(version("telex"))
+        print(VERSION)
         return 0
     if words in ([], ["help"], ["--help"], ["-h"]):
         from .usage import USAGE

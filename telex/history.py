@@ -16,7 +16,7 @@ KINDS = {"people": "person", "bots": "bot", "groups": "group", "crowds": "crowd"
 QUIET = 0.5
 SPARE = 1 << 30
 AGAIN = 600
-PIECE = 25
+PIECE = 100
 CLOSED = (errors.BadRequestError, errors.ForbiddenError, ValueError)
 
 
@@ -40,7 +40,20 @@ class Lane:
         self.next_at = 0.0
         self.disk = Path(self.log.db.execute("PRAGMA database_list").fetchone()[2] or "/").parent
         self.state = "off" if rules is None else "starting"
-        self.pace = max(rules["pace"], self.log.fact("pace") or 0) if rules else 0
+        self.base_pace = rules["pace"] if rules else 0.0
+        self.pace = max(self.base_pace, self.log.fact("pace") or 0) if rules else 0
+        self._clean_pages = 0
+
+    def on_flood(self, seconds: int) -> None:
+        self._clean_pages = 0
+        self.pace = self.log.remember("pace", min(max(self.pace, 0.5) * 2, 60))
+        self.next_at = time.monotonic() + seconds + 1
+
+    def on_success(self) -> None:
+        self._clean_pages += 1
+        if self.pace > self.base_pace and self._clean_pages >= 10:
+            self._clean_pages = 0
+            self.pace = self.log.remember("pace", max(self.base_pace, round(self.pace * 0.85, 3)))
 
     async def named(self, rule: str) -> set[int]:
         a, there = self.a, set(self.a.latest) - {api.SERVICE_PEER}
@@ -112,9 +125,19 @@ class Lane:
         return chat, *holes[chat]
 
     async def turn(self) -> None:
-        while (time.monotonic() < self.next_at or self.a.busy or time.monotonic() - self.a.quiet < QUIET
-               or not self.a.online):  # fmt: skip
-            await asyncio.sleep(0.05)
+        activity = getattr(self.a, "_activity", None)
+        real_loop = getattr(asyncio, "wait", None) is not None
+        while True:
+            now = time.monotonic()
+            wait = max(self.next_at - now, QUIET - (now - self.a.quiet))
+            if wait <= 0 and not self.a.busy and self.a.online:
+                break
+            if real_loop and activity is not None and (self.a.busy or not self.a.online):
+                await activity.wait(activity.gen, timeout=max(wait, 0.25))
+            elif real_loop:
+                await asyncio.sleep(max(wait, 0.05))
+            else:
+                await asyncio.sleep(0.05)
         self.next_at = time.monotonic() + self.pace
 
     async def ask(self, request):
@@ -122,10 +145,11 @@ class Lane:
             await self.turn()
             try:
                 async with asyncio.timeout(60):
-                    return await self.a(request)
-            except errors.FloodWaitError as e:
-                self.pace = self.log.remember("pace", min(max(self.pace, 0.5) * 2, 60))
-                self.next_at = time.monotonic() + e.seconds + 1
+                    res = await self.a(request)
+                self.on_success()
+                return res
+            except tg.WAITS as e:
+                self.on_flood(e.seconds)
                 self.state = f"Telegram asked to wait {e.seconds} s"
                 print(f"{self.a.alias}: history: wait {e.seconds} s, now a page in {self.pace:g} s", file=sys.stderr)
 
@@ -191,7 +215,7 @@ class Lane:
                     looked = time.monotonic()
                 await asyncio.sleep(wait)
                 wait = 0 if await self.step() else min(5, 5 * self.rules["pace"])
-            except errors.FloodWaitError as e:
+            except tg.WAITS as e:
                 self.state, wait = f"Telegram asked to wait {e.seconds} s", e.seconds + 1
             except (ConnectionError, TimeoutError, errors.RPCError) as e:
                 self.state, wait = f"trying again after {type(e).__name__}", 5
@@ -222,7 +246,7 @@ class Lane:
 
     async def recount(self, chat: int) -> tuple[int, int]:
         r = await self.ask(functions.messages.GetHistoryRequest(await self.a.get_input_entity(chat), 0, None, 0, 1, 0, 0, 0))
-        return getattr(r, "count", len(r.messages)), len(self.log.within(chat, 0, 1 << 60))
+        return getattr(r, "count", len(r.messages)), self.log.count_within(chat, 0, 1 << 60)
 
     async def check(self, chats: set[int] | None = None) -> dict:
         tg.ERRAND.set(tg.Errand.BACKGROUND)

@@ -40,7 +40,7 @@ def log() -> Path:
 def plist() -> bytes:
     return plistlib.dumps({
         "Label": LABEL, "ProgramArguments": [program(), "serve"], "EnvironmentVariables": {"PATH": PATH} | places(), "RunAtLoad": True,
-        "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30, "ProcessType": "Background",
+        "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30, "ProcessType": "Standard",
         "StandardOutPath": str(log()), "StandardErrorPath": str(log()),
     })  # fmt: skip
 
@@ -53,8 +53,15 @@ After=network-online.target
 
 [Service]
 ExecStart="{program()}" serve
+Environment="MALLOC_ARENA_MAX=2"
+Environment="MALLOC_MMAP_THRESHOLD_=131072"
+Environment="MALLOC_TRIM_THRESHOLD_=131072"
 {there}Restart=on-failure
 RestartSec=30
+TimerSlackNSec=100ms
+MemoryAccounting=yes
+MemoryHigh=512M
+MemoryPressureWatch=yes
 NoNewPrivileges=yes
 
 [Install]

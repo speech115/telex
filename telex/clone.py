@@ -123,7 +123,17 @@ class Chats(NamedTuple):
 class Ledger:
     def __init__(self, path: Path | str):
         self.db = sqlite3.connect(path)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=FULL")
+        self.db.execute("PRAGMA busy_timeout=5000")
         self.db.executescript(LEDGER)
+        self._piece_buf: dict[tuple[str, int], int] = {}
+        self._piece_flushed = time.monotonic()
+        self._piece_updates = 0
+
+    def close(self) -> None:
+        self.flush_pieces()
+        self.db.close()
 
     @property
     def chats(self) -> Chats | None:
@@ -221,6 +231,7 @@ class Ledger:
             self.db.executemany("DELETE FROM files WHERE id=?", [(i,) for i in ids])
 
     def pieces(self, name: str, since: float, now: float, fresh: int) -> tuple[int, dict[int, int]]:
+        self.flush_pieces()
         rows = self.db.execute("SELECT lane, at, began FROM pieces WHERE name=?", (name,)).fetchall()
         if not rows or rows[0][2] < since:
             self.forget_pieces([name])
@@ -231,11 +242,30 @@ class Ledger:
         return found.pop(-1), found
 
     def piece(self, name: str, lane: int, at: int) -> None:
+        self._piece_buf[name, lane] = at
+        self._piece_updates += 1
+        if self._piece_updates >= 32 or time.monotonic() - self._piece_flushed >= 2.0:
+            self.flush_pieces()
+
+    def flush_pieces(self) -> None:
+        if not self._piece_buf:
+            return
+        items = [(lane, at, name) for (name, lane), at in self._piece_buf.items()]
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO pieces SELECT name, ?, ?, began FROM pieces "
-                            "WHERE name=? AND lane=-1", (lane, at, name))  # fmt: skip
+            self.db.executemany(
+                "INSERT INTO pieces(name, lane, at, began) "
+                "SELECT name, ?, ?, began FROM pieces WHERE name=? AND lane=-1 "
+                "ON CONFLICT(name, lane) DO UPDATE SET at=excluded.at",
+                items,
+            )
+        self._piece_buf.clear()
+        self._piece_updates = 0
+        self._piece_flushed = time.monotonic()
 
     def forget_pieces(self, names: list[str]) -> None:
+        drop = set(names)
+        for key in [k for k in self._piece_buf if k[0] in drop]:
+            del self._piece_buf[key]
         with self.db:
             self.db.executemany("DELETE FROM pieces WHERE name=?", [(n,) for n in names])
 
@@ -905,11 +935,19 @@ async def both(client, ledger: Ledger, chats, source: dict | None = None, copy: 
                changed=(), places=()) -> tuple[dict, dict]:  # fmt: skip
     """The source and the copy, whole. Of what was read a moment ago only what has changed since is asked for again."""
     here, there, _ = chats
+    if source is None and copy is None:
+        return await asyncio.gather(
+            lookup.every_id(client, here, at_least=ledger.newest),
+            lookup.every_id(client, there, at_least=max(ledger.pairs().values(), default=0)),
+        )
     if source is None:
         source = await lookup.every_id(client, here, at_least=ledger.newest)
     if copy is None:
         return source, await lookup.every_id(client, there, at_least=max(ledger.pairs().values(), default=0))
-    return await lookup.renewed(client, here, source, changed), await lookup.renewed(client, there, copy, places)
+    return await asyncio.gather(
+        lookup.renewed(client, here, source, changed),
+        lookup.renewed(client, there, copy, places),
+    )
 
 
 async def catch_up(client, ledger: Ledger) -> bool:

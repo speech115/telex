@@ -1,18 +1,21 @@
 import asyncio
 import base64
+import bisect
 import contextlib
 import copy
 import hashlib
-import io
 import itertools
 import json
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import sys
+import threading
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -23,14 +26,18 @@ from telethon import TelegramClient, errors, events, utils
 from telethon._updates import MessageBox
 from telethon._updates.messagebox import ENTRY_ACCOUNT
 from telethon.network import ConnectionTcpFull
+from telethon.sessions import SQLiteSession
 from telethon.tl import custom, functions, types
 
 from . import api, call
 from .memory import PICTURE, ROW_BITS, ROW_OF_PLACE, Memory, first_place
 from .view import CLOSED, brief, sort
 
-SCHEMA = """
-PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=20000;
+_WIN = os.name == "nt"
+SCHEMA = f"""
+PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint={1000 if _WIN else 4000};
+PRAGMA journal_size_limit={16 << 20 if _WIN else 32 << 20}; PRAGMA busy_timeout=5000; PRAGMA cache_size=-8192;
+PRAGMA temp_store=MEMORY;
 CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, peer_id INTEGER,
   message_id INTEGER, date TEXT, from_id INTEGER, text TEXT, edited_at TEXT,
   deleted_at TEXT, payload TEXT, seq INTEGER, came INTEGER, UNIQUE(peer_id, message_id));
@@ -54,15 +61,141 @@ PIECE, LANES = 512 * 1024, 4
 AT_ONCE = 2 * LANES  # pieces of files that one account asks for, or sends, at a time, whoever wants them
 BIG = 10 * 1024 * 1024  # above it only saveBigFilePart is taken: https://core.telegram.org/api/files#uploading-files
 STUBBORN = 5
-WAITS = errors.FloodWaitError | errors.FloodPremiumWaitError
+WAITS = (errors.FloodWaitError, errors.FloodPremiumWaitError)
 ALL_CHATS = 0
 FILES = Path(call.STATE) / "files"
 KEPT = Path(call.STATE) / "attachments"
+_ASCII_NORM = str.maketrans({chr(c): (chr(c).lower() if chr(c).isalnum() else " ") for c in range(128)})
+_NONWORD = re.compile(r"[\W_]+")
+
+
+class Broadcaster:
+    """Lock-free generation-counter event broadcaster (0 allocs uncontended, cancel-safe)."""
+
+    __slots__ = ("gen", "_event", "_waiting")
+
+    def __init__(self) -> None:
+        self.gen = 0
+        self._event: asyncio.Event | None = None
+        self._waiting = 0
+
+    def notify(self) -> None:
+        self.gen += 1
+        if self._waiting and self._event is not None:
+            ev, self._event = self._event, None
+            ev.set()
+
+    async def wait(self, seen: int, timeout: float | None = None) -> int:
+        if self.gen != seen:
+            return self.gen
+        ev = self._event
+        if ev is None:
+            ev = self._event = asyncio.Event()
+        self._waiting += 1
+        try:
+            if timeout is None:
+                await ev.wait()
+            else:
+                try:
+                    async with asyncio.timeout(timeout):
+                        await ev.wait()
+                except TimeoutError:
+                    pass
+        finally:
+            self._waiting -= 1
+            if self._waiting == 0 and self._event is ev and ev.is_set():
+                self._event = None
+        return self.gen
+
+
+class CachedSQLiteSession(SQLiteSession):
+    """WAL-backed SQLiteSession with RAM entity mirror + dirty-set flush and sync write-through for auth/DC."""
+
+    def __init__(self, session_id=None):
+        self._by_id: dict[int, tuple] = {}
+        self._by_user: dict[str, tuple] = {}
+        self._by_phone: dict[str, tuple] = {}
+        self._dirty: dict[int, tuple] = {}
+        super().__init__(session_id)
+        if self._conn is not None:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.execute("PRAGMA busy_timeout=5000")
+            self._conn.execute("PRAGMA cache_size=-8192")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_entities_username ON entities(username)")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_entities_phone ON entities(phone)")
+            self._conn.commit()
+            for row in self._conn.execute("SELECT id, hash, username, phone, name, date FROM entities"):
+                self._cache_row(row)
+
+    def _cache_row(self, row: tuple) -> None:
+        eid, ehash, username, phone, name, date = row
+        self._by_id[eid] = (eid, ehash)
+        if username:
+            self._by_user[username.lower()] = (eid, ehash)
+        if phone:
+            self._by_phone[str(phone)] = (eid, ehash)
+
+    def process_entities(self, tlo) -> None:
+        rows = self._entities_to_rows(tlo)
+        if not rows:
+            return
+        now = int(time.time())
+        for row in rows:
+            full = (*row, now)
+            self._cache_row(full)
+            self._dirty[row[0]] = full
+        if len(self._dirty) >= 64:
+            self._flush_entities()
+
+    def _flush_entities(self) -> None:
+        if not self._dirty or self._conn is None:
+            return
+        rows = list(self._dirty.values())
+        self._dirty.clear()
+        c = self._conn.cursor()
+        try:
+            c.executemany("INSERT OR REPLACE INTO entities VALUES (?,?,?,?,?,?)", rows)
+            self._conn.commit()
+        finally:
+            c.close()
+
+    def get_entity_rows_by_phone(self, phone):
+        return self._by_phone.get(str(phone))
+
+    def get_entity_rows_by_username(self, username):
+        if not username:
+            return None
+        return self._by_user.get(username.lower())
+
+    def get_entity_rows_by_id(self, id, exact=True):
+        if exact:
+            return self._by_id.get(id)
+        for cand in (utils.get_peer_id(types.PeerUser(id)), utils.get_peer_id(types.PeerChat(id)),
+                     utils.get_peer_id(types.PeerChannel(id))):
+            if row := self._by_id.get(cand):
+                return row
+        return None
+
+    def _update_session_table(self) -> None:
+        super()._update_session_table()
+        if self._conn is not None:
+            self._conn.commit()
+
+    def save(self) -> None:
+        self._flush_entities()
+        super().save()
+
+    def close(self) -> None:
+        self._flush_entities()
+        super().close()
 
 
 def norm(text: str) -> str:
+    if text.isascii():
+        return " ".join(text.translate(_ASCII_NORM).split())
     whole = unicodedata.normalize("NFC", text)  # an accent written as a sign of its own is not a gap
-    return re.sub(r"[\W_]+", " ", whole.casefold().replace("ё", "е")).strip()
+    return _NONWORD.sub(" ", whole.casefold().replace("ё", "е")).strip()
 
 
 def same(asked: str, name: str) -> bool:
@@ -92,6 +225,22 @@ class Line(ConnectionTcpFull):
         await asyncio.sleep(self.PAUSES[mine.quick])
         mine.dialled = time.monotonic()
         await super().connect(timeout, ssl)
+        writer = getattr(self, "_writer", None)
+        sock = writer.get_extra_info("socket") if writer else None
+        if sock is not None and sock.family in (socket.AF_INET, socket.AF_INET6):
+            for level, opt, val in (
+                (socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),
+                (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),
+                (socket.IPPROTO_TCP, getattr(socket, "TCP_KEEPIDLE", None), 30),
+                (socket.IPPROTO_TCP, getattr(socket, "TCP_KEEPALIVE", None), 30),
+                (socket.IPPROTO_TCP, getattr(socket, "TCP_KEEPINTVL", None), 10),
+                (socket.IPPROTO_TCP, getattr(socket, "TCP_KEEPCNT", None), 3),
+                (socket.IPPROTO_TCP, getattr(socket, "TCP_USER_TIMEOUT", None), 59_000),
+                (socket.IPPROTO_TCP, getattr(socket, "TCP_NOTSENT_LOWAT", None), 65_536),
+            ):
+                if opt is not None:
+                    with contextlib.suppress(OSError):
+                        sock.setsockopt(level, opt, val)
 
 
 class News(MessageBox):
@@ -146,14 +295,64 @@ class Log(Memory):
         self.db = sqlite3.connect(path, uri=True)
         self.path = "" if str(path) == ":memory:" else Path(path).resolve().as_uri()
         self.counting = asyncio.Lock()
+        self.changed = Broadcaster()
+        self._ro_pool: ThreadPoolExecutor | None = None
+        self._ro_local = threading.local()
+        self._ro_shrink_gen = 0
         self.db.executescript(SCHEMA)
         self.prepare(norm)
+
+    def _ro_conn(self) -> sqlite3.Connection:
+        conn = getattr(self._ro_local, "db", None)
+        if conn is None:
+            conn = sqlite3.connect(f"{self.path}?mode=ro", uri=True, autocommit=True, cached_statements=256)
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("PRAGMA cache_size=-16384")
+            conn.execute("PRAGMA temp_store=MEMORY")
+            conn.execute("PRAGMA busy_timeout=5000")
+            self._ro_local.db = conn
+            self._ro_local.shrink_gen = self._ro_shrink_gen
+        elif getattr(self._ro_local, "shrink_gen", 0) != self._ro_shrink_gen:
+            with contextlib.suppress(sqlite3.Error):
+                conn.execute("PRAGMA shrink_memory")
+            self._ro_local.shrink_gen = self._ro_shrink_gen
+        return conn
+
+    def _pool(self) -> ThreadPoolExecutor:
+        if self._ro_pool is None:
+            self._ro_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="telex-ro")
+        return self._ro_pool
+
+    def shrink(self) -> None:
+        self._ro_shrink_gen += 1
+        with contextlib.suppress(sqlite3.Error):
+            self.db.execute("PRAGMA shrink_memory")
+
+    def close_pool(self) -> None:
+        if self._ro_pool is not None:
+            pool, self._ro_pool = self._ro_pool, None
+            pool.shutdown(wait=True)
+
+    def close(self) -> None:
+        self.close_pool()
+        self.db.close()
 
     def add(self, rows: list[dict], *, asked: bool = False, live: bool = False) -> None:
         with self.db:
             self.put(rows, asked=asked, live=live)
             if live:
                 [self.grown(m["chat_id"], m["id"]) for m in rows]
+        if rows:
+            self.changed.notify()
+
+    def page(self, chat: int, rows: list[dict], low: int, high: int, *, asked: bool = False) -> None:
+        super().page(chat, rows, low, high, asked=asked)
+        if rows:
+            self.changed.notify()
+
+    def pictured(self, version: tuple[int, int, str | None], name: str, read: tuple[str, str] | None = None) -> None:
+        super().pictured(version, name, read)
+        self.changed.notify()
 
     def put(self, rows: list[dict], *, asked: bool = False, live: bool = False) -> None:
         touched = []
@@ -180,9 +379,11 @@ class Log(Memory):
                     self.db.execute("DELETE FROM pictures WHERE peer_id=? AND message_id=?", key)
                 if reworded or old[2] != m.get("edited"):
                     self.bump(old[:1], quiet=millis(m.get("edited") or m["date"]) < self.begun)
-                before = json.loads(old[3])
-                if reworded or old[2] != m.get("edited") or any(before.get(k) != m.get(k) for k in ("media", "media_kind")):
-                    touched.append(old[0])  # new views and reactions are nothing to look for
+                    touched.append(old[0])
+                else:
+                    before = json.loads(old[3])
+                    if any(before.get(k) != m.get(k) for k in ("media", "media_kind")):
+                        touched.append(old[0])  # new views and reactions are nothing to look for
             if m.get("media") in SPOKEN:
                 self.db.execute("INSERT OR IGNORE INTO transcripts(peer_id, message_id, status, attempts, updated_at, "
                                 "media_kind, media_attempts, media_status) "
@@ -191,32 +392,39 @@ class Log(Memory):
                     self.db.execute("UPDATE transcripts SET media_status='asked' WHERE peer_id=? AND message_id=?", key)
         self.index(touched)
 
+    def _fts_segments(self) -> int:
+        return self.db.execute("SELECT count(DISTINCT segid) FROM word_index_idx").fetchone()[0]
+
     async def tidy(self) -> None:
         """The word index grows by pieces that have to be joined, and what is written has to be carried from the journal to
         the file. SQLite does both inside of a write, while everybody waits: here it is done after it and little by little."""
         for step in itertools.count(1):
-            before = self.db.total_changes
             if self.pieces:
-                with self.db:
-                    self.db.execute("INSERT INTO word_index(word_index, rank) VALUES('merge', 64)")
-                self.pieces = self.db.total_changes - before > 1
-                await asyncio.sleep(0.02)
+                if self._fts_segments() <= 1:
+                    self.pieces = False
+                else:
+                    before = self.db.total_changes
+                    with self.db:
+                        self.db.execute("INSERT INTO word_index(word_index, rank) VALUES('merge', 64)")
+                    self.pieces = self.db.total_changes - before > 1 and self._fts_segments() > 1
+                    await asyncio.sleep(0.02)
             if self.path and self.carried != self.db.total_changes and (not self.pieces or step % 64 == 0):
                 self.carried = self.db.total_changes
-                await asyncio.to_thread(self._carry)
+                self._carry()
             if not self.pieces:
                 break
 
     def _carry(self) -> None:
-        with contextlib.closing(sqlite3.connect(self.path, uri=True)) as line:
-            line.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+        # Single-writer PASSIVE checkpoint on self.db avoids opening a 2nd RW connection (SQLite <3.51.3 WAL-reset race).
+        if self.db.in_transaction:
+            self.db.commit()
+        self.db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
 
     async def keep(self) -> None:
         while True:
-            for _ in range(30):
-                await asyncio.sleep(1)
-                if self.pieces:
-                    break
+            seen = self.changed.gen
+            if not self.pieces:
+                await self.changed.wait(seen, timeout=30.0)
             try:
                 await self.tidy()
             except sqlite3.OperationalError as e:
@@ -300,6 +508,7 @@ class Log(Memory):
                 (text, model, *key),
             )
             self.found_out(key)
+        self.changed.notify()
 
     def found_out(self, key: tuple[int, int]) -> None:
         ids = self.db.execute("SELECT id FROM messages WHERE peer_id=? AND message_id=?", key).fetchone() or ()
@@ -327,6 +536,8 @@ class Log(Memory):
                 self.bump(found, quiet=quiet)
                 if not found:
                     self.db.execute("INSERT OR IGNORE INTO tombstones VALUES(?,?,datetime('now'))", (chat_id or 0, i))
+        if ids:
+            self.changed.notify()
 
     def voiced(self, rows: list[dict]) -> list[dict]:
         media = [m for m in rows if m.get("media")]
@@ -445,28 +656,44 @@ class Log(Memory):
         every other command would wait for it. One at a time, so that they do not fight for the disk."""
         if not self.path:
             return self.db.execute(question, values).fetchall()
-        left = False
+        left, gate, active = False, threading.Lock(), [None]
 
         def ask() -> list[tuple]:
-            with contextlib.closing(sqlite3.connect(f"{self.path}?mode=ro", uri=True)) as line:
-                line.set_progress_handler(lambda: left, 10_000)  # interrupt() would miss a question not begun yet
-                try:
-                    return line.execute(question, values).fetchall()
-                except sqlite3.OperationalError:
-                    if left:
-                        return []
-                    raise
+            line = self._ro_conn()
+            with gate:
+                if left:
+                    return []
+                active[0] = line
+            try:
+                with contextlib.closing(line.execute(question, values)) as cur:
+                    return cur.fetchall()
+            except sqlite3.OperationalError:
+                if left:
+                    return []
+                raise
+            finally:
+                with gate:
+                    active[0] = None
 
         async with self.counting:
-            work = asyncio.create_task(asyncio.to_thread(ask))
+            loop = asyncio.get_running_loop()
+            work = asyncio.ensure_future(loop.run_in_executor(self._pool(), ask))
             try:
                 return await asyncio.shield(work)
             finally:
-                left = True
-                await asyncio.wait({work})
+                with gate:
+                    left = True
+                    if active[0] is not None:
+                        active[0].interrupt()
+                while not work.done():
+                    with gate:
+                        if active[0] is not None:
+                            active[0].interrupt()
+                    await asyncio.wait({work}, timeout=0.002)
 
     def held(self) -> int:
-        return self.db.execute("SELECT count(*) FROM messages").fetchone()[0]
+        found = self.fact("messages_count")
+        return found if found is not None else self.db.execute("SELECT count(*) FROM messages").fetchone()[0]
 
     async def apart(self, many: int, name: str, *args):
         """What a method that only reads the log says. A long answer comes from a thread and a line of its own,
@@ -478,12 +705,11 @@ class Log(Memory):
             return getattr(self, name)(*args)
 
         def ask():
-            with contextlib.closing(sqlite3.connect(f"{self.path}?mode=ro", uri=True)) as line:
-                twin = copy.copy(self)
-                twin.db = line
-                return getattr(twin, name)(*args)
+            twin = copy.copy(self)
+            twin.db = self._ro_conn()
+            return getattr(twin, name)(*args)
 
-        return await asyncio.to_thread(ask)
+        return await asyncio.get_running_loop().run_in_executor(self._pool(), ask)
 
     async def counts(self, query: str, chat_id: int | None, sender: int | None = None,
                      since: str = "", until: str = "", kind: str = "") -> list[tuple[int, int | None, str, int, int]]:  # fmt: skip
@@ -586,6 +812,7 @@ DEVICE = {"device_model": "Telex", "system_version": {"darwin": "macOS", "win32"
 class Account(TelegramClient):
     def __init__(self, alias, session, api_id, api_hash, log: Log, **extra):
         extra.setdefault("flood_sleep_threshold", 0)
+        extra.setdefault("entity_cache_limit", 50_000)
         super().__init__(session, api_id, api_hash, catch_up=True, raise_last_call_error=True,
                          connection=Line.of_one(), **DEVICE, **extra)
         self._message_box = News(self._log["messagebox"])
@@ -597,6 +824,7 @@ class Account(TelegramClient):
         self.mending = asyncio.Lock()
         self.sending = asyncio.Semaphore(AT_ONCE)
         self.busy, self.quiet = 0, 0.0
+        self._activity = Broadcaster()
         self.crowds: set[int] = set()
         self.alias, self.log = alias, log
         self.names: dict[int, tuple[str, str]] = {}
@@ -612,6 +840,9 @@ class Account(TelegramClient):
         self.breaks = 0
         self.named_at, self.looked_at, self.naming = 0.0, 0.0, asyncio.Lock()
         self.held: dict[str, tuple[float, object]] = {}
+        self._learn_gen = 0
+        self._name_idx: tuple | None = None
+        self._deletions = 0
         self.pace = asyncio.Semaphore(AT_ONCE)
         self.add_event_handler(self._seen, events.NewMessage())
         self.add_event_handler(self._seen, events.MessageEdited())
@@ -632,8 +863,10 @@ class Account(TelegramClient):
         self._tries = tries
 
     def _iter_download(self, *args, **kwargs):
-        parts = super()._iter_download(*args, **kwargs)
         wrap = VOICE_PARTS.get()
+        if wrap and "request_size" not in kwargs:
+            kwargs["request_size"] = PIECE
+        parts = super()._iter_download(*args, **kwargs)
         return wrap(parts) if wrap else parts
 
     async def _call(self, sender, request, ordered=False, flood_sleep_threshold=None):
@@ -644,6 +877,8 @@ class Account(TelegramClient):
             return await self._patiently(sender, request, ordered, flood_sleep_threshold)
         finally:
             self.busy, self.quiet = self.busy - 1, time.monotonic()
+            if self.busy == 0:
+                self._activity.notify()
 
     async def _patiently(self, sender, request, ordered, flood_sleep_threshold):
         trail = WIRE.get()
@@ -897,6 +1132,7 @@ class Account(TelegramClient):
         self.gone(event.deleted_ids, event.chat_id)
 
     def gone(self, ids: list[int], chat_id: int | None) -> None:
+        self._deletions = getattr(self, "_deletions", 0) + 1
         self.log.deleted(ids, chat_id)
         gone = set(ids) if not chat_id else ()
         for peer, (_, last, _) in self.latest.items():
@@ -1020,6 +1256,7 @@ class Account(TelegramClient):
             self.usernames.pop(marked, None)
             if marked in self.names:
                 self.former[marked] = self.names.pop(marked)
+                self._learn_gen += 1
             return
         name = utils.get_display_name(entity)
         if name and entity.id != api.SERVICE_PEER:
@@ -1027,16 +1264,52 @@ class Account(TelegramClient):
             self.kinds[marked] = sort(entity)
             if getattr(entity, "username", None) or (getattr(entity, "participants_count", 0) or 0) > CROWD:
                 self.crowds.add(marked)
-            self.names[marked] = (norm(name), name)
+            pair = (norm(name), name)
+            if self.names.get(marked) != pair:
+                self.names[marked] = pair
+                self._learn_gen += 1
             self.former.pop(marked, None)
             if getattr(entity, "username", None):
                 self.usernames[marked] = entity.username.lower()
             elif not getattr(entity, "min", False):
                 self.usernames.pop(marked, None)
 
+    def _word_index(self):
+        ver = (len(self.names), self._learn_gen)
+        if self._name_idx is not None and self._name_idx[0] == ver:
+            return self._name_idx[1:]
+        by_norm: dict[str, list[int]] = {}
+        by_word: dict[str, set[int]] = {}
+        for pid, (n, _) in self.names.items():
+            by_norm.setdefault(n, []).append(pid)
+            for w in n.split():
+                by_word.setdefault(w, set()).add(pid)
+        sorted_words = sorted(by_word)
+        self._name_idx = (ver, by_norm, sorted_words, by_word)
+        return by_norm, sorted_words, by_word
+
     def candidates(self, ref: str) -> list[int]:
         if not (want := norm(ref)):
             return [i for i, (_, name) in self.names.items() if ref.strip() == name.strip() != ""]
+        if len(self.names) >= 128:
+            by_norm, sorted_words, by_word = self._word_index()
+            if exact := by_norm.get(want):
+                return list(exact)
+            sets = []
+            for w in want.split():
+                lo = bisect.bisect_left(sorted_words, w)
+                hi = bisect.bisect_left(sorted_words, w + "\U0010ffff")
+                if lo == hi:
+                    return []
+                hit: set[int] = set()
+                for idx in range(lo, hi):
+                    hit |= by_word[sorted_words[idx]]
+                sets.append(hit)
+            sets.sort(key=len)
+            found = sets[0]
+            for s in sets[1:]:
+                found = found & s
+            return list(found)
         exact = [i for i, (n, _) in self.names.items() if n == want]
         words = want.split()
         return exact or [i for i, (n, _) in self.names.items() if all(any(p.startswith(w) for p in n.split()) for w in words)]
@@ -1108,15 +1381,26 @@ class Account(TelegramClient):
             raise ValueError(f"another chat has the number {marked}")
         return entity
 
+    def _remember_held(self, key: str, peer) -> None:
+        now = time.monotonic()
+        self.held.pop(key, None)
+        self.held[key] = (now, peer)
+        if len(self.held) > 1024:
+            cutoff = now - HELD
+            self.held = {k: v for k, v in self.held.items() if v[0] >= cutoff}
+            while len(self.held) > 1024:
+                self.held.pop(next(iter(self.held)))
+
     async def holder(self, address: str):
         """Who has this @name or phone now. Both change hands, so the one who had it when last seen
         is looked at first: that is cheap, and Telegram limits how often a name may be looked up.
         Reading asks once in some minutes, a change asks each time."""
-        seen, peer = self.held.get(address.lower(), (-HELD, None))
+        key = address.lower()
+        seen, peer = self.held.get(key, (-HELD, None))
         if ERRAND.get() is Errand.READ and time.monotonic() - seen < HELD:
             return peer
         peer = await self._holder(address)
-        self.held[address.lower()] = time.monotonic(), peer
+        self._remember_held(key, peer)
         return peer
 
     async def _holder(self, address: str):
@@ -1192,19 +1476,52 @@ class Account(TelegramClient):
         return rows, had + len(rows) < (found.total or 0)
 
     async def _pages(self, peer, limit: int, had: int, offset_id: int) -> tuple[list, bool]:
-        """Every next page is counted from the last message of the first one, so none waits for the one before it.
-        If something is deleted meanwhile, that count shifts and a message would be lost: the total each page brings tells."""
+        """The older pages go side by side, each by offset from the first page's tail.
+        Tail `messages.Messages` (where `p.total == len(p)`) and new arrivals above the anchor do not
+        invalidate already-fetched pages; deletions or seam inversions fall back to sequential."""
         rows = await self.get_messages(peer, PAGE, offset_id=offset_id)
         lanes, total = asyncio.Semaphore(LANES), rows.total or 0
-
-        async def page(skipped: int) -> list:
-            async with lanes:
-                return await self.get_messages(peer, PAGE, offset_id=rows[-1].id, add_offset=skipped)
-
         if (left := min(limit, total - had) - len(rows)) > 0 and rows:
-            pages = await together([page(n) for n in range(0, left, PAGE)])
-            if {page.total for page in pages} == {total}:
-                rows += itertools.chain(*pages)
+            anchor, dels = rows[-1].id, getattr(self, "_deletions", 0)
+            slices = [(n, min(PAGE, left - n)) for n in range(0, left, PAGE)]
+
+            async def page(skipped: int, want: int) -> list:
+                async with lanes:
+                    return await self.get_messages(peer, want, offset_id=anchor, add_offset=skipped)
+
+            pages = await together([page(n, want) for n, want in slices])
+            prev, joined, intact, ended, max_total = anchor, [], getattr(self, "_deletions", 0) == dels, False, total
+            for p, (_, want) in zip(pages, slices, strict=True):
+                if not intact:
+                    break
+                p_total = p.total or 0
+                is_tail = len(p) < want and p_total == len(p)
+                if not is_tail and (p_total < total or (offset_id and p_total != total)):
+                    intact = False
+                    break
+                if not is_tail and p_total > max_total:
+                    max_total = p_total
+                if not p:
+                    ended = True
+                elif ended or p[0].id >= prev:
+                    intact = False
+                    break
+                else:
+                    joined.extend(p)
+                    prev = p[-1].id
+                    if len(p) < want:
+                        ended = True
+            if intact:
+                rows = [*rows, *joined]
+                if not offset_id and max_total > total:
+                    delta = max_total - total
+                    if delta <= PAGE:
+                        newer = [m for m in await self.get_messages(peer, delta) if m.id > rows[0].id]
+                        rows = [*newer, *rows]
+                        total = max_total
+                    else:
+                        rows = await self.get_messages(peer, limit, offset_id=offset_id)
+                        total = rows.total or 0
             else:
                 rows = await self.get_messages(peer, limit, offset_id=offset_id)
                 total = rows.total or 0
@@ -1314,38 +1631,70 @@ class Account(TelegramClient):
                 media.id, media.access_hash, media.file_reference, getattr(size, "type", ""))  # fmt: skip
         else:
             total, location = getattr(media, "size", 0), media
-        with path.open("wb") as sink:
-            async def lane(at: int) -> int:
-                got = 0
-                pieces = self.iter_download(location, offset=at, stride=LANES * PIECE,
-                                            request_size=PIECE, dc_id=media.dc_id)  # fmt: skip
-                try:
-                    ahead = aiter(pieces)
-                    while True:
-                        async with self.pace:
-                            piece = await anext(ahead, None)
-                        if piece is None:
-                            break
-                        sink.seek(at), sink.write(piece)  # Windows has no pwrite
-                        got, at = got + len(piece), at + LANES * PIECE
-                        if at >= total:
-                            break
-                finally:
-                    await pieces.close()
-                return got
+        part_path = path.with_name(path.name + ".part")
+        reorder_cap = 4 * 1024 * 1024
+        try:
+            with part_path.open("wb") as sink:
+                pending: dict[int, bytes] = {}
+                next_write = 0
+                write_lock = asyncio.Lock()
+                advanced = asyncio.Event()
 
-            try:
-                async with asyncio.TaskGroup() as group:
-                    lanes = [group.create_task(lane(at))
-                             for at in range(0, min(total, LANES * PIECE), PIECE)]  # fmt: skip
-                if total and sum(t.result() for t in lanes) == total:
-                    return
-            except* errors.FloodWaitError as e:
-                raise e.exceptions[0] from None
-            except* Exception as e:  # noqa: BLE001
-                print(f"fetch: {type(e.exceptions[0]).__name__}, the slow way", file=sys.stderr)
-            sink.seek(0), sink.truncate()
-            await self.download_media(m, sink)
+                async def flush_contiguous() -> None:
+                    nonlocal next_write
+                    async with write_lock:
+                        while next_write in pending:
+                            chunk = pending.pop(next_write)
+                            next_write += len(chunk)
+                            await asyncio.to_thread(sink.write, chunk)
+                            advanced.set()
+
+                async def lane(at: int) -> int:
+                    got = 0
+                    pieces = self.iter_download(location, offset=at, stride=LANES * PIECE,
+                                                request_size=PIECE, dc_id=media.dc_id)  # fmt: skip
+                    try:
+                        ahead = aiter(pieces)
+                        while True:
+                            while at > next_write and at - next_write >= reorder_cap:
+                                advanced.clear()
+                                if at - next_write >= reorder_cap:
+                                    await advanced.wait()
+                            async with self.pace:
+                                piece = await anext(ahead, None)
+                            if piece is None:
+                                break
+                            pending[at] = piece
+                            if next_write in pending:
+                                await flush_contiguous()
+                            got, at = got + len(piece), at + LANES * PIECE
+                            if at >= total:
+                                break
+                    finally:
+                        await pieces.close()
+                    return got
+
+                done_fast = False
+                try:
+                    async with asyncio.TaskGroup() as group:
+                        lanes = [group.create_task(lane(at))
+                                 for at in range(0, min(total, LANES * PIECE), PIECE)]  # fmt: skip
+                    if pending:
+                        await flush_contiguous()
+                    if total and sum(t.result() for t in lanes) == total and not pending:
+                        done_fast = True
+                except* WAITS as e:
+                    raise e.exceptions[0] from None
+                except* Exception as e:  # noqa: BLE001
+                    print(f"fetch: {type(e.exceptions[0]).__name__}, the slow way", file=sys.stderr)
+                if not done_fast:
+                    sink.seek(0)
+                    sink.truncate()
+                    await self.download_media(m, sink)
+            part_path.replace(path)
+        except BaseException:
+            part_path.unlink(missing_ok=True)
+            raise
 
     async def invoke(self, name: str, args: dict, *, write: bool):
         request = await api.build(self, api.allowed(name, write=write), args)
@@ -1362,7 +1711,10 @@ class Account(TelegramClient):
                 return file
             _, media, _ = await self._file_to_media(file, nosound_video=True)
             kept = await self(functions.messages.UploadMediaRequest(peer, media))
-            return utils.get_input_media(getattr(kept, "photo", None) or kept.document)
+            item = getattr(kept, "photo", None) or getattr(kept, "document", None)
+            if item is None:
+                raise api.Refused(f"Telegram returned no media for {source.get('name', 'file')}")
+            return utils.get_input_media(item)
 
         return await together([ready(f) for f in files])
 
@@ -1380,32 +1732,54 @@ class Account(TelegramClient):
 
     async def sent_up(self, data: bytes | str, name: str) -> types.TypeInputFile:
         """Telethon sends one piece at a time, and gives the whole file up when one of them is lost."""
-        with io.BytesIO(data) if isinstance(data, bytes) else open(data, "rb", buffering=0) as source:
-            state = lambda: None if isinstance(data, bytes) else os.fstat(source.fileno())
-            before = state()
-            size = before.st_size if before else len(data)
-            number, parts, big = secrets.randbits(63), -(-size // PIECE), size > BIG
-            whole = None if big else await asyncio.to_thread(checksum, source)  # Telegram asks it of small ones
+        in_memory = isinstance(data, bytes)
+        with contextlib.nullcontext() if in_memory else open(data, "rb") as source:
+            before = None if in_memory else os.fstat(source.fileno())
+            size = len(data) if in_memory else before.st_size
+            number, parts, big = secrets.randbits(63), max(1, -(-size // PIECE)), size > BIG
+            whole = None if big else await asyncio.to_thread(checksum, data)  # Telegram asks it of small ones
+            fd = None if in_memory else source.fileno()
+            io_lock = threading.Lock()
+            use_pread = not in_memory and hasattr(os, "pread")
+
+            def read_piece(offset: int) -> bytes:
+                if in_memory:
+                    return data[offset : offset + PIECE]
+                if use_pread:
+                    return _pread_all(fd, PIECE, offset)
+                with io_lock:
+                    source.seek(offset)
+                    return _read_exact(source, PIECE)
+
+            width = min(LANES, parts)
+            first_wave = ([read_piece(n * PIECE) for n in range(width)] if in_memory
+                          else await asyncio.to_thread(lambda: [read_piece(n * PIECE) for n in range(width)]))
 
             async def lane(first: int) -> None:
                 ERRAND.set(Errand.READ)  # a piece that is sent twice is still one piece
                 for at in range(first, parts, LANES):
-                    async with self.sending:
-                        source.seek(at * PIECE)
-                        piece = source.read(PIECE)
-                        await self._insist(functions.upload.SaveBigFilePartRequest(number, at, parts, piece) if big
-                                           else functions.upload.SaveFilePartRequest(number, at, piece))  # fmt: skip
+                    if at < width:
+                        piece, first_wave[at] = first_wave[at], b""
+                    else:
+                        piece = read_piece(at * PIECE) if in_memory else await asyncio.to_thread(read_piece, at * PIECE)
+                    req = (functions.upload.SaveBigFilePartRequest(number, at, parts, piece) if big
+                           else functions.upload.SaveFilePartRequest(number, at, piece))  # fmt: skip
+                    await self._insist(req, self.sending)
 
-            await together([lane(n) for n in range(LANES)])
-            after = state()
+            await together([lane(n) for n in range(width)])
+            after = None if in_memory else os.fstat(fd)
         if before and (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise api.Refused(f"{name} changed while it was read: nothing was sent")
         return types.InputFileBig(number, parts, name) if big else custom.InputSizedFile(number, parts, name, whole, size)
 
-    async def _insist(self, request) -> None:
+    async def _insist(self, request, permit: asyncio.Semaphore | None = None) -> None:
         for left in reversed(range(STUBBORN)):
             try:
-                await self(request)
+                if permit is None:
+                    await self(request)
+                else:
+                    async with permit:
+                        await self(request)
                 return
             except (TimeoutError, ConnectionError, errors.ServerError, errors.TimedOutError):
                 if not left:
@@ -1424,8 +1798,42 @@ async def together(works: list) -> list:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def checksum(source):
-    return hashlib.md5(source.read(), usedforsecurity=False)
+def _pread_all(fd: int, size: int, offset: int) -> bytes:
+    chunks = []
+    got = 0
+    while got < size:
+        chunk = os.pread(fd, size - got, offset + got)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        got += len(chunk)
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
+def _pwrite_all(fd: int, data: bytes, offset: int) -> None:
+    view = memoryview(data)
+    done = 0
+    while done < len(view):
+        done += os.pwrite(fd, view[done:], offset + done)
+
+
+def _read_exact(source, size: int) -> bytes:
+    chunks = []
+    got = 0
+    while got < size:
+        chunk = source.read(size - got)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        got += len(chunk)
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
+def checksum(source: bytes | str):
+    if isinstance(source, bytes):
+        return hashlib.md5(source, usedforsecurity=False)
+    with open(source, "rb") as f:
+        return hashlib.file_digest(f, lambda: hashlib.md5(usedforsecurity=False))
 
 
 def weight(size) -> int:

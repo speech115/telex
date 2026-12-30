@@ -85,6 +85,7 @@ def reader(account: tg.Account) -> tg.TelegramClient:
     )
     client.pause, client.pages = 1, PACES.setdefault(account, Pace())
     if isinstance(account.session, SQLiteSession):
+        account.session.save()
         rows = account.session._cursor().execute("SELECT id, hash, username, phone, name FROM entities")
         key._entities.update(rows)
     return client

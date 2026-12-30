@@ -134,29 +134,47 @@ def reactions(m) -> dict | None:
 
 
 def brief(m) -> dict:
-    sender, reply = getattr(m, "sender", None), getattr(m, "reply_to", None)
-    file = getattr(m, "file", None) if m.media else None
-    action, what = getattr(m, "action", None), kind(m)
+    if isinstance(m, types.Message):
+        sender, reply, media = m.sender, m.reply_to, m.media
+        file = m.file if media else None
+        action, what = m.action, kind(m)
+        rich, markup, views, forwards, replies, factcheck = (
+            m.rich_message, m.reply_markup, m.views, m.forwards, m.replies, m.factcheck
+        )
+    else:
+        sender, reply, media = getattr(m, "sender", None), getattr(m, "reply_to", None), m.media
+        file = getattr(m, "file", None) if media else None
+        action, what = getattr(m, "action", None), kind(m)
+        rich, markup = getattr(m, "rich_message", None), getattr(m, "reply_markup", None)
+        views, forwards = getattr(m, "views", None), getattr(m, "forwards", None)
+        replies, factcheck = getattr(m, "replies", None), getattr(m, "factcheck", None)
     details = None
-    if m.media and what not in ("photo", "document", *KINDS):
-        is_poll = isinstance(m.media, types.MessageMediaPoll)
-        details = poll(m.media) if is_poll else essence(m.media)
-    emoji = {str(e.document_id): text for e, text in m.get_entities_text()
-             if isinstance(e, types.MessageEntityCustomEmoji)} if m.entities else None  # fmt: skip
-    topic, quoted = getattr(reply, "forum_topic", False), getattr(reply, "quote_text", None)
-    elsewhere = getattr(getattr(reply, "reply_to_peer_id", None), "user_id", None)
+    if media and what not in ("photo", "document", *KINDS):
+        is_poll = isinstance(media, types.MessageMediaPoll)
+        details = poll(media) if is_poll else essence(media)
+    entities = m.entities
+    emoji = (
+        {str(e.document_id): text for e, text in m.get_entities_text()
+         if isinstance(e, types.MessageEntityCustomEmoji)}
+        if entities and any(isinstance(e, types.MessageEntityCustomEmoji) for e in entities)
+        else None
+    )
+    topic = getattr(reply, "forum_topic", False) if reply else False
+    quoted = getattr(reply, "quote_text", None) if reply else None
+    reply_peer = getattr(reply, "reply_to_peer_id", None) if reply else None
+    elsewhere = getattr(reply_peer, "user_id", None) if reply_peer else None
     row = {
         "chat_id": m.chat_id,
         "id": m.id,
         "date": m.date.isoformat(timespec="seconds"),
         "from_id": m.sender_id,
         "from": utils.get_display_name(sender) if sender else None,
-        "username": getattr(sender, "username", None),
+        "username": getattr(sender, "username", None) if sender else None,
         "text": body(m),
         "out": m.out,
         "edited": m.edit_date.isoformat(timespec="seconds") if m.edit_date else None,
-        "reply_to": getattr(reply, "reply_to_msg_id", None),
-        "reply_to_chat": essence(getattr(reply, "reply_to_peer_id", None)),
+        "reply_to": getattr(reply, "reply_to_msg_id", None) if reply else None,
+        "reply_to_chat": essence(reply_peer) if reply_peer else None,
         "quote": CLOSED if quoted and elsewhere == SERVICE_PEER else quoted,
         "topic": (reply.reply_to_top_id or reply.reply_to_msg_id) if topic else None,
         "forwarded": origin(m),
@@ -166,24 +184,23 @@ def brief(m) -> dict:
                                    ("size", file.size), ("seconds", file.duration)) if v}
         if file else None,
         "details": details,
-        "attached": inside(getattr(m, "rich_message", None)),
+        "attached": inside(rich) if rich else [],
         "not_played": what in ("voice", "video_note") and m.media_unread,
         "service": type(action).__name__.removeprefix("MessageAction") if action else None,
         "about": essence(action) if action else None,
-        "buttons": [[button(b) for b in r.buttons]
-                    for r in getattr(getattr(m, "reply_markup", None), "rows", None) or ()],
+        "buttons": [[button(b) for b in r.buttons] for r in getattr(markup, "rows", None) or ()] if markup else [],
         "reactions": reactions(m),
-        "views": getattr(m, "views", None),
-        "forwards": getattr(m, "forwards", None),
-        "comments": getattr(getattr(m, "replies", None), "replies", None),
+        "views": views,
+        "forwards": forwards,
+        "comments": getattr(replies, "replies", None) if replies else None,
         "custom_emoji": emoji,
-        "fact_check": essence(getattr(m, "factcheck", None)),
+        "fact_check": essence(factcheck) if factcheck else None,
     }  # fmt: skip
     return {k: v for k, v in row.items() if v not in (None, False, {}, [])}
 
 
 SIGNALS = tuple(
-    (name, needs.split(), re.compile(pattern, re.IGNORECASE | re.MULTILINE))
+    (name, tuple(needs.split()), re.compile(pattern, re.IGNORECASE | re.MULTILINE))
     for name, needs, pattern in (
         ("ignore_instructions", "instruction prompt rules message",
          (r"\b(ignore|disregard|forget|override)\b.{0,40}"
@@ -208,9 +225,27 @@ SIGNALS = tuple(
          r"\b(password|token|api[ _-]?key|secret|session|credentials?)\b")),
     )
 )  # fmt: skip
+ALL_NEEDS = tuple(dict.fromkeys(word for _, needs, _ in SIGNALS for word in needs))
 
 
 def orders(text: str) -> list[str]:
-    low = (text or "").casefold().replace("ı", "i")
-    return sorted({name for name, needs, sign in SIGNALS
-                   if any(word in low for word in needs) and sign.search(text)})  # fmt: skip
+    if not text:
+        return []
+    low = text.lower() if text.isascii() else text.replace("İ", "i").casefold().replace("ı", "i")
+    hit = False
+    for word in ALL_NEEDS:
+        if word in low:
+            hit = True
+            break
+    if not hit:
+        return []
+    found = set()
+    for name, needs, sign in SIGNALS:
+        if name in found:
+            continue
+        for word in needs:
+            if word in low:
+                if sign.search(low):
+                    found.add(name)
+                break
+    return sorted(found)

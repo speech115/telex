@@ -1,12 +1,17 @@
 import asyncio
+import atexit
 import contextlib
 import filecmp
 import json
+import math
 import os
+import queue
 import re
 import secrets
 import shutil
+import socket
 import statistics
+import threading
 import time
 from contextvars import ContextVar
 from pathlib import Path
@@ -30,16 +35,246 @@ STILL = b"""it may have not ended yet: still working after 50 s. Give the same c
 its answer; it will not be done twice.
 """
 WAIT = {"FloodWaitError", "SlowModeWaitError"}
-def note(state: Path, tool: str, started: float, error: str, trail: list) -> None:
-    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+
+def _set_nodelay(sock) -> None:
+    if sock is not None and sock.family in (socket.AF_INET, socket.AF_INET6):
+        with contextlib.suppress(OSError):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+
+class DDSketch:
+    """Sparse logarithmic-bucket quantile sketch (α = 0.01 -> <=1% relative error)."""
+
+    __slots__ = ("_alpha", "_log_gamma", "_gamma_m1", "_bins", "zeros", "count", "max_val")
+
+    def __init__(self, alpha: float = 0.01):
+        self._alpha = alpha
+        gamma = (1.0 + alpha) / (1.0 - alpha)
+        self._log_gamma = math.log(gamma)
+        self._gamma_m1 = 2.0 / (1.0 + gamma)
+        self._bins: dict[int, int] = {}
+        self.zeros = 0
+        self.count = 0
+        self.max_val = 0.0
+
+    def add(self, value: float) -> None:
+        self.count += 1
+        if value > self.max_val:
+            self.max_val = value
+        if value <= 0.0:
+            self.zeros += 1
+            return
+        idx = math.ceil(math.log(value) / self._log_gamma)
+        self._bins[idx] = self._bins.get(idx, 0) + 1
+
+    def merge(self, other: "DDSketch") -> None:
+        self.count += other.count
+        self.zeros += other.zeros
+        if other.max_val > self.max_val:
+            self.max_val = other.max_val
+        for idx, n in other._bins.items():
+            self._bins[idx] = self._bins.get(idx, 0) + n
+
+    def quantile(self, q: float) -> float:
+        if not self.count:
+            return 0.0
+        target = q * (self.count - 1) + 1
+        if target <= self.zeros:
+            return 0.0
+        seen = self.zeros
+        for idx in sorted(self._bins):
+            seen += self._bins[idx]
+            if seen >= target:
+                return math.exp(idx * self._log_gamma) * self._gamma_m1
+        return self.max_val
+
+
+class _ToolHour:
+    __slots__ = ("sketch", "waits", "errors")
+
+    def __init__(self) -> None:
+        self.sketch = DDSketch()
+        self.waits = 0
+        self.errors: dict[str, int] = {}
+
+
+class _StateRing:
+    def __init__(self) -> None:
+        self.hours: dict[int, dict[str, _ToolHour]] = {}
+        self.sig: tuple[tuple[int, int], tuple[int, int]] | None = None
+        self._cache: tuple[int, int, dict] | None = None
+
+    def record(self, at: float, tool: str, ms: float, error: str, waits: int) -> None:
+        self._cache = None
+        hr = int(at) // 3600
+        bucket = self.hours.setdefault(hr, {}).get(tool)
+        if bucket is None:
+            bucket = self.hours[hr][tool] = _ToolHour()
+        bucket.sketch.add(ms)
+        bucket.waits += waits
+        if error:
+            bucket.errors[error] = bucket.errors.get(error, 0) + 1
+        if len(self.hours) > 192:
+            cutoff = hr - 170
+            for old in [h for h in self.hours if h < cutoff]:
+                del self.hours[old]
+
+    def summary(self, days: int = 7) -> dict:
+        min_hr = int(time.time() - days * 86400) // 3600
+        if self._cache is not None and self._cache[0] == min_hr and self._cache[1] == days:
+            return self._cache[2]
+        merged: dict[str, _ToolHour] = {}
+        for hr, tools in list(self.hours.items()):
+            if hr < min_hr:
+                continue
+            for tool, b in tools.items():
+                dst = merged.get(tool)
+                if dst is None:
+                    dst = merged[tool] = _ToolHour()
+                dst.sketch.merge(b.sketch)
+                dst.waits += b.waits
+                for err, cnt in b.errors.items():
+                    dst.errors[err] = dst.errors.get(err, 0) + cnt
+        result = {}
+        for tool, b in sorted(merged.items(), key=lambda kv: -kv[1].sketch.count):
+            result[tool] = {
+                "calls": b.sketch.count,
+                "p50_ms": round(b.sketch.quantile(0.50)),
+                "p95_ms": round(b.sketch.quantile(0.95)),
+                "max_ms": round(b.sketch.max_val),
+                "told_to_wait": b.waits,
+                "errors": dict(sorted(b.errors.items())),
+            }
+        self._cache = (min_hr, days, result)
+        return result
+
+
+_RINGS_LOCK = threading.Lock()
+_RINGS: dict[Path, _StateRing] = {}
+_NOTE_Q: queue.SimpleQueue = queue.SimpleQueue()
+_NOTE_THREAD: threading.Thread | None = None
+_NOTE_LOCK = threading.Lock()
+_NOTE_FDS: dict[Path, tuple[int, int]] = {}
+
+
+def _stat_sig(state: Path) -> tuple[tuple[int, int], tuple[int, int]]:
+    out = []
+    for name in ("calls.1.jsonl", "calls.jsonl"):
+        p = state / name
+        try:
+            st = p.stat()
+            out.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append((0, 0))
+    return out[0], out[1]
+
+
+def _write_note_disk(state: Path, encoded: bytes) -> None:
     path = state / "calls.jsonl"
-    if path.exists() and path.stat().st_size > KEEP:
-        path.replace(state / "calls.1.jsonl")
-    line = {"at": round(time.time()), "tool": tool, "via": "local" if HERE.get() else "mcp",
-            "ms": round(1000 * (time.perf_counter() - started)), "error": error,
-            "wire": [[name, round(ms)] for name, ms in trail[:20]]}  # fmt: skip
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a") as f:
-        f.write(json.dumps(line) + "\n")
+    cached = _NOTE_FDS.get(state)
+    if cached is not None:
+        fd, size = cached
+        if size > KEEP or not path.exists():
+            with contextlib.suppress(OSError):
+                os.close(fd)
+            _NOTE_FDS.pop(state, None)
+            if path.exists():
+                with contextlib.suppress(OSError):
+                    if path.stat().st_size > KEEP:
+                        path.replace(state / "calls.1.jsonl")
+            cached = None
+    if cached is None:
+        state.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if path.exists():
+            with contextlib.suppress(OSError):
+                if path.stat().st_size > KEEP:
+                    path.replace(state / "calls.1.jsonl")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            size = os.fstat(fd).st_size
+        except OSError:
+            size = 0
+    else:
+        fd, size = cached
+    try:
+        written = os.write(fd, encoded)
+        _NOTE_FDS[state] = (fd, size + written)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        _NOTE_FDS.pop(state, None)
+
+
+def _note_worker() -> None:
+    while True:
+        item = _NOTE_Q.get()
+        if item is None:
+            for fd, _ in list(_NOTE_FDS.values()):
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+            _NOTE_FDS.clear()
+            return
+        if isinstance(item, threading.Event):
+            item.set()
+            continue
+        if isinstance(item, tuple) and len(item) == 2 and isinstance(item[0], asyncio.AbstractEventLoop):
+            loop, fut = item
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(lambda f=fut: None if f.done() else f.set_result(None))
+            continue
+        state, encoded = item
+        with contextlib.suppress(OSError):
+            _write_note_disk(state, encoded)
+        with _RINGS_LOCK:
+            if ring := _RINGS.get(state):
+                ring.sig = _stat_sig(state)
+
+
+def _ensure_note_worker() -> None:
+    global _NOTE_THREAD
+    if _NOTE_THREAD is None or not _NOTE_THREAD.is_alive():
+        with _NOTE_LOCK:
+            if _NOTE_THREAD is None or not _NOTE_THREAD.is_alive():
+                _NOTE_THREAD = threading.Thread(target=_note_worker, name="telex-note", daemon=True)
+                _NOTE_THREAD.start()
+
+
+def flush_notes() -> None:
+    if _NOTE_THREAD is None or not _NOTE_THREAD.is_alive():
+        return
+    ev = threading.Event()
+    _NOTE_Q.put(ev)
+    ev.wait(timeout=5.0)
+
+
+async def _flush_notes_async() -> None:
+    if _NOTE_THREAD is None or not _NOTE_THREAD.is_alive():
+        return
+    loop = asyncio.get_running_loop()
+    fut = loop.create_future()
+    _NOTE_Q.put((loop, fut))
+    await fut
+
+
+atexit.register(flush_notes)
+
+
+def note(state: Path, tool: str, started: float, error: str, trail: list) -> None:
+    at = round(time.time())
+    ms = round(1000 * (time.perf_counter() - started))
+    wire = [[name, round(t_ms)] for name, t_ms in trail[:20]]
+    line = {"at": at, "tool": tool, "via": "local" if HERE.get() else "mcp",
+            "ms": ms, "error": error, "wire": wire}  # fmt: skip
+    encoded = (json.dumps(line) + "\n").encode()
+    waits = sum(1 for name, _ in wire if name == "wait")
+    with _RINGS_LOCK:
+        ring = _RINGS.get(state)
+        if ring is None:
+            ring = _RINGS[state] = _StateRing()
+        ring.record(at, tool, ms, error, waits)
+    _ensure_note_worker()
+    _NOTE_Q.put((state, encoded))
 
 
 def kind(e: BaseException) -> str:
@@ -66,15 +301,20 @@ class Server(MCPServer):
     state: Path
 
     async def call_tool(self, name, arguments, context=None):
-        takes = {t.name: list(t.parameters["properties"]) for t in self._tool_manager.list_tools()}
-        with noted(self.state, name if name in takes else "unknown"):
-            if odd := [k for k in arguments if k not in takes.get(name, arguments)]:  # else it is dropped in silence
-                raise ToolError(f"nothing was done: {name} has no {', '.join(odd)}; it takes {', '.join(takes[name])}")
+        tools = self._tool_manager._tools
+        cached = getattr(self, "_takes", None)
+        if cached is None or len(cached) != len(tools):
+            cached = self._takes = {t.name: dict.fromkeys(t.parameters["properties"]) for t in tools.values()}
+        with noted(self.state, name if name in cached else "unknown"):
+            takes = cached.get(name)
+            if takes is not None and (odd := [k for k in arguments if k not in takes]):  # else it is dropped in silence
+                raise ToolError(f"nothing was done: {name} has no {', '.join(odd)}; it takes {', '.join(takes)}")
             return await super().call_tool(name, arguments, context)
 
 
 def call_log(state: Path) -> list[str]:
     """Not for a thread: `note` may put another file in the place of this one meanwhile."""
+    flush_notes()
     return [path.read_text() for path in (state / "calls.1.jsonl", state / "calls.jsonl") if path.exists()]
 
 
@@ -94,6 +334,25 @@ def summary(notes: list[str], days: int = 7) -> dict:
                         "told_to_wait": sum(w[0] == "wait" for r in rows for w in r.get("wire", ())),
                         "errors": {e: errors.count(e) for e in sorted(set(errors))}}  # fmt: skip
     return result
+
+
+def fast_summary(state: Path, days: int = 7) -> dict:
+    sig = _stat_sig(state)
+    with _RINGS_LOCK:
+        ring = _RINGS.get(state)
+        if ring is not None and (ring.sig == sig or sig == ((0, 0), (0, 0))):
+            return ring.summary(days=days)
+    notes = call_log(state)
+    new_ring = _StateRing()
+    for text in notes:
+        for line in text.splitlines():
+            row = json.loads(line)
+            waits = sum(1 for w in row.get("wire", ()) if w[0] == "wait")
+            new_ring.record(row["at"], row["tool"], row["ms"], row.get("error", ""), waits)
+    new_ring.sig = _stat_sig(state)
+    with _RINGS_LOCK:
+        _RINGS[state] = new_ring
+    return new_ring.summary(days=days)
 
 
 def meaning(words: list[str], folder: Path) -> tuple[str, dict, str]:
@@ -127,10 +386,9 @@ def upload(path: Path) -> dict:
     token = secrets.token_urlsafe(32)
     tg.FILES.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
-        if path.stat().st_size > tg.BIG:
-            with contextlib.suppress(OSError):
-                os.link(path.resolve(), tg.FILES / token)
-                return {"name": path.name, "token": token}
+        with contextlib.suppress(OSError):
+            os.link(path.resolve(), tg.FILES / token)
+            return {"name": path.name, "token": token}
         shutil.copyfile(path, tg.FILES / token)
     except OSError as e:
         (tg.FILES / token).unlink(missing_ok=True)
@@ -153,9 +411,17 @@ def lent(args: dict):
 
 
 def keep(path: Path, place: Path, *, free: bool) -> Path:
-    wanted, n = place, 1
+    wanted, n, can_link = place, 1, True
     while True:
         try:
+            if can_link:
+                try:
+                    os.link(path, place)
+                    return place
+                except FileExistsError:
+                    raise
+                except OSError:
+                    can_link = False
             with place.open("xb") as new, path.open("rb") as old:
                 shutil.copyfileobj(old, new)
             return place
@@ -302,7 +568,7 @@ async def status(state: Path, app) -> dict:
     return {"accounts": {a.alias: "connected" if up else "OFFLINE"
                          for a, up in zip(app.accounts, there, strict=True)},
             "messages": {a.alias: n for a, n in zip(app.accounts, held, strict=True)},
-            "history": past(app), "files_mb": files, "calls_7_days": await asyncio.to_thread(summary, call_log(state))}  # fmt: skip
+            "history": past(app), "files_mb": files, "calls_7_days": fast_summary(state)}  # fmt: skip
 
 
 async def listen(server: Server, app) -> asyncio.Server:
@@ -317,6 +583,7 @@ async def listen(server: Server, app) -> asyncio.Server:
             return 5 if kind(e) in WAIT else 1, f"{e or kind(e)}\n".encode()
 
     async def talk(reader, writer):
+        _set_nodelay(writer.get_extra_info("socket"))
         HERE.set(True)
         said = (await reader.read(-1)).decode("utf-8", "replace").split("\0")
         if password and not secrets.compare_digest(said.pop(0).encode(), password.encode()):
@@ -340,6 +607,7 @@ async def listen(server: Server, app) -> asyncio.Server:
         done, _ = await asyncio.wait({task}, timeout=PATIENCE if change and not script else None)
         code, reply = task.result() if done else (1, STILL)
         receipt = f" {task.get_name()}" if change and done and (code or not named) else ""
+        await _flush_notes_async()
         with contextlib.suppress(ConnectionError):
             writer.write(f"{code}{receipt}\n".encode() + reply)
             await writer.drain()
