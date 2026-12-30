@@ -50,23 +50,44 @@ async def look(lane, command: list[str], *, history: bool) -> int:
         "WHERE p.peer_id=m.peer_id AND p.message_id=m.message_id) ORDER BY date DESC LIMIT ?", (LIMIT,)
     ).fetchall()  # fmt: skip
     tg.FILES.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for version in waiting:
-        path = tg.FILES / f"{secrets.token_urlsafe(32)}.jpg"
+    program = asyncio.Lock()  # it takes a whole processor: one at a time, while the next picture comes
+
+    async def words(version, path) -> None:
         try:
-            await lane.turn()
+            async with program:
+                name = hashlib.sha256(path.read_bytes()).hexdigest()
+                log.pictured(version, name, None if log.known_picture(name) else await recognise(command, path))
+        finally:
+            path.unlink(missing_ok=True)
+
+    works = []
+    try:
+        for version in waiting:
+            path = tg.FILES / f"{secrets.token_urlsafe(32)}.jpg"
             try:
+                await lane.turn()
                 m = await a.get_messages(version[0], ids=version[1])
                 if m and m.photo:
                     await a.fetch(m, path)
             except (errors.BadRequestError, errors.ForbiddenError, ValueError):
                 m = None
-            if not m or not m.photo:
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
+            if m and m.photo:
+                works.append(asyncio.create_task(words(version, path)))
+            else:
+                path.unlink(missing_ok=True)
                 log.pictured(version, "")
-                continue
-            name = hashlib.sha256(path.read_bytes()).hexdigest()
-            log.pictured(version, name, None if log.known_picture(name) else await recognise(command, path))
-        finally:
-            path.unlink(missing_ok=True)
+    except asyncio.CancelledError:
+        for work in works:
+            work.cancel()
+        raise
+    finally:
+        done = await asyncio.gather(*works, return_exceptions=True)
+    for e in done:
+        if isinstance(e, BaseException):
+            raise e
     return len(waiting)
 
 

@@ -327,3 +327,51 @@ async def test_another_picture_in_the_same_message_has_words_of_its_own(tmp_path
     assert not a.log.search("сто", None, 9) and "picture_text" not in a.log.voiced([row(1, media="photo")])[0]
     await pictures.look(lane, ["x"], history=False)
     assert a.log.search("двести", None, 9) and not a.log.search("сто", None, 9)
+
+
+async def test_the_next_picture_comes_while_the_program_reads_and_the_program_runs_one_at_a_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(tg, "FILES", tmp_path / "files")
+    a, seen, inside = Album(), [], []
+
+    async def recognise(command, path):
+        inside.append(1)
+        seen.append(f"reads {len(inside)}")
+        await asyncio.sleep(0.05)
+        inside.pop()
+        return "слово", "test"
+
+    async def fetch(m, path):
+        await asyncio.sleep(0.01)
+        seen.append(f"fetches {m.id}, {len(inside)} inside")
+        path.write_bytes(b"%d" % m.id)
+    monkeypatch.setattr(pictures, "recognise", recognise)
+    monkeypatch.setattr(a, "fetch", fetch)
+    a.log.add([row(i, media="photo") for i in (1, 2, 3)])
+    lane = history.Lane(a, history.USUAL | {"pace": 0})
+    a.quiet = -9
+    assert await pictures.look(lane, ["x"], history=False) == 3
+    assert any(x.endswith("1 inside") for x in seen) and seen.count("reads 1") == 3
+    assert len(a.log.search("слово", None, 9)) == 3 and not list((tmp_path / "files").iterdir())
+
+
+async def test_a_pause_that_telegram_asks_for_keeps_the_words_already_being_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(tg, "FILES", tmp_path / "files")
+    a, asked = Album(), []
+
+    async def recognise(command, path):
+        await asyncio.sleep(0.02)
+        return "слово", "test"
+
+    async def fetch(m, path):
+        path.write_bytes(b"%d" % m.id)
+        asked.append(m.id)
+        if len(asked) == 2:
+            raise tg.errors.FloodWaitError(None, 30)
+    monkeypatch.setattr(pictures, "recognise", recognise)
+    monkeypatch.setattr(a, "fetch", fetch)
+    a.log.add([row(i, media="photo") for i in (1, 2, 3)])
+    lane = history.Lane(a, history.USUAL | {"pace": 0})
+    a.quiet = -9
+    with pytest.raises(tg.errors.FloodWaitError):
+        await pictures.look(lane, ["x"], history=False)
+    assert len(a.log.search("слово", None, 9)) == 1 and not list((tmp_path / "files").iterdir())
