@@ -249,6 +249,66 @@ async def test_it_gives_way_and_slows_down_for_good(monkeypatch):
     assert work.pace == 1.0 and lane(world, pace=0.01).pace == 1.0
 
 
+async def test_pace_recovers_after_calm_pages(monkeypatch):
+    elapsed, faults = 0.0, {1: errors.FloodWaitError(None, capture=2), 2: errors.FloodPremiumWaitError(None, capture=2)}
+    calls = 0
+
+    class Recovering(World):
+        async def __call__(self, request, *args, **kwargs):
+            nonlocal calls
+            if isinstance(request, f.messages.GetHistoryRequest):
+                calls += 1
+                if err := faults.pop(calls, None):
+                    raise err
+            return await super().__call__(request, *args, **kwargs)
+
+    world = Recovering(tg.Log(":memory:"), {101: set(range(1, 15000))})
+    work = lane(world, pace=1.0)
+    await work.choose()
+
+    async def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    monkeypatch.setattr(history, "asyncio", SimpleNamespace(sleep=advance, timeout=asyncio.timeout))
+
+    # Two consecutive waits push pace from 1.0 -> 2.0 -> 4.0, and the single clean retry does not lower it.
+    await work.step()
+    assert work.pace == 4.0 and world.log.fact("pace") == 4.0
+
+    # Idle time alone never lowers pace without actual clean pages.
+    elapsed += 3600
+    assert work.pace == 4.0
+
+    # A FloodWait after CALM - 1 clean pages (1 retry + CALM - 2 steps) resets the streak instead of recovering early.
+    for _ in range(history.CALM - 2):
+        await work.step()
+    assert work.pace == 4.0
+    faults[calls + 1] = errors.FloodWaitError(None, capture=1)
+    await work.step()
+    assert work.pace == 8.0
+
+    # The retry above counted as clean page 1; pace stays 8.0 through page CALM - 1, then halves on page CALM.
+    for _ in range(history.CALM - 2):
+        await work.step()
+    assert work.pace == 8.0
+    await work.step()
+    assert work.pace == 4.0 and lane(world, pace=1.0).pace == 4.0
+
+    # Further sustained calm pages ease pace all the way back to rules["pace"], persisted across restarts.
+    for expected in (2.0, 1.0):
+        for _ in range(history.CALM):
+            await work.step()
+        assert work.pace == expected and lane(world, pace=1.0).pace == expected
+
+    # Never drops below configured pace.
+    for _ in range(history.CALM):
+        await work.step()
+    assert work.pace == 1.0
+
+
+
 @pytest.mark.parametrize(("keep", "skip", "chosen"), [
     (["people"], [], {101, 102}), (["people", "bots"], ["@masha"], {102, 9}), (["folder работа"], [], {102}),
     (["groups"], [], {-1000000000500}), (["crowds", "channels"], [], {-1000000000501, -1000000000502}),
