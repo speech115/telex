@@ -819,3 +819,79 @@ def test_the_lines_for_reading_of_four_logs_keep_little_memory(tmp_path):
         log._return_ro(line)
     assert 4 * len(log._ro_pool) * kib <= 64_000
     log.close_readers()
+
+
+def _untrusted(a, *ids):
+    a.log.follow.discard(102)
+    a.log.add([{"chat_id": 102, "id": i, "from_id": 102, "text": "rareword", "date": f"2026-12-0{i}T06:00:00+00:00"} for i in ids])
+    a.now.update({i: message(i, 102, "rareword") for i in ids})
+
+
+async def test_search_asks_about_the_log_beside_the_search(ask):
+    a = ask.account
+    _untrusted(a, 3, 4)
+    order, page, confirm = [], a.page, a.confirm
+
+    async def slow_page(*args, **more):
+        order.append("search")
+        await asyncio.wait_for(asked.wait(), 5)
+        return await page(*args, **more)
+
+    async def seen(rows, **more):
+        order.append("confirm")
+        asked.set()
+        return await confirm(rows, **more)
+
+    asked, a.page, a.confirm = asyncio.Event(), slow_page, seen
+    found = await ask("search", query="rareword")
+    assert {m["id"] for m in found["messages"]} == {3, 4}
+    assert sorted(order) == ["confirm", "search"]
+
+
+async def test_search_asks_again_when_the_question_beside_it_failed(ask):
+    a, tries = ask.account, []
+    _untrusted(a, 3)
+    confirm = a.confirm
+
+    async def once_refused(rows, **more):
+        tries.append(len(rows))
+        if len(tries) == 1:
+            raise tg.errors.RpcCallFailError(None)
+        return await confirm(rows, **more)
+
+    a.confirm = once_refused
+    found = await ask("search", query="rareword")
+    assert tries == [1, 1] and [m["id"] for m in found["messages"]] == [3]
+
+
+async def test_what_telegram_found_itself_is_not_called_unconfirmed(ask):
+    a = ask.account
+    a.log.follow.discard(101)
+    a.log.add([{"chat_id": 101, "id": 7, "from_id": 101, "text": "msg 7", "date": "2026-12-02T06:00:00+00:00"}])
+
+    async def lost(rows, **more):
+        return {(r["chat_id"], r["id"]) for r in rows}
+
+    a.confirm = lost
+    found = await ask("search", query="msg 7")
+    assert not any("unconfirmed" in m for m in found["messages"] if m["id"] == 7)
+
+
+async def test_search_of_many_chats_does_not_ask_ahead(ask, monkeypatch):
+    a = ask.account
+    monkeypatch.setattr(server, "AHEAD", 0)
+    _untrusted(a, 3)
+    order, page, confirm = [], a.page, a.confirm
+
+    async def paged(*args, **more):
+        await asyncio.sleep(0.02)
+        order.append("search")
+        return await page(*args, **more)
+
+    async def seen(rows, **more):
+        order.append("confirm")
+        return await confirm(rows, **more)
+
+    a.page, a.confirm = paged, seen
+    await ask("search", query="rareword")
+    assert order == ["search", "confirm"]
