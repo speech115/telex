@@ -648,7 +648,7 @@ async def test_pictures_look_uses_covering_index_and_runs_off_loop(tmp_path, mon
         asked = next(q for q in seen if "pictures" in q)
         plan = " ".join(r[3] for r in a.log.db.execute("EXPLAIN QUERY PLAN " + asked))
         ops = [r[1] for r in a.log.db.execute("EXPLAIN " + asked)]
-        assert "USING INDEX photos_by_date" in plan and "TEMP B-TREE" not in plan, plan
+        assert "INDEX photos_by_date" in plan and "TEMP B-TREE" not in plan, plan
         assert "SeekRowid" not in ops, ops
 
     # pictures.look() must query off the event loop (not on log.db)
