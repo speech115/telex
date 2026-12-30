@@ -239,7 +239,7 @@ class Lane:
 
     async def recount(self, chat: int) -> tuple[int, int]:
         r = await self.ask(functions.messages.GetHistoryRequest(await self.a.get_input_entity(chat), 0, None, 0, 1, 0, 0, 0))
-        return getattr(r, "count", len(r.messages)), len(self.log.within(chat, 0, 1 << 60))
+        return getattr(r, "count", len(r.messages)), self.log.count_within(chat, 0, 1 << 60)
 
     async def check(self, chats: set[int] | None = None) -> dict:
         tg.ERRAND.set(tg.Errand.BACKGROUND)
