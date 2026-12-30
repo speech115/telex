@@ -73,10 +73,15 @@ class Server(MCPServer):
             return await super().call_tool(name, arguments, context)
 
 
-def summary(state: Path, days: int = 7) -> dict:
+def call_log(state: Path) -> list[str]:
+    """Not for a thread: `note` may put another file in the place of this one meanwhile."""
+    return [path.read_text() for path in (state / "calls.1.jsonl", state / "calls.jsonl") if path.exists()]
+
+
+def summary(notes: list[str], days: int = 7) -> dict:
     since, tools = time.time() - days * 86400, {}
-    for path in (state / "calls.1.jsonl", state / "calls.jsonl"):
-        for line in path.read_text().splitlines() if path.exists() else ():
+    for text in notes:
+        for line in text.splitlines():
             row = json.loads(line)
             if row["at"] > since:
                 tools.setdefault(row["tool"], []).append(row)
@@ -293,11 +298,11 @@ def past(app) -> dict:
 async def status(state: Path, app) -> dict:
     there = await asyncio.gather(*(a.answers() for a in app.accounts))
     files = {p.name: p.stat().st_size >> 20 for p in state.glob("*.db")}
+    held = await asyncio.gather(*(a.log.aloof("held") for a in app.accounts))
     return {"accounts": {a.alias: "connected" if up else "OFFLINE"
                          for a, up in zip(app.accounts, there, strict=True)},
-            "messages": {a.alias: a.log.db.execute("select count(*) from messages").fetchone()[0]
-                         for a in app.accounts},
-            "history": past(app), "files_mb": files, "calls_7_days": summary(state)}  # fmt: skip
+            "messages": {a.alias: n for a, n in zip(app.accounts, held, strict=True)},
+            "history": past(app), "files_mb": files, "calls_7_days": await asyncio.to_thread(summary, call_log(state))}  # fmt: skip
 
 
 async def listen(server: Server, app) -> asyncio.Server:

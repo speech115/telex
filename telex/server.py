@@ -679,7 +679,7 @@ def register(server: MCPServer, app: Telex) -> None:
             asked, lost, fresh_chats = set(fresh), set(), {}
             while True:
                 rows = dict(fresh)
-                for row in await a.log.apart(limit, "search", query, chat_id, limit + 1, who, *map(stamp, (first, end)), kind):
+                for row in await a.log.aloof("search", query, chat_id, limit + 1, who, *map(stamp, (first, end)), kind):
                     rows.setdefault((row["chat_id"], row["id"]), row)
                 newest = sorted(rows.values(), key=lambda r: r["date"], reverse=True)
                 if local:
