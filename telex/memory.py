@@ -21,9 +21,17 @@ CREATE VIRTUAL TABLE IF NOT EXISTS word_index USING fts5(text, tags, detail=colu
   contentless_delete=1, prefix='2 3', tokenize='unicode61');
 CREATE INDEX IF NOT EXISTS by_seq ON messages(seq, came);
 CREATE INDEX IF NOT EXISTS unsigned ON messages(id) WHERE from_id IS NULL AND peer_id>0;
+CREATE INDEX IF NOT EXISTS transcripts_active ON transcripts(status, peer_id, message_id, attempts, media_status, updated_at)
+  WHERE status IN ('pending', 'retryable');
 CREATE TRIGGER IF NOT EXISTS gone_before_it_came AFTER INSERT ON messages BEGIN
   UPDATE messages SET deleted_at=t.deleted_at FROM tombstones t WHERE messages.id=NEW.id AND t.message_id=NEW.message_id
     AND t.peer_id IN (NEW.peer_id, iif(NEW.peer_id>-1000000000000, 0, NEW.peer_id));
+END;
+CREATE TRIGGER IF NOT EXISTS count_messages_ins AFTER INSERT ON messages BEGIN
+  INSERT INTO facts VALUES('messages_count', 1) ON CONFLICT(name) DO UPDATE SET value=value+1;
+END;
+CREATE TRIGGER IF NOT EXISTS count_messages_del AFTER DELETE ON messages BEGIN
+  UPDATE facts SET value=max(0, value-1) WHERE name='messages_count';
 END;
 DROP TABLE IF EXISTS fts;
 DROP INDEX IF EXISTS by_id;
@@ -84,10 +92,16 @@ class Memory:
                 self.db.execute("UPDATE messages SET seq=NULL WHERE seq IS NOT NULL")
                 self.db.execute("DROP TABLE IF EXISTS word_index")
         self.db.executescript(SCHEMA)
+        if self.fact("messages_count") is None:
+            self.remember("messages_count", self.db.execute("SELECT count(*) FROM messages").fetchone()[0])
         self.pieces, self.carried = True, 0
-        if self.db.execute("SELECT v FROM word_index_config WHERE k='automerge'").fetchone() != (0,):
+        cfg = dict(self.db.execute("SELECT k, v FROM word_index_config WHERE k IN ('automerge','usermerge','crisismerge')"))
+        want = {"automerge": 0, "usermerge": 2, "crisismerge": 64}
+        if any(cfg.get(k) != v for k, v in want.items()):
             with self.db:
-                self.db.execute("INSERT INTO word_index(word_index, rank) VALUES('automerge', 0)")  # see tidy()
+                for k, v in want.items():
+                    if cfg.get(k) != v:
+                        self.db.execute("INSERT INTO word_index(word_index, rank) VALUES(?, ?)", (k, v))  # see tidy()
         self.begun = self.fact("begun") or self.remember("begun", now_ms())
         self.number(commit=True)
 
@@ -147,13 +161,14 @@ class Memory:
         rules = {"m.peer_id=:chat": chat, "m.from_id=:sender": sender, "m.from_id IS NOT :me": me,
                  said: match}  # fmt: skip
         if not chat:
-            rules[f"m.peer_id NOT IN ({','.join(map(str, skip))})"] = bool(skip)
+            rules["m.peer_id NOT IN (SELECT value FROM json_each(:skip))"] = bool(skip)
         return self.db.execute(
             "SELECT m.seq, m.came, m.edited_at, t.updated_at, m.peer_id, m.from_id, m.payload, m.deleted_at, t.text, "
             f"{PICTURE} FROM messages m INDEXED BY by_seq LEFT JOIN transcripts t USING(peer_id, message_id) "
             f"WHERE m.seq>:since AND NOT {NEVER_NEWS} AND m.peer_id<>{api.SERVICE_PEER}"
             + "".join(f" AND {rule}" for rule, value in rules.items() if value) + " ORDER BY m.seq LIMIT :limit",
-            {"since": since, "chat": chat, "sender": sender, "me": me, "match": match, "limit": limit},
+            {"since": since, "chat": chat, "sender": sender, "me": me, "match": match, "limit": limit,
+             "skip": json.dumps(list(skip)) if skip else "[]"},
         ).fetchall()  # fmt: skip
 
     def index(self, ids: list[int]) -> None:
@@ -164,13 +179,17 @@ class Memory:
             f"LEFT JOIN transcripts t USING(peer_id, message_id) WHERE m.peer_id<>{api.SERVICE_PEER}",
             (ids[0] if len(ids) == 1 else json.dumps(ids[start:start + 1000]),))]  # fmt: skip
         found, self.pieces = set(), self.pieces or bool(rows)
+        batch = []
         for place, *texts, chat, sender, kind in sorted(rows):  # out of order each row would be a file of its own
             text = self.norm(" ".join(filter(None, texts)))
             found.update(text.split())
             tags = " ".join(tag(*x) for x in (("c", chat), ("s", sender), ("k", kind)) if x[1])
-            self.db.execute("INSERT OR REPLACE INTO word_index(rowid, text, tags) VALUES(?,?,?)", (place, text, tags))
-        self.db.executemany("INSERT OR IGNORE INTO vocabulary VALUES(?,?)",
-                            ((r := root(w), w[len(r):]) for w in found))  # fmt: skip
+            batch.append((place, text, tags))
+        if batch:
+            self.db.executemany("INSERT OR REPLACE INTO word_index(rowid, text, tags) VALUES(?,?,?)", batch)
+        if found:
+            self.db.executemany("INSERT OR IGNORE INTO vocabulary VALUES(?,?)",
+                                ((r := root(w), w[len(r):]) for w in found))  # fmt: skip
 
     def forms(self, word: str) -> str:
         ask, mine = self.db.execute, root(word)
@@ -256,6 +275,12 @@ class Memory:
         return [i for (i,) in self.db.execute(
             "SELECT message_id FROM messages WHERE peer_id=? AND message_id BETWEEN ? AND ? AND deleted_at IS NULL",
             (chat, low, high))]  # fmt: skip
+
+    def count_within(self, chat: int, low: int, high: int) -> int:
+        return self.db.execute(
+            "SELECT count(*) FROM messages WHERE peer_id=? AND message_id BETWEEN ? AND ? AND deleted_at IS NULL",
+            (chat, low, high),
+        ).fetchone()[0]
 
     def top_span(self, chat: int) -> tuple[int, int] | None:
         row = self.db.execute("SELECT low, high FROM spans WHERE peer_id=? ORDER BY low DESC LIMIT 1", (chat,)).fetchone()
