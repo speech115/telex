@@ -20,13 +20,15 @@ async def test_pages_catches_aba_race_and_avoids_false_aborts_on_arrivals_and_ta
             if not isinstance(r, f.messages.GetHistoryRequest):
                 return await super().__call__(r)
             self.calls += 1
-            rows = [i for i in self.ids if not r.offset_id or i < r.offset_id][r.add_offset : r.add_offset + r.limit]
+            if self.mode == "arrivals" and self.calls == 4:
+                self.ids.insert(0, 352)
+            rows = [i for i in self.ids if (not r.offset_id or i < r.offset_id) and i > r.min_id][r.add_offset : r.add_offset + r.limit]
             total = len(self.ids)
             if self.mode == "aba" and self.calls == 2:
                 self.ids.insert(0, 351)
                 self.ids.remove(200)
                 self.gone([200], 101)
-            elif self.mode == "arrival" and self.calls == 2:
+            elif self.mode in ("arrival", "arrivals") and self.calls == 2:
                 self.ids.insert(0, 351)
             elif self.mode == "tail" and len(rows) < r.limit:
                 return t.messages.Messages([message(i, 101, "x") for i in rows], [], [], USERS)
@@ -42,6 +44,10 @@ async def test_pages_catches_aba_race_and_avoids_false_aborts_on_arrivals_and_ta
     arr = Chat("arrival")
     got_arr, _ = await arr.page(101, 300)
     assert len(got_arr) == 300 and got_arr[0].id == 351 and arr.calls == 4
+
+    # One more that comes before the new ones are asked for leaves no gap
+    two = Chat("arrivals")
+    assert [m.id for m in (await two.page(101, 300))[0]] == list(range(352, 52, -1))
 
     # Tail page returning messages.Messages (no .count): must NOT trigger full sequential re-fetch (4 vs 8)
     tail = Chat("tail")

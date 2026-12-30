@@ -116,9 +116,11 @@ class Shelf:
         if not expired:
             return
         deleted = await self.log.aloof("deleted_keys", [(c, m) for _, c, m in expired])
-        drop = [path for path, chat, message in expired if (chat, message) not in deleted]
-        if drop:
-            await asyncio.to_thread(lambda: [path.unlink(missing_ok=True) for path in drop])
+        drop = [x for x in expired if x[1:] not in deleted]
+        for path, chat, message in drop:
+            if not self.log.was_deleted(chat, message):  # it may have been deleted while the others were looked at
+                path.unlink(missing_ok=True)
+            await asyncio.sleep(0)
 
 
 async def keep(a: tg.Account, rules: dict | None) -> None:
