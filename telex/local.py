@@ -156,8 +156,13 @@ def keep(path: Path, place: Path, *, free: bool) -> Path:
     wanted, n = place, 1
     while True:
         try:
-            with place.open("xb") as new, path.open("rb") as old:
-                shutil.copyfileobj(old, new)
+            try:
+                os.link(path, place)  # nothing is copied, and the first name goes soon
+            except FileExistsError:
+                raise
+            except OSError:  # another disk, or one that has no links
+                with place.open("xb") as new, path.open("rb") as old:
+                    shutil.copyfileobj(old, new)
             return place
         except FileExistsError:
             if place.is_file() and filecmp.cmp(path, place, shallow=False):

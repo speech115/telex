@@ -277,6 +277,20 @@ async def test_a_file_is_saved_and_the_spool_is_empty(door, monkeypatch, capsys)
     assert (state / "a.bin").read_bytes() == b"the owner's own" and not (state / "a-3.bin").exists()
 
 
+@pytest.mark.parametrize("links", [True, False])
+def test_a_saved_file_is_not_copied_where_the_disk_can_link(tmp_path, monkeypatch, links):
+    spool, copied, copy = tmp_path / "t", [], local.shutil.copyfileobj
+    spool.write_bytes(b"x")
+    monkeypatch.setattr(local.shutil, "copyfileobj", lambda *a: (copied.append(1), copy(*a)))
+    if not links:
+        def link(*_):
+            raise OSError(18, "Invalid cross-device link")
+        monkeypatch.setattr(local.os, "link", link)
+    assert local.keep(spool, tmp_path / "a", free=False) == tmp_path / "a"
+    spool.unlink()
+    assert (tmp_path / "a").read_bytes() == b"x" and bool(copied) != links
+
+
 async def test_help_names_the_arguments(door, monkeypatch, capsys):
     assert await run(monkeypatch, "help", "act") == 0
     assert "react" in capsys.readouterr().out
