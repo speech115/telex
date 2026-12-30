@@ -47,7 +47,9 @@ class Shelf:
     def __init__(self, account: tg.Account, rules: dict):
         self.a, self.log, self.rules = account, account.log, rules
         self.folder = tg.KEPT / account.alias
-        self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for folder in (tg.KEPT, self.folder):
+            folder.mkdir(parents=True, exist_ok=True)
+            folder.chmod(0o700)  # the door opens at the same time, with an umask under which no folder can be entered
         for torn in self.folder.glob("*.part"):
             torn.unlink()
         self.works: dict[Path, asyncio.Task] = {}

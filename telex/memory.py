@@ -109,15 +109,15 @@ class Memory:
         return self.db.execute("SELECT max(seq) FROM messages").fetchone()[0] or 0
 
     def busiest(self, me: int | None) -> list[int]:
-        """Supergroups and channels with news of the last day."""
+        """Supergroups and channels with news of the last day. The plus signs keep SQLite on the index by time."""
         return [p for (p,) in self.db.execute(
-            "SELECT peer_id FROM messages WHERE seq>=? AND came>0 AND peer_id<-1000000000000 "
-            "GROUP BY peer_id ORDER BY sum(from_id IS ?)>0 DESC, count(*) DESC", (now_ms() - 86_400_000, me))]  # fmt: skip
+            "SELECT peer_id FROM messages WHERE seq>=? AND came>0 AND +peer_id<-1000000000000 "
+            "GROUP BY +peer_id ORDER BY sum(from_id IS ?)>0 DESC, count(*) DESC", (now_ms() - 86_400_000, me))]  # fmt: skip
 
     def attached(self, since: str, kinds: tuple[str, ...]) -> list[tuple[int, int]]:
         """What people sent to the owner with a file, and did not delete."""
         return self.db.execute(
-            "SELECT peer_id, message_id FROM messages WHERE seq>=unixepoch(?1)*1000 AND date>=?1 AND peer_id>0 AND from_id=peer_id "
+            "SELECT peer_id, message_id FROM messages WHERE seq>=unixepoch(?1)*1000 AND date>=?1 AND +peer_id>0 AND from_id=+peer_id "
             "AND deleted_at IS NULL AND payload->>'$.media' IN (SELECT value FROM json_each(?2)) ORDER BY seq DESC",
             (since, json.dumps(kinds))).fetchall()  # fmt: skip
 

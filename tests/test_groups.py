@@ -82,3 +82,13 @@ async def test_a_closed_group_is_left_alone_and_a_pause_is_kept(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await groups.keep(a)
     assert slept == [20, 78, 30, 30] and len(a.sent) == 3
+
+
+@pytest.mark.parametrize(("name", "args"), [("busiest", (7,)), ("attached", ("2026-12-30T00:00:00+00:00", ("photo",)))])
+def test_only_the_last_day_of_a_large_log_is_read(name, args):
+    log, asked = tg.Log(":memory:"), []
+    log.db.set_trace_callback(asked.append)
+    getattr(log, name)(*args)
+    log.db.set_trace_callback(None)
+    [plan] = [" ".join(r[3] for r in log.db.execute(f"EXPLAIN QUERY PLAN {sql}")) for sql in asked]
+    assert "messages USING INDEX by_seq (seq>?)" in plan

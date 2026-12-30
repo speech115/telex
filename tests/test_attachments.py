@@ -119,6 +119,16 @@ async def test_a_deleted_voice_message_is_still_heard(shelf, monkeypatch):
     assert await voice.catch_up(a, speech()) == 1 and row(a)[0] == "done"
 
 
+def test_the_folder_can_be_entered_whatever_the_umask(tmp_path, monkeypatch):
+    monkeypatch.setattr(tg, "KEPT", tmp_path / "kept")
+    old = os.umask(0o177)
+    try:
+        shelf = attachments.Shelf(Sender(), attachments.USUAL)
+        (shelf.folder / "x").write_bytes(b"x")
+    finally:
+        os.umask(old)
+
+
 def test_the_settings_are_read_with_care():
     assert attachments.rules({}) is None and attachments.rules({"attachments": False}) is None
     assert attachments.rules({"attachments": {"days": 3}}) == {"days": 3, "largest_mb": 50}
