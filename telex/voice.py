@@ -30,7 +30,7 @@ def speech_server(settings: dict) -> httpx.AsyncClient:
     token = settings.get("token")
     return httpx.AsyncClient(
         base_url=httpx.URL(settings["url"]), headers={"Authorization": f"Bearer {token}"} if token else {},
-        timeout=POST_TIMEOUT,
+        timeout=POST_TIMEOUT, limits=httpx.Limits(keepalive_expiry=55.0),
     )
 
 

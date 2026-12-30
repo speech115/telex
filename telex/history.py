@@ -17,6 +17,7 @@ QUIET = 0.5
 SPARE = 1 << 30
 AGAIN = 600
 PIECE = 25
+CALM = 20
 CLOSED = (errors.BadRequestError, errors.ForbiddenError, ValueError)
 
 
@@ -41,6 +42,7 @@ class Lane:
         self.disk = Path(self.log.db.execute("PRAGMA database_list").fetchone()[2] or "/").parent
         self.state = "off" if rules is None else "starting"
         self.pace = max(rules["pace"], self.log.fact("pace") or 0) if rules else 0
+        self.calm = 0
 
     async def named(self, rule: str) -> set[int]:
         a, there = self.a, set(self.a.latest) - {api.SERVICE_PEER}
@@ -117,17 +119,32 @@ class Lane:
             await asyncio.sleep(0.05)
         self.next_at = time.monotonic() + self.pace
 
+    def _ease(self) -> None:
+        base = self.rules["pace"] if self.rules else 0
+        if self.pace <= base:
+            self.calm = 0
+            return
+        self.calm += 1
+        if self.calm >= CALM:
+            self.calm = 0
+            eased = self.pace / 2
+            self.pace = self.log.remember("pace", base if eased <= max(base, 0.01) else eased)
+
     async def ask(self, request):
         while True:
             await self.turn()
             try:
                 async with asyncio.timeout(60):
-                    return await self.a(request)
-            except errors.FloodWaitError as e:
+                    answer = await self.a(request)
+            except tg.WAITS as e:
+                self.calm = 0
                 self.pace = self.log.remember("pace", min(max(self.pace, 0.5) * 2, 60))
                 self.next_at = time.monotonic() + e.seconds + 1
                 self.state = f"Telegram asked to wait {e.seconds} s"
                 print(f"{self.a.alias}: history: wait {e.seconds} s, now a page in {self.pace:g} s", file=sys.stderr)
+            else:
+                self._ease()
+                return answer
 
     async def page(self, chat: int, below: int, above: int) -> None:
         peer = await self.a.get_input_entity(chat)
@@ -191,7 +208,7 @@ class Lane:
                     looked = time.monotonic()
                 await asyncio.sleep(wait)
                 wait = 0 if await self.step() else min(5, 5 * self.rules["pace"])
-            except errors.FloodWaitError as e:
+            except tg.WAITS as e:
                 self.state, wait = f"Telegram asked to wait {e.seconds} s", e.seconds + 1
             except (ConnectionError, TimeoutError, errors.RPCError) as e:
                 self.state, wait = f"trying again after {type(e).__name__}", 5

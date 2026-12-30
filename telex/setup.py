@@ -97,7 +97,7 @@ def client(path: Path, keys: tuple[int, str], updates: bool = False) -> Telegram
 def claim(alias: str, me: int) -> None:
     for other in config().get("accounts", []):
         path = server.STATE / f"{other}.db"
-        if other != alias and path.exists() and tg.Log(path).owner() == me:
+        if other != alias and path.exists() and tg.owner_in(path) == me:
             raise api.Refused(f"this Telegram account is connected already, as {other}")
     tg.Log(server.STATE / f"{alias}.db").own(me)
 
