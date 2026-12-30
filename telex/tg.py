@@ -3,7 +3,6 @@ import base64
 import contextlib
 import copy
 import hashlib
-import io
 import itertools
 import json
 import os
@@ -11,6 +10,7 @@ import re
 import secrets
 import sqlite3
 import sys
+import threading
 import time
 import unicodedata
 from contextvars import ContextVar
@@ -54,7 +54,7 @@ PIECE, LANES = 512 * 1024, 4
 AT_ONCE = 2 * LANES  # pieces of files that one account asks for, or sends, at a time, whoever wants them
 BIG = 10 * 1024 * 1024  # above it only saveBigFilePart is taken: https://core.telegram.org/api/files#uploading-files
 STUBBORN = 5
-WAITS = errors.FloodWaitError | errors.FloodPremiumWaitError
+WAITS = (errors.FloodWaitError, errors.FloodPremiumWaitError)
 ALL_CHATS = 0
 FILES = Path(call.STATE) / "files"
 KEPT = Path(call.STATE) / "attachments"
@@ -632,8 +632,10 @@ class Account(TelegramClient):
         self._tries = tries
 
     def _iter_download(self, *args, **kwargs):
-        parts = super()._iter_download(*args, **kwargs)
         wrap = VOICE_PARTS.get()
+        if wrap and "request_size" not in kwargs:
+            kwargs["request_size"] = PIECE
+        parts = super()._iter_download(*args, **kwargs)
         return wrap(parts) if wrap else parts
 
     async def _call(self, sender, request, ordered=False, flood_sleep_threshold=None):
@@ -1314,38 +1316,70 @@ class Account(TelegramClient):
                 media.id, media.access_hash, media.file_reference, getattr(size, "type", ""))  # fmt: skip
         else:
             total, location = getattr(media, "size", 0), media
-        with path.open("wb") as sink:
-            async def lane(at: int) -> int:
-                got = 0
-                pieces = self.iter_download(location, offset=at, stride=LANES * PIECE,
-                                            request_size=PIECE, dc_id=media.dc_id)  # fmt: skip
-                try:
-                    ahead = aiter(pieces)
-                    while True:
-                        async with self.pace:
-                            piece = await anext(ahead, None)
-                        if piece is None:
-                            break
-                        sink.seek(at), sink.write(piece)  # Windows has no pwrite
-                        got, at = got + len(piece), at + LANES * PIECE
-                        if at >= total:
-                            break
-                finally:
-                    await pieces.close()
-                return got
+        part_path = path.with_name(path.name + ".part")
+        reorder_cap = 4 * 1024 * 1024
+        try:
+            with part_path.open("wb") as sink:
+                pending: dict[int, bytes] = {}
+                next_write = 0
+                write_lock = asyncio.Lock()
+                advanced = asyncio.Event()
 
-            try:
-                async with asyncio.TaskGroup() as group:
-                    lanes = [group.create_task(lane(at))
-                             for at in range(0, min(total, LANES * PIECE), PIECE)]  # fmt: skip
-                if total and sum(t.result() for t in lanes) == total:
-                    return
-            except* errors.FloodWaitError as e:
-                raise e.exceptions[0] from None
-            except* Exception as e:  # noqa: BLE001
-                print(f"fetch: {type(e.exceptions[0]).__name__}, the slow way", file=sys.stderr)
-            sink.seek(0), sink.truncate()
-            await self.download_media(m, sink)
+                async def flush_contiguous() -> None:
+                    nonlocal next_write
+                    async with write_lock:
+                        while next_write in pending:
+                            chunk = pending.pop(next_write)
+                            next_write += len(chunk)
+                            await asyncio.to_thread(sink.write, chunk)
+                            advanced.set()
+
+                async def lane(at: int) -> int:
+                    got = 0
+                    pieces = self.iter_download(location, offset=at, stride=LANES * PIECE,
+                                                request_size=PIECE, dc_id=media.dc_id)  # fmt: skip
+                    try:
+                        ahead = aiter(pieces)
+                        while True:
+                            while at > next_write and at - next_write >= reorder_cap:
+                                advanced.clear()
+                                if at - next_write >= reorder_cap:
+                                    await advanced.wait()
+                            async with self.pace:
+                                piece = await anext(ahead, None)
+                            if piece is None:
+                                break
+                            pending[at] = piece
+                            if next_write in pending:
+                                await flush_contiguous()
+                            got, at = got + len(piece), at + LANES * PIECE
+                            if at >= total:
+                                break
+                    finally:
+                        await pieces.close()
+                    return got
+
+                done_fast = False
+                try:
+                    async with asyncio.TaskGroup() as group:
+                        lanes = [group.create_task(lane(at))
+                                 for at in range(0, min(total, LANES * PIECE), PIECE)]  # fmt: skip
+                    if pending:
+                        await flush_contiguous()
+                    if total and sum(t.result() for t in lanes) == total and not pending:
+                        done_fast = True
+                except* WAITS as e:
+                    raise e.exceptions[0] from None
+                except* Exception as e:  # noqa: BLE001
+                    print(f"fetch: {type(e.exceptions[0]).__name__}, the slow way", file=sys.stderr)
+                if not done_fast:
+                    sink.seek(0)
+                    sink.truncate()
+                    await self.download_media(m, sink)
+            part_path.replace(path)
+        except BaseException:
+            part_path.unlink(missing_ok=True)
+            raise
 
     async def invoke(self, name: str, args: dict, *, write: bool):
         request = await api.build(self, api.allowed(name, write=write), args)
@@ -1380,32 +1414,54 @@ class Account(TelegramClient):
 
     async def sent_up(self, data: bytes | str, name: str) -> types.TypeInputFile:
         """Telethon sends one piece at a time, and gives the whole file up when one of them is lost."""
-        with io.BytesIO(data) if isinstance(data, bytes) else open(data, "rb", buffering=0) as source:
-            state = lambda: None if isinstance(data, bytes) else os.fstat(source.fileno())
-            before = state()
-            size = before.st_size if before else len(data)
-            number, parts, big = secrets.randbits(63), -(-size // PIECE), size > BIG
-            whole = None if big else await asyncio.to_thread(checksum, source)  # Telegram asks it of small ones
+        in_memory = isinstance(data, bytes)
+        with contextlib.nullcontext() if in_memory else open(data, "rb") as source:
+            before = None if in_memory else os.fstat(source.fileno())
+            size = len(data) if in_memory else before.st_size
+            number, parts, big = secrets.randbits(63), max(1, -(-size // PIECE)), size > BIG
+            whole = None if big else await asyncio.to_thread(checksum, data)  # Telegram asks it of small ones
+            fd = None if in_memory else source.fileno()
+            io_lock = threading.Lock()
+            use_pread = not in_memory and hasattr(os, "pread")
+
+            def read_piece(offset: int) -> bytes:
+                if in_memory:
+                    return data[offset : offset + PIECE]
+                if use_pread:
+                    return _pread_all(fd, PIECE, offset)
+                with io_lock:
+                    source.seek(offset)
+                    return _read_exact(source, PIECE)
+
+            width = min(LANES, parts)
+            first_wave = ([read_piece(n * PIECE) for n in range(width)] if in_memory
+                          else await asyncio.to_thread(lambda: [read_piece(n * PIECE) for n in range(width)]))
 
             async def lane(first: int) -> None:
                 ERRAND.set(Errand.READ)  # a piece that is sent twice is still one piece
                 for at in range(first, parts, LANES):
-                    async with self.sending:
-                        source.seek(at * PIECE)
-                        piece = source.read(PIECE)
-                        await self._insist(functions.upload.SaveBigFilePartRequest(number, at, parts, piece) if big
-                                           else functions.upload.SaveFilePartRequest(number, at, piece))  # fmt: skip
+                    if at < width:
+                        piece, first_wave[at] = first_wave[at], b""
+                    else:
+                        piece = read_piece(at * PIECE) if in_memory else await asyncio.to_thread(read_piece, at * PIECE)
+                    req = (functions.upload.SaveBigFilePartRequest(number, at, parts, piece) if big
+                           else functions.upload.SaveFilePartRequest(number, at, piece))  # fmt: skip
+                    await self._insist(req, self.sending)
 
-            await together([lane(n) for n in range(LANES)])
-            after = state()
+            await together([lane(n) for n in range(width)])
+            after = None if in_memory else os.fstat(fd)
         if before and (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise api.Refused(f"{name} changed while it was read: nothing was sent")
         return types.InputFileBig(number, parts, name) if big else custom.InputSizedFile(number, parts, name, whole, size)
 
-    async def _insist(self, request) -> None:
+    async def _insist(self, request, permit: asyncio.Semaphore | None = None) -> None:
         for left in reversed(range(STUBBORN)):
             try:
-                await self(request)
+                if permit is None:
+                    await self(request)
+                else:
+                    async with permit:
+                        await self(request)
                 return
             except (TimeoutError, ConnectionError, errors.ServerError, errors.TimedOutError):
                 if not left:
@@ -1424,8 +1480,35 @@ async def together(works: list) -> list:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def checksum(source):
-    return hashlib.md5(source.read(), usedforsecurity=False)
+def _pread_all(fd: int, size: int, offset: int) -> bytes:
+    chunks = []
+    got = 0
+    while got < size:
+        chunk = os.pread(fd, size - got, offset + got)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        got += len(chunk)
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
+def _read_exact(source, size: int) -> bytes:
+    chunks = []
+    got = 0
+    while got < size:
+        chunk = source.read(size - got)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        got += len(chunk)
+    return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+
+
+def checksum(source: bytes | str):
+    if isinstance(source, bytes):
+        return hashlib.md5(source, usedforsecurity=False)
+    with open(source, "rb") as f:
+        return hashlib.file_digest(f, lambda: hashlib.md5(usedforsecurity=False))
 
 
 def weight(size) -> int:
