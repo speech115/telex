@@ -8,6 +8,7 @@ import base64
 import binascii
 import collections
 import contextlib
+import errno
 import hashlib
 import hmac
 import http.client
@@ -160,7 +161,9 @@ def _dial_happy_eyeballs(infos: list[tuple], timeout: float) -> socket.socket:
                 try:
                     raw = rest.enter_context(contextlib.closing(socket.socket(family, kind, proto)))
                     raw.setblocking(False)
-                    raw.connect_ex(address)
+                    code = raw.connect_ex(address)
+                    if code not in (0, errno.EINPROGRESS, errno.EWOULDBLOCK):  # no way there, such as no IPv6 here
+                        raise OSError(code, os.strerror(code))
                     going.register(raw, selectors.EVENT_WRITE)
                 except OSError as e:
                     error = e

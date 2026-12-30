@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import errno
 import http.client
 import http.server
 import selectors
@@ -138,6 +139,21 @@ def test_an_address_that_refuses_gives_way_to_the_next():
         there.close()
         with contextlib.suppress(TimeoutError), pytest.raises(ConnectionError):  # Windows tries for longer than this
             events._dial_happy_eyeballs(infos, 1)
+
+
+def test_an_address_with_no_way_to_it_gives_way_at_once(monkeypatch):
+    class NoWay(socket.socket):
+        def connect_ex(self, address):
+            return errno.ENETUNREACH if address[1] == 9 else super().connect_ex(address)
+
+    with socket.create_server(("127.0.0.1", 0)) as there:
+        monkeypatch.setattr(events.socket, "socket", NoWay)
+        port = there.getsockname()[1]
+        infos = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", p)) for p in (9, port)]
+        with contextlib.closing(events._dial_happy_eyeballs(infos, 5)) as won:
+            assert won.getpeername()[1] == port
+        with pytest.raises(OSError):
+            events._dial_happy_eyeballs(infos[:1], 5)
 
 
 async def test_the_events_end_when_telex_leaves(tmp_path, monkeypatch):
