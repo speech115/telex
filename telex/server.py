@@ -428,6 +428,7 @@ def event(a: tg.Account, row: dict) -> dict:
 EVENT_CHARS = 4000
 NEWS, PAGE = 20, 100
 SIDES = 4
+AHEAD = 4  # chats asked about while Telegram is still searching
 DELETE_METHODS = frozenset({
     "channels.deleteMessages",
     "channels.deleteParticipantHistory",
@@ -760,37 +761,15 @@ def register(server: MCPServer, app: Telex) -> None:
                 return out(await tally_search(a, chat_id, who, query, first, end, kind, min(limit, 200)))
             live, more, limit = [], False, min(limit, 20_000 if local_call() else 200)
             now = app.tops()
-            if not local and (peer or (query.strip() and not author)):  # Telegram finds a sender only in one chat
-                if len(sides := OR.split(query)) > SIDES:
-                    raise api.Refused(f"at most {SIDES} words with OR; with `local` as many as you like")
-                tasks = [asyncio.create_task(
-                    a.page(peer, limit, first, search=side, from_user=author,
-                           offset_date=before(end), filter=tg.FILTERS.get(kind))
-                ) for side in sides]
-                try:
-                    pages = await asyncio.gather(*tasks)
-                except BaseException:
-                    for task in tasks:
-                        task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
-                    raise
-                for found, left in pages:
-                    live, more = [*live, *found], more or left
-            fresh = {(m.chat_id, m.id): tg.brief(m) for m in live
-                     if m and m.chat_id != api.SERVICE_PEER and (not first or m.date >= first)}  # fmt: skip
-            for m in live:
-                if getattr(m, "chat", None):
-                    a._learn(m.chat)
-            asked, lost, fresh_chats = set(fresh), set(), {}
-            while True:
-                rows = dict(fresh)
-                for row in await a.log.aloof("search", query, chat_id, limit + 1, who, *map(stamp, (first, end)), kind):
-                    rows.setdefault((row["chat_id"], row["id"]), row)
-                newest = sorted(rows.values(), key=lambda r: r["date"], reverse=True)
-                if local:
-                    break
+            asked, lost, fresh_chats = set(), set(), {}
+
+            async def logged() -> list[dict]:
+                return await a.log.aloof("search", query, chat_id, limit + 1, who, *map(stamp, (first, end)), kind)
+
+            def doubted(rows: list[dict]) -> dict:
+                """Those of the log that Telegram has to be asked about."""
                 doubt = {}
-                for r in newest[:limit]:
+                for r in rows:
                     cid = r["chat_id"]
                     if r.get("deleted") or (k := (cid, r["id"])) in asked:
                         continue
@@ -799,6 +778,41 @@ def register(server: MCPServer, app: Telex) -> None:
                     doubt[k] = r
                 for key in a.log.covered([k for k in doubt if fresh_chats[k[0]]]):
                     del doubt[key]
+                return doubt
+
+            async def ahead() -> None:
+                """Asks beside the search, not after it. What fails here is asked again below, if it is still needed."""
+                doubt = doubted((await logged())[:limit])
+                if doubt and len({cid for cid, _ in doubt}) <= AHEAD:
+                    with contextlib.suppress(errors.RPCError):
+                        lost.update(await a.confirm(list(doubt.values())))
+                        asked.update(doubt)
+
+            if not local and (peer or (query.strip() and not author)):  # Telegram finds a sender only in one chat
+                if len(sides := OR.split(query)) > SIDES:
+                    raise api.Refused(f"at most {SIDES} words with OR; with `local` as many as you like")
+                *pages, _ = await tg.together([*(
+                    a.page(peer, limit, first, search=side, from_user=author,
+                           offset_date=before(end), filter=tg.FILTERS.get(kind))
+                    for side in sides), ahead()])  # fmt: skip
+                for found, left in pages:
+                    live, more = [*live, *found], more or left
+            fresh = {(m.chat_id, m.id): tg.brief(m) for m in live
+                     if m and m.chat_id != api.SERVICE_PEER and (not first or m.date >= first)}  # fmt: skip
+            for m in live:
+                if getattr(m, "chat", None):
+                    a._learn(m.chat)
+            asked |= fresh.keys()
+            lost -= fresh.keys()
+            fresh_chats.clear()  # the news may have broken off meanwhile
+            while True:
+                rows = dict(fresh)
+                for row in await logged():
+                    rows.setdefault((row["chat_id"], row["id"]), row)
+                newest = sorted(rows.values(), key=lambda r: r["date"], reverse=True)
+                if local:
+                    break
+                doubt = doubted(newest[:limit])
                 if not doubt:
                     break
                 asked |= doubt.keys()
