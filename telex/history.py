@@ -114,9 +114,19 @@ class Lane:
         return chat, *holes[chat]
 
     async def turn(self) -> None:
-        while (time.monotonic() < self.next_at or self.a.busy or time.monotonic() - self.a.quiet < QUIET
-               or not self.a.online):  # fmt: skip
-            await asyncio.sleep(0.05)
+        activity = getattr(self.a, "_activity", None)
+        real_loop = getattr(asyncio, "wait", None) is not None
+        while True:
+            now = time.monotonic()
+            wait = max(self.next_at - now, QUIET - (now - self.a.quiet))
+            if wait <= 0 and not self.a.busy and self.a.online:
+                break
+            if real_loop and activity is not None and (self.a.busy or not self.a.online):
+                await activity.wait(activity.gen, timeout=max(wait, 0.25))
+            elif real_loop:
+                await asyncio.sleep(max(wait, 0.05))
+            else:
+                await asyncio.sleep(0.05)
         self.next_at = time.monotonic() + self.pace
 
     def _ease(self) -> None:

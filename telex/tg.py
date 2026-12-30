@@ -68,6 +68,45 @@ _ASCII_NORM = str.maketrans({chr(c): (chr(c).lower() if chr(c).isalnum() else " 
 _NONWORD = re.compile(r"[\W_]+")
 
 
+class Broadcaster:
+    """Lock-free generation-counter event broadcaster (0 allocs uncontended, cancel-safe)."""
+
+    __slots__ = ("gen", "_event", "_waiting")
+
+    def __init__(self) -> None:
+        self.gen = 0
+        self._event: asyncio.Event | None = None
+        self._waiting = 0
+
+    def notify(self) -> None:
+        self.gen += 1
+        if self._waiting and self._event is not None:
+            ev, self._event = self._event, None
+            ev.set()
+
+    async def wait(self, seen: int, timeout: float | None = None) -> int:
+        if self.gen != seen:
+            return self.gen
+        ev = self._event
+        if ev is None:
+            ev = self._event = asyncio.Event()
+        self._waiting += 1
+        try:
+            if timeout is None:
+                await ev.wait()
+            else:
+                try:
+                    async with asyncio.timeout(timeout):
+                        await ev.wait()
+                except TimeoutError:
+                    pass
+        finally:
+            self._waiting -= 1
+            if self._waiting == 0 and self._event is ev and ev.is_set():
+                self._event = None
+        return self.gen
+
+
 def norm(text: str) -> str:
     if text.isascii():
         return " ".join(text.translate(_ASCII_NORM).split())
@@ -191,6 +230,7 @@ class Log(Memory):
         self.db = sqlite3.connect(path, uri=True)
         self.path = "" if str(path) == ":memory:" else Path(path).resolve().as_uri()
         self.counting = asyncio.Lock()
+        self.changed = Broadcaster()
         self._ro_pool: list[sqlite3.Connection] = []
         self._ro_lock = threading.Lock()
         weakref.finalize(self, _close_pool, self._ro_pool, self._ro_lock)
@@ -205,6 +245,17 @@ class Log(Memory):
             self.put(rows, asked=asked, live=live)
             if live:
                 [self.grown(m["chat_id"], m["id"]) for m in rows]
+        if rows:
+            self.changed.notify()
+
+    def page(self, chat: int, rows: list[dict], low: int, high: int, *, asked: bool = False) -> None:
+        super().page(chat, rows, low, high, asked=asked)
+        if rows:
+            self.changed.notify()
+
+    def pictured(self, version: tuple[int, int, str | None], name: str, read: tuple[str, str] | None = None) -> None:
+        super().pictured(version, name, read)
+        self.changed.notify()
 
     def put(self, rows: list[dict], *, asked: bool = False, live: bool = False) -> None:
         touched = []
@@ -272,10 +323,10 @@ class Log(Memory):
 
     async def keep(self) -> None:
         while True:
-            for _ in range(30):
-                await asyncio.sleep(1)
-                if self.pieces:
-                    break
+            until = time.monotonic() + 30
+            while not self.pieces and (left := until - time.monotonic()) > 0:
+                await self.changed.wait(self.changed.gen, timeout=left)
+            await asyncio.sleep(1)  # what comes together is put in order together
             try:
                 await self.tidy()
             except sqlite3.OperationalError as e:
@@ -364,6 +415,7 @@ class Log(Memory):
                 (text, model, *key),
             )
             self.found_out(key)
+        self.changed.notify()
 
     def found_out(self, key: tuple[int, int]) -> None:
         ids = self.db.execute("SELECT id FROM messages WHERE peer_id=? AND message_id=?", key).fetchone() or ()
@@ -391,6 +443,8 @@ class Log(Memory):
                 self.bump(found, quiet=quiet)
                 if not found:
                     self.db.execute("INSERT OR IGNORE INTO tombstones VALUES(?,?,datetime('now'))", (chat_id or 0, i))
+        if ids:
+            self.changed.notify()
 
     def voiced(self, rows: list[dict]) -> list[dict]:
         media = [m for m in rows if m.get("media")]
@@ -687,6 +741,7 @@ class Account(TelegramClient):
         self.mending = asyncio.Lock()
         self.sending = asyncio.Semaphore(AT_ONCE)
         self.busy, self.quiet = 0, 0.0
+        self._activity = Broadcaster()
         self.crowds: set[int] = set()
         self.alias, self.log = alias, log
         self.names: dict[int, tuple[str, str]] = {}
@@ -739,6 +794,8 @@ class Account(TelegramClient):
             return await self._patiently(sender, request, ordered, flood_sleep_threshold)
         finally:
             self.busy, self.quiet = self.busy - 1, time.monotonic()
+            if self.busy == 0:
+                self._activity.notify()
 
     async def _patiently(self, sender, request, ordered, flood_sleep_threshold):
         trail = WIRE.get()
