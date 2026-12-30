@@ -152,8 +152,9 @@ def test_an_address_with_no_way_to_it_gives_way_at_once(monkeypatch):
         infos = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", p)) for p in (9, port)]
         with contextlib.closing(events._dial_happy_eyeballs(infos, 5)) as won:
             assert won.getpeername()[1] == port
-        with pytest.raises(OSError):
-            events._dial_happy_eyeballs(infos[:1], 5)
+        with pytest.raises(OSError) as e:
+            events._dial_happy_eyeballs(infos[:1], 1)
+        assert e.value.errno == errno.ENETUNREACH
 
 
 async def test_the_events_end_when_telex_leaves(tmp_path, monkeypatch):
