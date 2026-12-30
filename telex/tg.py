@@ -264,9 +264,10 @@ class Log(Memory):
 
     async def keep(self) -> None:
         while True:
-            seen = self.changed.gen
-            if not self.pieces:
-                await self.changed.wait(seen, timeout=30.0)
+            until = time.monotonic() + 30
+            while not self.pieces and (left := until - time.monotonic()) > 0:
+                await self.changed.wait(self.changed.gen, timeout=left)
+            await asyncio.sleep(1)  # what comes together is put in order together
             try:
                 await self.tidy()
             except sqlite3.OperationalError as e:

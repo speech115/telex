@@ -5,7 +5,7 @@ import time
 
 from conftest import Fake
 
-from telex import events, history, news
+from telex import events, history, news, tg
 
 
 async def test_broadcaster_zero_idle_wakeups_and_instant_notify(monkeypatch):
@@ -87,3 +87,46 @@ async def test_events_run_and_history_turn_wake_immediately_without_polling(tmp_
     oa._activity.notify()
     await asyncio.wait_for(turn_task, timeout=0.4)
     assert time.perf_counter() - t1 < 0.2
+
+
+async def test_a_stream_of_messages_is_carried_to_the_file_together(tmp_path, monkeypatch):
+    log = tg.Log(tmp_path / "main.db")
+    await log.tidy()
+    carried = []
+    monkeypatch.setattr(log, "_carry", lambda: carried.append(1))
+    keeper = asyncio.create_task(log.keep())
+    try:
+        for i in range(1, 26):
+            log.add([{"chat_id": 101, "id": i, "from_id": 101, "text": f"word{i}", "date": "2026-12-01T00:00:00+00:00"}], live=True)
+            await asyncio.sleep(0.1)
+    finally:
+        keeper.cancel()
+        await asyncio.gather(keeper, return_exceptions=True)
+    assert 1 <= len(carried) <= 4
+
+
+async def test_events_go_on_with_what_one_step_did_not_take(tmp_path, monkeypatch):
+    a = Fake()
+    a.log.begun = 0
+    monkeypatch.setattr(events, "PAGE", 2)
+    a.log.add([{"chat_id": 101, "id": i, "from_id": 101, "text": "hi", "date": "2026-12-01T00:00:00+00:00"} for i in range(1, 6)])
+    owner = type("O", (), {"db": {"access": {"k": {"client_id": "c", "expires_at": time.time() + 999}}, "refresh": {}}})()
+    ev = events.Events([a], owner, tmp_path, lambda acc, r: {"chat_id": r["chat_id"], "message_id": r["id"], "date": r["date"]})
+    ev.subs["s1"] = {"client": "c", "url": "https://example.com/hook", "keys": [], "wish": {},
+                     "chat": 0, "at": {"main": 0}, "until": time.time() + 999}  # fmt: skip
+    told = []
+
+    async def deliver(_id, event):
+        told.append(event["data"]["message_id"])
+        return True
+
+    monkeypatch.setattr(ev, "deliver", deliver)
+    runner = asyncio.create_task(ev.run())
+    try:
+        async with asyncio.timeout(5):
+            while len(told) < 5:
+                await asyncio.sleep(0.05)
+    finally:
+        runner.cancel()
+        await asyncio.gather(runner, return_exceptions=True)
+    assert sorted(told) == [1, 2, 3, 4, 5]

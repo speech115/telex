@@ -300,6 +300,7 @@ class Events(Extension):
     async def run(self) -> None:
         while True:
             gens = [(self._wake, self._wake.gen), *((a.log.changed, a.log.changed.gen) for a in self.accounts)]
+            failed = False
             try:
                 now = time.time()
                 if gone := [i for i, s in self.subs.items() if s["until"] <= now or not self.allowed(s["client"])]:
@@ -312,14 +313,23 @@ class Events(Extension):
                 for e in await asyncio.gather(*map(self.step, due), return_exceptions=True):
                     if isinstance(e, Exception):
                         log.error("events: a step failed", exc_info=e)
+                        failed = True
             except Exception:
                 log.exception("events: this round failed")
+                failed = True
             now = time.time()
+            soon = 1.0 if failed or any(map(self.behind, self.subs.keys() - self.failed.keys())) else 60.0
             next_wake = min(
-                [*(t for _, t in self.failed.values()), *(s["until"] for s in self.subs.values()), now + 60.0],
+                [*(t for _, t in self.failed.values()), *(s["until"] for s in self.subs.values()), now + soon],
             )
             timeout = max(0.05, next_wake - now)
             await news._wait_any(gens, timeout)
+
+    def behind(self, id: str) -> bool:
+        """More is waiting than one step takes: nothing new has to come for the next one."""
+        sub = self.subs[id]
+        return any(a.log.head() > sub["at"].get(a.alias, now_ms()) for a in self.accounts
+                   if sub["wish"].get("account", a.alias) == a.alias)  # fmt: skip
 
     async def step(self, id: str) -> None:
         sub = self.subs[id]
