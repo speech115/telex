@@ -464,3 +464,42 @@ async def test_a_list_with_the_service_chat_in_it_still_says_that_there_are_more
     monkeypatch.setattr(server, "local_call", lambda: True)
     assert server.MANY.keys() <= set(re.findall(r"\w+", await tools(a)("chats", limit=101)))
     assert not server.MANY.keys() & set(re.findall(r"\w+", await tools(a)("chats", limit=199)))
+
+
+def sick(a, times, trouble=errors.RpcCallFailError):
+    """One page in the middle is refused so many times, and the other ones come."""
+    ask, a.refused, a.after = a.__class__.__call__, 0, 0
+
+    class Sick(a.__class__):
+        async def __call__(self, r, *args, **k):
+            if isinstance(r, f.messages.GetDialogsRequest):
+                self.after += bool(self.refused)
+                if r.offset_date and r.offset_date < NOW - timedelta(minutes=400) and self.refused < times:
+                    self.refused += 1
+                    raise trouble(r)
+            return await ask(self, r, *args, **k)
+
+    a.__class__ = Sick
+
+
+async def test_a_page_of_chats_that_telegram_fails_to_give_is_asked_for_again_and_the_others_are_kept(monkeypatch):
+    monkeypatch.setattr(tg, "RECOVERY", 0, raising=False)
+    a = Crowd(1000)
+    await a.learn_names()
+    a.asked = 0
+    sick(a, 2)
+    assert [d.id for d in await a.dialogs()] == list(range(1, 1001))
+    assert a.refused == 2 and a.asked <= 13
+
+
+@pytest.mark.parametrize("trouble", [errors.RpcCallFailError, lambda r: errors.FloodWaitError(r, 900)])
+async def test_when_telegram_goes_on_failing_the_list_of_chats_stops_asking(monkeypatch, trouble):
+    monkeypatch.setattr(tg, "RECOVERY", 0, raising=False)
+    a = Crowd(3000)
+    await a.learn_names()
+    sick(a, 1000, trouble)
+    with pytest.raises(errors.RPCError):
+        await a.dialogs()
+    asked = a.after
+    await asyncio.sleep(0.1)
+    assert a.after == asked <= 12
