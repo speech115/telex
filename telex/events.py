@@ -219,7 +219,7 @@ def post(url: str, body: bytes, headers: dict[str, str]) -> tuple[int, bytes]:
             answer = line.getresponse()
             data = answer.read(65536)
             close_hdr = (answer.getheader("connection") or "").lower() == "close"
-            if answer.will_close or close_hdr:
+            if answer.will_close or close_hdr or not answer.isclosed():  # the rest of a long answer would meet the next one
                 line.close()
             else:
                 _release_conn(host, port, line)

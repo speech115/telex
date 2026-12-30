@@ -1,8 +1,12 @@
 """Tests for webhook singleton SSLContext, Happy Eyeballs SSRF checks, coalesced saves, and retry backoff."""
 
 import asyncio
+import contextlib
+import http.client
+import http.server
 import socket
 import ssl
+import threading
 import time
 
 import pytest
@@ -60,3 +64,29 @@ def test_events_singleton_ssl_and_happy_eyeballs_ssrf_checks(monkeypatch):
     ])
     with pytest.raises(PermissionError):
         events.public_addrs("rebind.example", 443)
+
+
+def test_a_long_answer_does_not_spoil_the_next_post(monkeypatch):
+    class Long(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["content-length"]))
+            self.send_response(200)
+            self.send_header("content-length", "200000")
+            self.end_headers()
+            with contextlib.suppress(OSError):
+                self.wfile.write(b"z" * 200_000)
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setattr(events, "Pinned", http.client.HTTPConnection)
+    monkeypatch.setattr(events, "_POOL", {})
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Long) as there:
+        there.daemon_threads = True
+        threading.Thread(target=there.serve_forever, daemon=True).start()
+        try:
+            assert [events.post(f"https://127.0.0.1:{there.server_port}/", b"{}", {})[0] for _ in range(3)] == [200] * 3
+        finally:
+            there.shutdown()
