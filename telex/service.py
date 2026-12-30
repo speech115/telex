@@ -53,8 +53,14 @@ After=network-online.target
 
 [Service]
 ExecStart="{program()}" serve
+Environment="MALLOC_ARENA_MAX=2"
+Environment="MALLOC_MMAP_THRESHOLD_=131072"
+Environment="MALLOC_TRIM_THRESHOLD_=131072"
 {there}Restart=on-failure
 RestartSec=30
+TimerSlackNSec=100ms
+MemoryAccounting=yes
+MemoryHigh=512M
 NoNewPrivileges=yes
 
 [Install]
