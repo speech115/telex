@@ -893,7 +893,8 @@ async def run(client, ledger: Ledger, limit: int | None = None, posts: Posts | N
     await pin(client, ledger, work.source, work.there)
     read = await both(client, ledger, ledger.chats, work.raw if ledger.pairs() == before else None)
     report = await prove(client, ledger, posts, read)
-    places = {i: [place, *ledger.rest().get(i, [])] for i, place in ledger.pairs().items()}
+    rest = ledger.rest()
+    places = {i: [place, *rest.get(i, [])] for i, place in ledger.pairs().items()}
     if touched := await amend(work, report):
         read = await both(client, ledger, ledger.chats, *read, touched, [c for i in touched for c in places[i]])
         report = await prove(client, ledger, posts, read)

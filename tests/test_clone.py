@@ -848,3 +848,12 @@ async def test_a_copy_reads_its_first_pages_at_once_and_the_rest_one_a_second(mo
     for _ in range(6):
         await pace.turn()
     assert now[0] == pytest.approx(36)
+
+
+async def test_the_parts_of_split_posts_are_read_as_often_for_many_posts_as_for_few(ledger):
+    tg = Telegram(channel())
+    await clone.run(tg, ledger)
+    asked, rest = [], ledger.rest
+    ledger.rest = lambda: asked.append(1) or rest()
+    assert (await clone.run(tg, ledger)).ok
+    assert len(asked) < 5 < len(ledger.pairs())
