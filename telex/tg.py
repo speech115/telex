@@ -1311,11 +1311,10 @@ class Account(TelegramClient):
                 media.id, media.access_hash, media.file_reference, getattr(size, "type", ""))  # fmt: skip
         else:
             total, location = getattr(media, "size", 0), media
-        lanes = min(AT_ONCE, -(-total // PIECE))
         with path.open("wb") as sink:
             async def lane(at: int) -> int:
                 got = 0
-                pieces = self.iter_download(location, offset=at, stride=lanes * PIECE,
+                pieces = self.iter_download(location, offset=at, stride=LANES * PIECE,
                                             request_size=PIECE, dc_id=media.dc_id)  # fmt: skip
                 try:
                     ahead = aiter(pieces)
@@ -1325,7 +1324,7 @@ class Account(TelegramClient):
                         if piece is None:
                             break
                         sink.seek(at), sink.write(piece)  # Windows has no pwrite
-                        got, at = got + len(piece), at + lanes * PIECE
+                        got, at = got + len(piece), at + LANES * PIECE
                         if at >= total:
                             break
                 finally:
@@ -1334,8 +1333,9 @@ class Account(TelegramClient):
 
             try:
                 async with asyncio.TaskGroup() as group:
-                    works = [group.create_task(lane(n * PIECE)) for n in range(lanes)]
-                if total and sum(t.result() for t in works) == total:
+                    lanes = [group.create_task(lane(at))
+                             for at in range(0, min(total, LANES * PIECE), PIECE)]  # fmt: skip
+                if total and sum(t.result() for t in lanes) == total:
                     return
             except* errors.FloodWaitError as e:
                 raise e.exceptions[0] from None
