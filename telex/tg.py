@@ -56,7 +56,7 @@ PIECE, LANES = 512 * 1024, 4
 AT_ONCE = 2 * LANES  # pieces of files that one account asks for, or sends, at a time, whoever wants them
 BIG = 10 * 1024 * 1024  # above it only saveBigFilePart is taken: https://core.telegram.org/api/files#uploading-files
 STUBBORN = 5
-WAITS = errors.FloodWaitError | errors.FloodPremiumWaitError
+WAITS = (errors.FloodWaitError, errors.FloodPremiumWaitError)
 ALL_CHATS = 0
 FILES = Path(call.STATE) / "files"
 KEPT = Path(call.STATE) / "attachments"
@@ -636,6 +636,7 @@ class Account(TelegramClient):
         self.held: dict[str, tuple[float, object]] = {}
         self._learn_gen = 0
         self._name_idx: tuple | None = None
+        self._deletions = 0
         self.pace = asyncio.Semaphore(AT_ONCE)
         self.add_event_handler(self._seen, events.NewMessage())
         self.add_event_handler(self._seen, events.MessageEdited())
@@ -921,6 +922,7 @@ class Account(TelegramClient):
         self.gone(event.deleted_ids, event.chat_id)
 
     def gone(self, ids: list[int], chat_id: int | None) -> None:
+        self._deletions = getattr(self, "_deletions", 0) + 1
         self.log.deleted(ids, chat_id)
         gone = set(ids) if not chat_id else ()
         for peer, (_, last, _) in self.latest.items():
@@ -1264,19 +1266,52 @@ class Account(TelegramClient):
         return rows, had + len(rows) < (found.total or 0)
 
     async def _pages(self, peer, limit: int, had: int, offset_id: int) -> tuple[list, bool]:
-        """Every next page is counted from the last message of the first one, so none waits for the one before it.
-        If something is deleted meanwhile, that count shifts and a message would be lost: the total each page brings tells."""
+        """The older pages go side by side, each by offset from the first page's tail.
+        Tail `messages.Messages` (where `p.total == len(p)`) and new arrivals above the anchor do not
+        invalidate already-fetched pages; deletions or seam inversions fall back to sequential."""
         rows = await self.get_messages(peer, PAGE, offset_id=offset_id)
         lanes, total = asyncio.Semaphore(LANES), rows.total or 0
-
-        async def page(skipped: int) -> list:
-            async with lanes:
-                return await self.get_messages(peer, PAGE, offset_id=rows[-1].id, add_offset=skipped)
-
         if (left := min(limit, total - had) - len(rows)) > 0 and rows:
-            pages = await together([page(n) for n in range(0, left, PAGE)])
-            if {page.total for page in pages} == {total}:
-                rows += itertools.chain(*pages)
+            anchor, dels = rows[-1].id, getattr(self, "_deletions", 0)
+            slices = [(n, min(PAGE, left - n)) for n in range(0, left, PAGE)]
+
+            async def page(skipped: int, want: int) -> list:
+                async with lanes:
+                    return await self.get_messages(peer, want, offset_id=anchor, add_offset=skipped)
+
+            pages = await together([page(n, want) for n, want in slices])
+            prev, joined, intact, ended, max_total = anchor, [], getattr(self, "_deletions", 0) == dels, False, total
+            for p, (_, want) in zip(pages, slices, strict=True):
+                if not intact:
+                    break
+                p_total = p.total or 0
+                is_tail = len(p) < want and p_total == len(p)
+                if not is_tail and (p_total < total or (offset_id and p_total != total)):
+                    intact = False
+                    break
+                if not is_tail and p_total > max_total:
+                    max_total = p_total
+                if not p:
+                    ended = True
+                elif ended or p[0].id >= prev:
+                    intact = False
+                    break
+                else:
+                    joined.extend(p)
+                    prev = p[-1].id
+                    if len(p) < want:
+                        ended = True
+            if intact:
+                rows = [*rows, *joined]
+                if not offset_id and max_total > total:
+                    delta = max_total - total
+                    if delta <= PAGE:
+                        newer = [m for m in await self.get_messages(peer, delta) if m.id > rows[0].id]
+                        rows = [*newer, *rows]
+                        total = max_total
+                    else:
+                        rows = await self.get_messages(peer, limit, offset_id=offset_id)
+                        total = rows.total or 0
             else:
                 rows = await self.get_messages(peer, limit, offset_id=offset_id)
                 total = rows.total or 0
@@ -1434,7 +1469,10 @@ class Account(TelegramClient):
                 return file
             _, media, _ = await self._file_to_media(file, nosound_video=True)
             kept = await self(functions.messages.UploadMediaRequest(peer, media))
-            return utils.get_input_media(getattr(kept, "photo", None) or kept.document)
+            item = getattr(kept, "photo", None) or getattr(kept, "document", None)
+            if item is None:
+                raise api.Refused(f"Telegram returned no media for {source.get('name', 'file')}")
+            return utils.get_input_media(item)
 
         return await together([ready(f) for f in files])
 
