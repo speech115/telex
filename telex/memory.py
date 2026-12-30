@@ -23,6 +23,8 @@ CREATE INDEX IF NOT EXISTS by_seq ON messages(seq, came);
 CREATE INDEX IF NOT EXISTS unsigned ON messages(id) WHERE from_id IS NULL AND peer_id>0;
 CREATE INDEX IF NOT EXISTS transcripts_active ON transcripts(status, peer_id, message_id, attempts, media_status, updated_at)
   WHERE status IN ('pending', 'retryable');
+CREATE INDEX IF NOT EXISTS photos_by_date ON messages(date DESC, peer_id, message_id, edited_at, seq, came)
+  WHERE payload->>'$.media'='photo' AND deleted_at IS NULL;
 CREATE TRIGGER IF NOT EXISTS gone_before_it_came AFTER INSERT ON messages BEGIN
   UPDATE messages SET deleted_at=t.deleted_at FROM tombstones t WHERE messages.id=NEW.id AND t.message_id=NEW.message_id
     AND t.peer_id IN (NEW.peer_id, iif(NEW.peer_id>-1000000000000, 0, NEW.peer_id));
@@ -139,6 +141,22 @@ class Memory:
     def was_deleted(self, chat: int, message: int) -> bool:
         row = self.db.execute("SELECT deleted_at FROM messages WHERE peer_id=? AND message_id=?", (chat, message)).fetchone()
         return bool(row and row[0])
+
+    def deleted_keys(self, keys: list[tuple[int, int]]) -> set[tuple[int, int]]:
+        if not keys:
+            return set()
+        return {keys[i] for (i,) in self.db.execute(
+            "SELECT key FROM json_each(?) AS pair WHERE EXISTS ("
+            "SELECT 1 FROM messages WHERE peer_id=pair.value->>0 AND message_id=pair.value->>1 AND deleted_at IS NOT NULL)",
+            (json.dumps(keys),),
+        )}
+
+    def unpictured(self, history: bool, limit: int) -> list[tuple]:
+        return self.db.execute(
+            "SELECT peer_id, message_id, edited_at FROM messages m WHERE payload->>'$.media'='photo' AND deleted_at IS NULL "
+            f"AND {'TRUE' if history else f'NOT {NEVER_NEWS}'} AND NOT EXISTS(SELECT 1 FROM pictures p "
+            "WHERE p.peer_id=m.peer_id AND p.message_id=m.message_id) ORDER BY date DESC LIMIT ?", (limit,)
+        ).fetchall()  # fmt: skip
 
     def bump(self, ids, *, quiet: bool = False) -> None:
         for i in ids:
@@ -287,7 +305,7 @@ class Memory:
         return (row[0], row[1]) if row else None
 
     def span_containing(self, chat: int, msg_id: int) -> tuple[int, int] | None:
-        row = self.db.execute("SELECT low, high FROM spans WHERE peer_id=? AND low<=? AND high>=? LIMIT 1",
+        row = self.db.execute("SELECT low, high FROM spans WHERE peer_id=? AND low<=? AND high>=? ORDER BY low DESC LIMIT 1",
                               (chat, msg_id, msg_id)).fetchone()  # fmt: skip
         return (row[0], row[1]) if row else None
 

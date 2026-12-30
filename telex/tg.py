@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import unicodedata
+import weakref
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -144,6 +145,17 @@ VOICE_PARTS = ContextVar("voice_parts", default=None)
 LONG = 50  # messages: a longer answer is made in a thread
 
 
+RO_POOL_MAX = 2  # lines for reading that one log keeps open, each with a cache of its own
+
+
+def _close_pool(pool: list[sqlite3.Connection], lock: threading.Lock) -> None:
+    with lock:
+        conns, pool[:] = list(pool), []
+    for conn in conns:
+        with contextlib.suppress(Exception):
+            conn.close()
+
+
 def owner_in(path: Path) -> int | None:
     """Whose log this is, without a change to it. A log that cannot be read is an error: it may belong to the same user."""
     with contextlib.closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as line:
@@ -157,8 +169,14 @@ class Log(Memory):
         self.db = sqlite3.connect(path, uri=True)
         self.path = "" if str(path) == ":memory:" else Path(path).resolve().as_uri()
         self.counting = asyncio.Lock()
+        self._ro_pool: list[sqlite3.Connection] = []
+        self._ro_lock = threading.Lock()
+        weakref.finalize(self, _close_pool, self._ro_pool, self._ro_lock)
         self.db.executescript(SCHEMA)
         self.prepare(norm)
+
+    def close_readers(self) -> None:
+        _close_pool(self._ro_pool, self._ro_lock)
 
     def add(self, rows: list[dict], *, asked: bool = False, live: bool = False) -> None:
         with self.db:
@@ -278,6 +296,11 @@ class Log(Memory):
             "AND x.deleted_at IS NULL ORDER BY x.message_id DESC LIMIT 1) "
             "WHERE m.from_id=m.peer_id AND m.peer_id<>? ORDER BY m.date DESC", (api.SERVICE_PEER,)
         )]  # fmt: skip
+
+    def last_heard(self) -> int:
+        return self.db.execute(
+            "SELECT max(unixepoch(updated_at)) FROM transcripts WHERE status='done'"
+        ).fetchone()[0] or 0
 
     def unheard(self, limit: int, *, for_worker: bool = False, since: str = "") -> list[tuple[int, int]]:
         eligible = (
@@ -488,20 +511,45 @@ class Log(Memory):
         found = self.fact("messages_count")
         return found if found is not None else self.db.execute("SELECT count(*) FROM messages").fetchone()[0]
 
-    async def apart(self, many: int, name: str, *args):
+    def _borrow_ro(self) -> sqlite3.Connection:
+        with self._ro_lock:
+            if self._ro_pool:
+                return self._ro_pool.pop()
+        line = sqlite3.connect(f"{self.path}?mode=ro", uri=True, isolation_level=None, check_same_thread=False)
+        line.execute("PRAGMA query_only=ON")
+        line.execute("PRAGMA cache_size=-8000")
+        line.execute("PRAGMA temp_store=MEMORY")
+        return line
+
+    def _return_ro(self, line: sqlite3.Connection) -> None:
+        with self._ro_lock:
+            if len(self._ro_pool) < RO_POOL_MAX:
+                self._ro_pool.append(line)
+                return
+        with contextlib.suppress(Exception):
+            line.close()
+
+    async def apart(self, many: int, name: str, *args, **kwargs):
         """What a method that only reads the log says. A long answer comes from a thread and a line of its own,
         so that nobody waits while the disk looks for it and the messages are taken apart."""
-        return await self.aloof(name, *args) if many > LONG else getattr(self, name)(*args)
+        return await self.aloof(name, *args, **kwargs) if many > LONG else getattr(self, name)(*args, **kwargs)
 
-    async def aloof(self, name: str, *args):
+    async def aloof(self, name: str, *args, **kwargs):
         if not self.path:
-            return getattr(self, name)(*args)
+            return getattr(self, name)(*args, **kwargs)
 
         def ask():
-            with contextlib.closing(sqlite3.connect(f"{self.path}?mode=ro", uri=True)) as line:
+            line = self._borrow_ro()
+            try:
                 twin = copy.copy(self)
                 twin.db = line
-                return getattr(twin, name)(*args)
+                result = getattr(twin, name)(*args, **kwargs)
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    line.close()
+                raise
+            self._return_ro(line)
+            return result
 
         return await asyncio.to_thread(ask)
 

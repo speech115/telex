@@ -97,12 +97,28 @@ class Shelf:
                     if work := self.came(await self.a.get_messages(chat, ids=message)):
                         await work
 
-    def tidy(self) -> None:
+    def _expired(self) -> list[tuple[Path, int, int]]:
         old = time.time() - self.rules["days"] * 86_400
+        found = []
         for path in self.folder.iterdir():
             chat, message, *_ = path.name.split("_")
-            if path.stat().st_mtime < old and not self.log.was_deleted(int(chat), int(message)):
+            if path.stat().st_mtime < old:
+                found.append((path, int(chat), int(message)))
+        return found
+
+    def tidy(self) -> None:
+        for path, chat, message in self._expired():
+            if not self.log.was_deleted(chat, message):
                 path.unlink()
+
+    async def tidy_aside(self) -> None:
+        expired = await asyncio.to_thread(self._expired)
+        if not expired:
+            return
+        deleted = await self.log.aloof("deleted_keys", [(c, m) for _, c, m in expired])
+        drop = [path for path, chat, message in expired if (chat, message) not in deleted]
+        if drop:
+            await asyncio.to_thread(lambda: [path.unlink(missing_ok=True) for path in drop])
 
 
 async def keep(a: tg.Account, rules: dict | None) -> None:
@@ -112,7 +128,7 @@ async def keep(a: tg.Account, rules: dict | None) -> None:
     a.on_came = shelf.came
     while True:
         try:
-            shelf.tidy()
+            await shelf.tidy_aside()
             await shelf.missed()
         except errors.FloodWaitError as e:
             await asyncio.sleep(e.seconds)
