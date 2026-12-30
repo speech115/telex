@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import contextlib
 import copy as copying
 import hashlib
 import json
@@ -125,6 +126,10 @@ class Ledger:
         self.db = sqlite3.connect(path)
         self.db.executescript(LEDGER)
         self.up, self.noted = {}, 0.0  # what has gone up since the last note of it
+
+    def close(self) -> None:
+        """Python itself closes a dropped connection only at some later garbage collection."""
+        self.db.close()
 
     @property
     def chats(self) -> Chats | None:
@@ -872,10 +877,10 @@ async def opened(client, ledger: Ledger, posts: Posts | None = None, raw: dict |
 
 
 async def recognised(client, source: int, copy: int, posts: Posts | None = None) -> bool:
-    ledger = Ledger(":memory:")
-    ledger.begin(source, copy, 0)
-    work = await opened(client, ledger, posts)
-    found = await reading(work)
+    with contextlib.closing(Ledger(":memory:")) as ledger:
+        ledger.begin(source, copy, 0)
+        work = await opened(client, ledger, posts)
+        found = await reading(work)
     known = bool(posts) or found.alike >= FEWEST and found.placed >= 0
     return known and found.alike * 2 >= len(work.tail)
 
