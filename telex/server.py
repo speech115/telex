@@ -32,7 +32,7 @@ from telethon import errors
 from telethon.tl.types import InputPeerSelf
 
 from . import act as acts
-from . import api, call, clones, drafts, events, history, local, news, pictures, story, tg, view, voice
+from . import api, call, clones, drafts, events, groups, history, local, news, pictures, story, tg, view, voice
 from . import batch as several
 from .memory import OR
 
@@ -1107,6 +1107,7 @@ def lifespan_of(app: Telex, config: dict, server_of, *more):
                  *(asyncio.create_task(clones.keep(app.jobs[a.alias])) for a in accounts),
                  *(asyncio.create_task(app.lanes[a.alias].run()) for a in accounts),
                  *(asyncio.create_task(pictures.keep(app.lanes[a.alias], config.get("pictures"))) for a in accounts),
+                 *(asyncio.create_task(groups.keep(a)) for a in accounts),
                  *(asyncio.create_task(a.log.keep()) for a in accounts),
                  *(asyncio.create_task(a.stay()) for a in accounts)]  # fmt: skip
         door = await local.listen(server_of(), app)
