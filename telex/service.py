@@ -38,9 +38,10 @@ def log() -> Path:
 
 
 def plist() -> bytes:
+    # Not "Background", which macOS holds back: the same work took 160 ms there and 22 ms here
     return plistlib.dumps({
         "Label": LABEL, "ProgramArguments": [program(), "serve"], "EnvironmentVariables": {"PATH": PATH} | places(), "RunAtLoad": True,
-        "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30, "ProcessType": "Background",
+        "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 30, "ProcessType": "Standard",
         "StandardOutPath": str(log()), "StandardErrorPath": str(log()),
     })  # fmt: skip
 
