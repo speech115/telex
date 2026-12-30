@@ -8,3 +8,4 @@
 4. The name is Telex: the package, the command, the paths and the texts.
 5. Work on a branch, one change in one pull request to `main`. Release only when the owner asks. See CONTRIBUTING.md for
    the map of the code.
+6. Design decisions, performance goals, and empirical notes live in PRINCIPLES.md, GOALS.md, and docs/research/.
