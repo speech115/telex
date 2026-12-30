@@ -283,6 +283,7 @@ def test_windows_stops_a_service_that_does_not_answer(tmp_path, monkeypatch):
 def test_the_files_of_the_service_name_this_program(monkeypatch):
     monkeypatch.setenv("TELEX_STATE", "/there")
     said = plistlib.loads(service.plist())
+    assert said["ProcessType"] == "Standard"  # an agent waits for its answers
     assert said["ProgramArguments"][1:] == ["serve"] and said["EnvironmentVariables"]["TELEX_STATE"] == "/there"
     assert 'Environment="TELEX_STATE=/there"' in service.systemd() and "serve\n" in service.systemd()
 
