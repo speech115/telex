@@ -114,6 +114,17 @@ class Memory:
             "SELECT peer_id FROM messages WHERE seq>=? AND came>0 AND peer_id<-1000000000000 "
             "GROUP BY peer_id ORDER BY sum(from_id IS ?)>0 DESC, count(*) DESC", (now_ms() - 86_400_000, me))]  # fmt: skip
 
+    def attached(self, since: str, kinds: tuple[str, ...]) -> list[tuple[int, int]]:
+        """What people sent to the owner with a file, and did not delete."""
+        return self.db.execute(
+            "SELECT peer_id, message_id FROM messages WHERE seq>=unixepoch(?1)*1000 AND date>=?1 AND peer_id>0 AND from_id=peer_id "
+            "AND deleted_at IS NULL AND payload->>'$.media' IN (SELECT value FROM json_each(?2)) ORDER BY seq DESC",
+            (since, json.dumps(kinds))).fetchall()  # fmt: skip
+
+    def was_deleted(self, chat: int, message: int) -> bool:
+        row = self.db.execute("SELECT deleted_at FROM messages WHERE peer_id=? AND message_id=?", (chat, message)).fetchone()
+        return bool(row and row[0])
+
     def bump(self, ids, *, quiet: bool = False) -> None:
         for i in ids:
             n = self.tick()

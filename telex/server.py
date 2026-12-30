@@ -8,9 +8,11 @@ import hashlib
 import inspect
 import json
 import logging
+import mimetypes
 import os
 import re
 import secrets
+import shutil
 import signal
 import time
 import tomllib
@@ -32,7 +34,7 @@ from telethon import errors
 from telethon.tl.types import InputPeerSelf
 
 from . import act as acts
-from . import api, call, clones, drafts, events, groups, history, local, news, pictures, story, tg, view, voice
+from . import api, attachments, call, clones, drafts, events, groups, history, local, news, pictures, story, tg, view, voice
 from . import batch as several
 from .memory import OR
 
@@ -174,12 +176,23 @@ class Telex:
         if m and isinstance(m.media, tg.types.MessageMediaStory):
             raise api.Refused(f"that message shows a story: ask with chat={tg.utils.get_peer_id(m.media.peer)} and story_id={m.media.id}")
         if not m or not m.file:
+            if not m and not story_id and (saved := self.saved(a, tg.utils.get_peer_id(peer), message_id)):
+                return [saved]
             raise api.Refused(f"no file in that {'story' if story_id else 'message'}")
         parts = [m]
         if album and m.grouped_id:  # Telegram puts at most ten in one, side by side
             near = await a.get_messages(peer, ids=list(range(max(1, m.id - 9), m.id + 10)))
             parts = [x for x in near if x and x.file and x.grouped_id == m.grouped_id]
         return await self.taken(a, parts)
+
+    def saved(self, a, chat: int, message_id: int) -> tuple[Path, str, str] | None:
+        """From a message that was deleted since."""
+        if not (kept := attachments.find(a.alias, chat, message_id)):
+            return None
+        tg.FILES.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path, about = tg.FILES / secrets.token_urlsafe(32), attachments.about(a.log, chat, message_id)
+        shutil.copyfile(kept, path)
+        return path, about.get("name") or f"{message_id}{kept.suffix}", about.get("mime") or mimetypes.guess_type(kept.name)[0] or ""
 
     async def taken(self, a, messages: list) -> list[tuple[Path, str, str]]:
         tg.FILES.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -770,7 +783,7 @@ def register(server: MCPServer, app: Telex) -> None:
     async def file(chat: str = "", message_id: int = 0, album: bool = False,
                    story_id: int = 0, part: int = 1, account: str | None = None):  # fmt: skip
         """See an attachment, or with `album` all that came together: pictures and text inline,
-        the rest as a one-hour link. part: of a long text, which comes in `parts`. story_id: of a story of this chat instead (t.me/name/s/7 is 7).
+        the rest as a one-hour link; also of a deleted message, if it was kept. part: of a long text, which comes in `parts`. story_id: of a story of this chat instead (t.me/name/s/7 is 7).
         Without a message: a one-hour URL to PUT a file to, for `send`."""
         async with telling(pick=True):
             if not (message_id or story_id):
@@ -1108,6 +1121,7 @@ def lifespan_of(app: Telex, config: dict, server_of, *more):
                  *(asyncio.create_task(app.lanes[a.alias].run()) for a in accounts),
                  *(asyncio.create_task(pictures.keep(app.lanes[a.alias], config.get("pictures"))) for a in accounts),
                  *(asyncio.create_task(groups.keep(a)) for a in accounts),
+                 *(asyncio.create_task(attachments.keep(a, attachments.rules(config))) for a in accounts),
                  *(asyncio.create_task(a.log.keep()) for a in accounts),
                  *(asyncio.create_task(a.stay()) for a in accounts)]  # fmt: skip
         door = await local.listen(server_of(), app)

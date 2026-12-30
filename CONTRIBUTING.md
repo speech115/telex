@@ -19,6 +19,7 @@ The tests never talk to Telegram. CI runs them on Linux, macOS and Windows, and 
 | `server.py`, `act.py`, `api.py` | The tools, everyday changes, any other Telegram method |
 | `tg.py`, `memory.py`, `history.py`, `groups.py`, `news.py`, `words.py` | Connections, the file of messages, search |
 | `clone.py`, `clones.py`, `proof.py`, `match.py`, `carry.py` | Copies of channels, checked message by message |
+| `attachments.py`, `voice.py`, `pictures.py` | Files that came, and the words in them |
 | `auth.py`, `events.py` | The public address, for ChatGPT and claude.ai |
 
 To try your checkout by hand without touching your own Telex, set `TELEX_STATE` and `TELEX_CONFIG` to other places and run
