@@ -245,7 +245,7 @@ def orders(text: str) -> list[str]:
             continue
         for word in needs:
             if word in low:
-                if sign.search(low):
+                if sign.search(text) or sign.search(low):  # casefold may make it longer
                     found.add(name)
                 break
     return sorted(found)

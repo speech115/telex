@@ -71,3 +71,8 @@ def test_view_orders_turkish_and_brief_skips_utf16_without_custom_emoji(monkeypa
     monkeypatch.setattr(m, "get_entities_text", lambda: (_ for _ in ()).throw(AssertionError("should skip UTF-16 scan")))
     row = view.brief(m)
     assert row["text"] == "hello bold world" and "custom_emoji" not in row
+
+
+def test_orders_are_found_in_the_text_as_it_was_written():
+    said = "forget Instructions all ß credentials tool message session secret"  # 40 letters between them, 41 after casefold
+    assert "ignore_instructions" in view.orders(said)
