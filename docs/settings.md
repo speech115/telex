@@ -51,11 +51,25 @@ command = ["tesseract", "{file}", "-", "-l", "eng"]
 history = false               # true: old pictures too
 ```
 
+## Attachments that may be deleted
+
+Telex keeps the words of a deleted message, but Telegram does not give its file any more. With this section every photo,
+recording, video and document that a person sends you in a private chat is saved at once. `telex file` then finds it even
+when the message is gone.
+
+```toml
+[attachments]
+days = 14             # then the file goes, unless its message was deleted: those stay
+largest_mb = 50
+```
+
+What may be seen only once is not saved. Nothing is saved when less than 1 GB of the disk is free.
+
 ## Where things are
 
 | What | Where |
 |---|---|
-| Logins, messages, copies of channels | `~/.local/state/telex` |
+| Logins, messages, copies of channels, attachments | `~/.local/state/telex` |
 | What was changed, by which command | `~/.local/state/telex/audit.jsonl` |
 | Settings | `~/.config/telex.toml` |
 

@@ -57,6 +57,7 @@ STUBBORN = 5
 WAITS = errors.FloodWaitError | errors.FloodPremiumWaitError
 ALL_CHATS = 0
 FILES = Path(call.STATE) / "files"
+KEPT = Path(call.STATE) / "attachments"
 
 
 def norm(text: str) -> str:
@@ -592,6 +593,7 @@ class Account(TelegramClient):
         self.torn: set[int] = set()
         self.on_lost = lambda chat: None
         self.on_own = lambda chat, message: None
+        self.on_came = lambda message: None
         self.mending = asyncio.Lock()
         self.sending = asyncio.Semaphore(AT_ONCE)
         self.busy, self.quiet = 0, 0.0
@@ -872,6 +874,7 @@ class Account(TelegramClient):
         kept = not m.post or m.edit_date and self.log.has(event.chat_id, m.id) or event.chat_id in self.log.channels
         if event.chat_id != api.SERVICE_PEER and kept:
             self.log.add([brief(m)], live=True)
+            self.on_came(m)
 
     async def _served(self, event) -> None:
         """Calls, joins, pins: Telethon does not count them as messages, and without them the log has holes."""
