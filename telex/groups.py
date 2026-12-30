@@ -21,7 +21,7 @@ MOST, AGAIN, SOONEST, LATEST = 10, 600, 10, 30
 
 async def chosen(a: tg.Account) -> list[int]:
     """Those where the owner speaks, then the busiest."""
-    return [p for p in await a.log.aloof("busiest", a._self_id) if a.kinds.get(p) == "group"][:MOST]
+    return [p for p in await a.log.aloof("busiest", a._self_id) if a.kinds.get(p) != "channel"][:MOST]
 
 
 async def look(a: tg.Account, chat: int) -> int:
@@ -53,9 +53,13 @@ async def keep(a: tg.Account) -> None:
                         wait = min(wait, await look(a, chat))
                     except CLOSED:
                         open_.remove(chat)
+                    except errors.FloodWaitError:
+                        raise
+                    except errors.RPCError as e:  # the others are asked all the same
+                        print(f"{a.alias}: groups: {type(e).__name__}", file=sys.stderr)
         except errors.FloodWaitError as e:
             wait = e.seconds + 1
-        except (ConnectionError, TimeoutError, errors.RPCError):
+        except (ConnectionError, TimeoutError):
             pass
         except Exception as e:  # noqa: BLE001
             print(f"{a.alias}: groups: {type(e).__name__}: {e}", file=sys.stderr)
