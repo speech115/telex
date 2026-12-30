@@ -293,11 +293,11 @@ def past(app) -> dict:
 async def status(state: Path, app) -> dict:
     there = await asyncio.gather(*(a.answers() for a in app.accounts))
     files = {p.name: p.stat().st_size >> 20 for p in state.glob("*.db")}
+    held = await asyncio.gather(*(a.log.aloof("held") for a in app.accounts))
     return {"accounts": {a.alias: "connected" if up else "OFFLINE"
                          for a, up in zip(app.accounts, there, strict=True)},
-            "messages": {a.alias: a.log.db.execute("select count(*) from messages").fetchone()[0]
-                         for a in app.accounts},
-            "history": past(app), "files_mb": files, "calls_7_days": summary(state)}  # fmt: skip
+            "messages": {a.alias: n for a, n in zip(app.accounts, held, strict=True)},
+            "history": past(app), "files_mb": files, "calls_7_days": await asyncio.to_thread(summary, state)}  # fmt: skip
 
 
 async def listen(server: Server, app) -> asyncio.Server:

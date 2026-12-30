@@ -10,7 +10,7 @@ from telethon._updates.messagebox import ENTRY_ACCOUNT
 from telethon.tl import functions as f
 from telethon.tl import types as t
 
-from telex import act, api, server, tg
+from telex import act, api, local, server, tg
 
 
 class LiveFake(Fake):
@@ -490,7 +490,25 @@ async def test_a_long_answer_is_made_aside_and_says_the_same(tmp_path, monkeypat
     monkeypatch.setattr(tg, "LONG", 100_000)
     a_plain_one = await ask()
     assert "сказано" in a_long_one[0] and a_long_one[0] == a_plain_one[0]
-    assert (a_long_one[1], a_plain_one[1]) == (True, False)
+    assert (a_long_one[1], a_plain_one[1]) == (True, name == "search")
+
+
+@pytest.mark.parametrize("asked", [("read", {"chat": "101", "local": True, "limit": 100}), ("status", {}),
+                                   ("search", {"query": "слово", "local": True, "limit": 5})])  # fmt: skip
+async def test_nobody_waits_while_the_disk_is_asked(tmp_path, monkeypatch, asked):
+    a = LiveFake()
+    a.log = tg.Log(tmp_path / "a.db")
+    a.log.add([{"chat_id": 101, "id": i, "from_id": 101, "from": "Маша", "text": f"слово {i}",
+                "date": f"2026-12-{1 + i // 100:02}T06:00:00+00:00"} for i in range(1, 301)])  # fmt: skip
+    monkeypatch.setattr(server, "local_call", lambda: True)
+    mcp, app, seen = MCPServer("x"), server.Telex([a], "http://x"), []
+    server.register(mcp, app)
+    a.log.db.set_trace_callback(seen.append)
+    if asked[0] == "status":
+        assert (await local.status(tmp_path, app))["messages"] == {a.alias: 300}
+    else:
+        assert "слово 300" in str(await mcp.call_tool(*asked))
+    assert not any("MATCH" in q or "count(*)" in q or "payload" in q for q in seen), seen
 
 
 def work(log, ask) -> int:

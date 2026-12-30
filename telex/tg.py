@@ -137,7 +137,7 @@ ERRAND: ContextVar[Errand] = ContextVar("errand", default=Errand.UNKNOWN)
 VOICE_PARTS = ContextVar("voice_parts", default=None)
 
 
-LONG = 500  # messages: a longer answer is made in a thread
+LONG = 50  # messages: a longer answer is made in a thread
 
 
 class Log(Memory):
@@ -464,10 +464,16 @@ class Log(Memory):
                 left = True
                 await asyncio.wait({work})
 
+    def held(self) -> int:
+        return self.db.execute("SELECT count(*) FROM messages").fetchone()[0]
+
     async def apart(self, many: int, name: str, *args):
         """What a method that only reads the log says. A long answer comes from a thread and a line of its own,
-        so that nobody waits while thousands of messages are taken apart."""
-        if many <= LONG or not self.path:
+        so that nobody waits while the disk looks for it and the messages are taken apart."""
+        return await self.aloof(name, *args) if many > LONG else getattr(self, name)(*args)
+
+    async def aloof(self, name: str, *args):
+        if not self.path:
             return getattr(self, name)(*args)
 
         def ask():
