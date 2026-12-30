@@ -124,6 +124,7 @@ class Ledger:
     def __init__(self, path: Path | str):
         self.db = sqlite3.connect(path)
         self.db.executescript(LEDGER)
+        self.up, self.noted = {}, 0.0  # what has gone up since the last note of it
 
     @property
     def chats(self) -> Chats | None:
@@ -231,9 +232,16 @@ class Ledger:
         return found.pop(-1), found
 
     def piece(self, name: str, lane: int, at: int) -> None:
+        """A note waits for the disk, so it is made once a second: what is not noted may go up again."""
+        self.up[name, lane] = at
+        if time.monotonic() - self.noted >= 1:
+            self.note_pieces()
+
+    def note_pieces(self) -> None:
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO pieces SELECT name, ?, ?, began FROM pieces "
-                            "WHERE name=? AND lane=-1", (lane, at, name))  # fmt: skip
+            self.db.executemany("INSERT OR REPLACE INTO pieces SELECT name, ?, ?, began FROM pieces "
+                                "WHERE name=? AND lane=-1", [(lane, at, name) for (name, lane), at in self.up.items()])  # fmt: skip
+        self.up, self.noted = {}, time.monotonic()
 
     def forget_pieces(self, names: list[str]) -> None:
         with self.db:
