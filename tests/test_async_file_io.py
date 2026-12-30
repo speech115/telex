@@ -137,3 +137,39 @@ def test_voice_parts_defaults_iter_download_request_size_to_piece(monkeypatch):
     finally:
         tg.VOICE_PARTS.reset(tok)
     assert seen["request_size"] == tg.PIECE
+
+
+async def test_a_piece_that_is_not_whole_sends_the_file_the_slow_way(tmp_path):
+    total = 40 * tg.PIECE
+
+    class Pieces:
+        def __init__(self, at):
+            self.at, self.over = at, False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self.over or self.at >= total:
+                raise StopAsyncIteration
+            await asyncio.sleep(0.001)
+            at, self.at = self.at, self.at + tg.LANES * tg.PIECE
+            self.over = at == 4 * tg.PIECE
+            return b"x" * (tg.PIECE // 2 if self.over else tg.PIECE)
+
+        async def close(self):
+            pass
+
+    class Torn(Fake):
+        def iter_download(self, loc, offset=0, **how):
+            return Pieces(offset)
+
+        async def download_media(self, m, sink):
+            sink.write(b"y" * total)
+
+    m = message(1, 101, "")
+    m.media = t.MessageMediaDocument(document=t.Document(
+        id=1, access_hash=1, file_reference=b"", date=NOW, mime_type="", size=total, dc_id=2, attributes=[]))
+    async with asyncio.timeout(10):
+        await Torn().fetch(m, tmp_path / "whole.bin")
+    assert (tmp_path / "whole.bin").read_bytes() == b"y" * total

@@ -1331,7 +1331,12 @@ class Account(TelegramClient):
                         while next_write in pending:
                             chunk = pending.pop(next_write)
                             next_write += len(chunk)
-                            await asyncio.to_thread(sink.write, chunk)
+                            work = asyncio.ensure_future(asyncio.to_thread(sink.write, chunk))
+                            try:
+                                await asyncio.shield(work)
+                            except asyncio.CancelledError:  # the thread goes on: nobody else may touch the file before it ends
+                                await asyncio.wait({work})
+                                raise
                             advanced.set()
 
                 async def lane(at: int) -> int:
@@ -1347,8 +1352,8 @@ class Account(TelegramClient):
                                     await advanced.wait()
                             async with self.pace:
                                 piece = await anext(ahead, None)
-                            if piece is None:
-                                break
+                            if len(piece or b"") != min(PIECE, total - at):  # the others would wait for the rest for ever
+                                raise ValueError("a piece is not whole")
                             pending[at] = piece
                             if next_write in pending:
                                 await flush_contiguous()
