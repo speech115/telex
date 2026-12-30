@@ -1,6 +1,6 @@
 import re
 
-VOWELS = "аеиоуыэюя"
+VOWELS = "аеёиоуыэюя"
 HEAD = re.compile(f"[^{VOWELS}]*[{VOWELS}]")
 # The endings are those of the Snowball stemmer for Russian: https://snowballstem.org/algorithms/russian/stemmer.html
 GERUND = re.compile("(?:[иы]в(?:ши(?:сь)?)?|(?<=[ая])в(?:ши(?:сь)?)?)$")
@@ -15,6 +15,7 @@ QUALITY = re.compile(f"(?<=[^{VOWELS}])ость?$")
 LAST = re.compile("(?:(?:ейше?)?(?<=н)н|ейше?|ь)$")
 MANY = re.compile("(?<=[^sui])s$|(?<=i)es$")
 ENGLISH = re.compile("(?:ied|ing|ed|er|est|ly|[eiy])$")
+_EN_VOWELS = frozenset("aeiouy")
 
 
 def root(word: str) -> str:
@@ -39,9 +40,24 @@ def root(word: str) -> str:
 
 
 def english(word: str) -> str:
-    one = MANY.sub("", word) if len(word) > 3 else word
-    cut = ENGLISH.sub("", one)
-    if len(cut) < 3 or not re.search("[aeiouy]", cut):
+    if len(word) > 3 and word[-1] == "s":
+        if word.endswith("ies"):
+            one = word[:-2]
+        elif word[-2] not in "sui":
+            one = word[:-1]
+        else:
+            one = word
+    else:
+        one = word
+    if one.endswith(("ied", "ing", "est")):
+        cut = one[:-3]
+    elif one.endswith(("ed", "er", "ly")):
+        cut = one[:-2]
+    elif one and one[-1] in "eiy":
+        cut = one[:-1]
+    else:
+        return one
+    if len(cut) < 3 or _EN_VOWELS.isdisjoint(cut):
         return one
     if len(one) - len(cut) > 1 and cut[-1] == cut[-2] and cut[-1] not in "aeiouls":
         return cut[:-1]
