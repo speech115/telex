@@ -108,6 +108,12 @@ class Memory:
     def head(self) -> int:
         return self.db.execute("SELECT max(seq) FROM messages").fetchone()[0] or 0
 
+    def busiest(self, me: int | None) -> list[int]:
+        """Supergroups and channels with news of the last day."""
+        return [p for (p,) in self.db.execute(
+            "SELECT peer_id FROM messages WHERE seq>=? AND came>0 AND peer_id<-1000000000000 "
+            "GROUP BY peer_id ORDER BY sum(from_id IS ?)>0 DESC, count(*) DESC", (now_ms() - 86_400_000, me))]  # fmt: skip
+
     def bump(self, ids, *, quiet: bool = False) -> None:
         for i in ids:
             n = self.tick()
