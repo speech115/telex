@@ -249,3 +249,46 @@ async def test_chatgpt_finds_the_events_over_http(world, monkeypatch):
     assert refused["error"]["code"] == -32602
     web.should_exit = True
     await task
+
+
+async def test_chats_are_told_side_by_side_and_each_in_its_order(world, monkeypatch):
+    there, most, post = [0], [0], events.post
+
+    def slow(*asked):
+        there[0] += 1
+        most[0] = max(most[0], there[0])
+        time.sleep(0.02)
+        there[0] -= 1
+        return post(*asked)
+    await world.subscribe()
+    monkeypatch.setattr(events, "post", slow)
+    world.accounts[0].log.add([row(10 * chat + n, "да", chat=chat) for n in range(3) for chat in range(201, 207)], live=True)
+    told = await world.round()
+    assert 1 < most[0] <= events.AT_ONCE and len(told) == 18
+    for chat in range(201, 207):
+        assert [e["data"]["message_id"] for e in told if e["eventId"].split("_")[2] == str(chat)] == [10 * chat + n for n in range(3)]
+    assert await world.round() == []
+
+
+async def test_one_refused_event_does_not_repeat_the_others_and_a_cursor_never_skips_it(world, monkeypatch):
+    post, bad = events.post, [True]
+
+    def picky(url, body, headers):
+        if bad[0] and json.loads(body).get("data", {}).get("message_id") == 1:
+            return 503, b""
+        return post(url, body, headers)
+    await world.subscribe()
+    monkeypatch.setattr(events, "post", picky)
+    log = world.accounts[0].log
+    log.add([row(1, "раз", chat=201)], live=True)
+    log.add([row(2, "два", chat=202)], live=True)
+    log.add([row(3, "три", chat=201)], live=True)
+    [first] = await world.round()
+    assert first["data"]["message_id"] == 2 and [tries for tries, _ in world.ev.failed.values()] == [1]
+    assert await world.round() == [] and [tries for tries, _ in world.ev.failed.values()] == [2]
+    bad[0] = False
+    assert ids(await world.round()) == [("main", 1), ("main", 3)] and not world.ev.failed
+    assert await world.round() == []
+    world.ev.subs.clear()
+    await world.subscribe(cursor=first["cursor"])
+    assert ("main", 1) in ids(await world.round())
