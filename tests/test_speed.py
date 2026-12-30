@@ -129,7 +129,7 @@ async def test_a_file_arrives_whole_in_large_pieces(tmp_path, size, photo):
     await a.fetch(m, tmp_path / "f")
     assert (tmp_path / "f").read_bytes() == a.data and not a.slow
     assert len(a.asked) == -(-size // tg.PIECE)
-    assert {x[1] for x in a.asked} == {4} and a.closed == min(tg.AT_ONCE, len(a.asked))
+    assert {x[1] for x in a.asked} == {4} and a.closed == min(4, len(a.asked))
 
 
 @pytest.mark.parametrize("why", ["broken", "short"])
