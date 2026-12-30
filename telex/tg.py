@@ -143,7 +143,7 @@ VOICE_PARTS = ContextVar("voice_parts", default=None)
 LONG = 50  # messages: a longer answer is made in a thread
 
 
-RO_POOL_MAX = 4
+RO_POOL_MAX = 2  # lines for reading that one log keeps open, each with a cache of its own
 
 
 def _close_pool(pool: list[sqlite3.Connection], lock: threading.Lock) -> None:
@@ -498,7 +498,7 @@ class Log(Memory):
                 return self._ro_pool.pop()
         line = sqlite3.connect(f"{self.path}?mode=ro", uri=True, isolation_level=None, check_same_thread=False)
         line.execute("PRAGMA query_only=ON")
-        line.execute("PRAGMA cache_size=-32000")
+        line.execute("PRAGMA cache_size=-8000")
         line.execute("PRAGMA temp_store=MEMORY")
         return line
 

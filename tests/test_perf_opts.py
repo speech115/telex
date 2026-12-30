@@ -795,3 +795,12 @@ async def test_aloof_reuses_ro_connections_without_pinning_wal_and_span_seeks(tm
     assert busy == 0
     log.close_readers()
 
+
+def test_the_lines_for_reading_of_four_logs_keep_little_memory(tmp_path):
+    log = tg.Log(tmp_path / "small.db")
+    lines = [log._borrow_ro() for _ in range(6)]
+    kib = -lines[0].execute("PRAGMA cache_size").fetchone()[0]
+    for line in lines:
+        log._return_ro(line)
+    assert 4 * len(log._ro_pool) * kib <= 64_000
+    log.close_readers()
