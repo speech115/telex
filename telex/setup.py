@@ -95,22 +95,10 @@ def client(path: Path, keys: tuple[int, str], updates: bool = False) -> Telegram
 
 
 def claim(alias: str, me: int) -> None:
-    import sqlite3
-
     for other in config().get("accounts", []):
         path = server.STATE / f"{other}.db"
-        if other != alias and path.exists():
-            try:
-                conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-                try:
-                    row = conn.execute("SELECT id FROM owner").fetchone()
-                    owner_id = row[0] if row else None
-                finally:
-                    conn.close()
-            except sqlite3.Error:
-                owner_id = None
-            if owner_id == me:
-                raise api.Refused(f"this Telegram account is connected already, as {other}")
+        if other != alias and path.exists() and tg.owner_in(path) == me:
+            raise api.Refused(f"this Telegram account is connected already, as {other}")
     tg.Log(server.STATE / f"{alias}.db").own(me)
 
 

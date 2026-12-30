@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import getpass
-import sqlite3
 import sys
 import time
 import tomllib
@@ -30,18 +29,6 @@ def named(alias: str) -> tg.Account:
     for account in server.load(alias)[1]:
         return account
     raise SystemExit(f"{alias} is not in {server.CONFIG}")
-
-
-def _ro_owner(path: Path) -> int | None:
-    try:
-        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-        try:
-            row = conn.execute("SELECT id FROM owner").fetchone()
-            return row[0] if row else None
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return None
 
 
 async def login(alias: str) -> None:
@@ -70,7 +57,7 @@ async def login(alias: str) -> None:
         try:
             for other in tomllib.loads(server.CONFIG.read_text())["accounts"]:
                 path = server.STATE / f"{other}.db"
-                if other != alias and path.exists() and _ro_owner(path) == me.id:
+                if other != alias and path.exists() and tg.owner_in(path) == me.id:
                     raise api.Refused(f"it is connected already, as {other}")
             account.log.own(me.id)
         except api.Refused as e:
@@ -142,7 +129,7 @@ async def check() -> None:
 def launcher() -> None:
     package, goal = Path(__file__).resolve().parents[1], Path("~/.local/bin/telex").expanduser()
     fresh = goal.with_suffix(".new")
-    fresh.write_text(f"""#!{sys.executable} -IS
+    fresh.write_text(f"""#!/usr/bin/python3 -IS
 import sys
 sys.path.insert(0, {str(package)!r})
 from telex.call import main

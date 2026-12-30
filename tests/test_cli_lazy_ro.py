@@ -5,7 +5,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-from telex import cli, tg
+import pytest
+
+from telex import tg
 
 
 def test_cli_module_import_defers_heavy_dependencies():
@@ -23,12 +25,13 @@ def test_ro_owner_reads_existing_db_without_opening_rw_or_creating_files(tmp_pat
     log.own(123456)
     log.db.close()
 
-    assert cli._ro_owner(db) == 123456
-    assert cli._ro_owner(tmp_path / "missing.db") is None
+    assert tg.owner_in(db) == 123456
 
-    # Corrupt/empty file returns None instead of crashing
-    bad = tmp_path / "empty.db"
-    bad.write_bytes(b"")
-    conn = sqlite3.connect(bad)
-    conn.close()
-    assert cli._ro_owner(bad) is None
+    empty = tmp_path / "empty.db"
+    empty.write_bytes(b"")
+    assert tg.owner_in(empty) is None
+
+    bad = tmp_path / "bad.db"
+    bad.write_bytes(b"not a database" * 100)
+    with pytest.raises(sqlite3.DatabaseError):
+        tg.owner_in(bad)
