@@ -36,7 +36,7 @@ HOUR = 3_600_000
 SHORTEST, USUAL, LONGEST = 60_000, 24 * HOUR, 7 * 24 * HOUR
 REACH = 24 * HOUR  # an older cursor would pour days of messages into a chat
 LATE_WORDS = HOUR
-MOST, PAGE = 16, 50
+MOST, PAGE, AT_ONCE = 16, 50, 4
 TRIES, SLOWEST = 10, 300
 PATIENCE = 10
 BOTH_KEYS, TRUSTED = 300, 900
@@ -151,6 +151,7 @@ class Events(Extension):
         self.subs: dict[str, dict] = json.loads(self.path.read_text()) if self.path.exists() else {}
         self.trusted: dict[tuple, float] = {}
         self.failed: dict[str, tuple[int, float]] = {}
+        self.told: dict[str, dict[tuple, int]] = {}  # how far a message was told, while an event before it was not taken
 
     def settings(self) -> dict:
         return {"listChanged": False}
@@ -237,6 +238,8 @@ class Events(Extension):
         until = now + max(SHORTEST, min(USUAL if ttl is None else ttl, LONGEST)) / 1000
         self.subs[id] = {"client": client, "url": url, "keys": keys, "wish": wish, "chat": chat, "at": at, "until": until}
         self.failed.pop(id, None)
+        if not old:
+            self.told.pop(id, None)
         self.save()
         return {"id": id, "refreshBefore": iso(until * 1000), "cursor": str(news.cursor(at)), "truncated": cut}
 
@@ -300,6 +303,7 @@ class Events(Extension):
                     for id in gone:
                         del self.subs[id]
                         self.failed.pop(id, None)
+                        self.told.pop(id, None)
                     self.save()
                 due = [id for id in self.subs if self.failed.get(id, (0, 0))[1] <= now]
                 for e in await asyncio.gather(*map(self.step, due), return_exceptions=True):
@@ -319,16 +323,49 @@ class Events(Extension):
         me = [await a.marked(tg.types.InputPeerSelf()) for a in mine]
         wishes = [(a, {"chat": sub["chat"], "sender": 0, "me": own, "query": ""}) for a, own in zip(mine, me, strict=True)]
         rows = news.look(wishes, at, PAGE)
+        chats: dict[tuple, list] = {}
+        queue, told = [], self.told.setdefault(id, {})
         for a, row in rows:
-            what, data = self.data(a, row, at[a.alias], sub["wish"])
+            said = tg.recall(*row[4:])
+            key = a.alias, row[4], said["id"]
+            what, data = self.data(a, row, said, max(at[a.alias], told.get(key, 0)), sub["wish"])
             after = {x: max(n, row[0]) if x in head else n for x, n in at.items()}
-            if data:
-                event = {"eventId": f"tg_{a.alias}_{row[4]}_{data['message_id']}_{what}", "name": NAME,
-                         "timestamp": data["date"], "data": data, "cursor": str(news.cursor(after))}  # fmt: skip
-                if not await self.deliver(id, event):
-                    return
-            self.move(id, after, save=bool(data))
-        if len(rows) < PAGE:
+            event = data and row[0] > told.get(key, 0) and {"eventId": f"tg_{a.alias}_{row[4]}_{data['message_id']}_{what}", "name": NAME,
+                              "timestamp": data["date"], "data": data, "cursor": str(news.cursor(after))}  # fmt: skip
+            work = event, key, row[0]
+            queue.append((*work, after))
+            if event:
+                chats.setdefault((a.alias, row[4]), []).append(work)
+        again, held = id in self.failed, False
+        going = asyncio.Semaphore(1 if again else AT_ONCE)  # an address that failed is tried with one
+
+        def forward() -> None:
+            """The place moves over what was taken, up to the first that was not."""
+            after, taken = {}, False
+            while queue and (not queue[0][0] or told.get(queue[0][1], 0) >= queue[0][2]):
+                _, key, _, after = queue.pop(0)
+                taken = bool(told.pop(key, 0)) or taken
+            self.move(id, after, save=taken)
+
+        async def lane(works: list[tuple]) -> None:
+            nonlocal held
+            for event, key, seq in works:
+                async with going:
+                    if held:
+                        return
+                    if queue[0][0] is not event and (sub := self.subs.get(id)):  # to go on from here must not skip those before it
+                        event["cursor"] = str(news.cursor(at | sub["at"]))
+                    if not await self.deliver(id, event):
+                        held = True
+                        return
+                    told[key] = seq
+                    forward()
+
+        forward()
+        await tg.together([lane(works) for works in chats.values()])
+        if held and not again and id in self.subs:  # several may have failed, or come through, side by side: it is one failure
+            self.failed[id] = 1, time.time() + 2
+        if not queue and len(rows) < PAGE:
             self.move(id, {x: max(n, head.get(x, 0)) for x, n in at.items()})
 
     def move(self, id: str, at: dict[str, int], *, save: bool = False) -> None:
@@ -358,11 +395,10 @@ class Events(Extension):
         self.failed[id] = tries, time.time() + min(2**tries, SLOWEST)
         return False
 
-    def data(self, a: tg.Account, row: tuple, since: int, wish: dict) -> tuple[str, dict | None]:
+    def data(self, a: tg.Account, row: tuple, said: dict, since: int, wish: dict) -> tuple[str, dict | None]:
         what, chat = news.what(since, row[1], row[2], row[3], row[7]), row[4]
         kind = a.kinds.get(chat) or ("person" if chat > 0 else "group")
         if wish.get("chat_kind", kind) != kind:
             return what, None
-        said = tg.recall(*row[4:])
         late = what == "heard" and said.get("transcript") and now_ms() - tg.millis(said["date"]) < LATE_WORDS
         return what, self.tell(a, said) | {"chat_kind": kind} if what == "new" or late else None
