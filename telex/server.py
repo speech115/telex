@@ -428,7 +428,7 @@ def event(a: tg.Account, row: dict) -> dict:
 EVENT_CHARS = 4000
 NEWS, PAGE = 20, 100
 SIDES = 4
-AHEAD = 4  # chats asked about while Telegram is still searching
+AHEAD = 16  # chats asked about while Telegram is still searching; 30 matches of a rare word lie in up to 13
 DELETE_METHODS = frozenset({
     "channels.deleteMessages",
     "channels.deleteParticipantHistory",
