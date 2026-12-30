@@ -152,6 +152,7 @@ class Events(Extension):
         self.trusted: dict[tuple, float] = {}
         self.failed: dict[str, tuple[int, float]] = {}
         self.told: dict[str, dict[tuple, int]] = {}  # how far a message was told, while an event before it was not taken
+        self._wake = tg.Broadcaster()
 
     def settings(self) -> dict:
         return {"listChanged": False}
@@ -241,6 +242,7 @@ class Events(Extension):
         if not old:
             self.told.pop(id, None)
         self.save()
+        self._wake.notify()
         return {"id": id, "refreshBefore": iso(until * 1000), "cursor": str(news.cursor(at)), "truncated": cut}
 
     async def unsubscribe(self, ctx, params: Subscribe) -> dict:
@@ -297,6 +299,7 @@ class Events(Extension):
 
     async def run(self) -> None:
         while True:
+            gens = [(self._wake, self._wake.gen), *((a.log.changed, a.log.changed.gen) for a in self.accounts)]
             try:
                 now = time.time()
                 if gone := [i for i, s in self.subs.items() if s["until"] <= now or not self.allowed(s["client"])]:
@@ -311,7 +314,12 @@ class Events(Extension):
                         log.error("events: a step failed", exc_info=e)
             except Exception:
                 log.exception("events: this round failed")
-            await asyncio.sleep(1)
+            now = time.time()
+            next_wake = min(
+                [*(t for _, t in self.failed.values()), *(s["until"] for s in self.subs.values()), now + 60.0],
+            )
+            timeout = max(0.05, next_wake - now)
+            await news._wait_any(gens, timeout)
 
     async def step(self, id: str) -> None:
         sub = self.subs[id]
