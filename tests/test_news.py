@@ -332,17 +332,22 @@ async def test_another_picture_in_the_same_message_has_words_of_its_own(tmp_path
 async def test_the_next_picture_comes_while_the_program_reads_and_the_program_runs_one_at_a_time(tmp_path, monkeypatch):
     monkeypatch.setattr(tg, "FILES", tmp_path / "files")
     a, seen, inside = Album(), [], []
+    reading, came = asyncio.Event(), asyncio.Event()
 
     async def recognise(command, path):
         inside.append(1)
         seen.append(f"reads {len(inside)}")
-        await asyncio.sleep(0.05)
+        reading.set()
+        await asyncio.wait_for(came.wait(), 5)  # the first one goes on until the next picture is here
         inside.pop()
         return "слово", "test"
 
     async def fetch(m, path):
-        await asyncio.sleep(0.01)
+        if seen:
+            await asyncio.wait_for(reading.wait(), 5)
         seen.append(f"fetches {m.id}, {len(inside)} inside")
+        if inside:
+            came.set()
         path.write_bytes(b"%d" % m.id)
     monkeypatch.setattr(pictures, "recognise", recognise)
     monkeypatch.setattr(a, "fetch", fetch)
