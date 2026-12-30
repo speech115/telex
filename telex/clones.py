@@ -17,6 +17,10 @@ SETTLE = 15  # Telegram repeats fresh posts among the comments with a delay
 ORPHAN = "nobody knows which account runs this clone: start it once from the account that made the copy"
 
 
+class Unknown(clone.Stop):
+    """The copy holds messages that this source does not explain."""
+
+
 @contextlib.contextmanager
 def alone(state: Path, name: str = "clone.lock"):
     with (state / name).open("w") as lock:
@@ -57,8 +61,8 @@ async def book(client, path: Path, source: int, copy: int, above: clone.Posts | 
     held = [m for m in newest if not isinstance(m, types.MessageService)
             and not (above and lookup.repeated({m.id: m}, above.copy))]  # fmt: skip
     if held and not await clone.recognised(client, source, copy, above):
-        raise clone.Stop("the copy already holds messages, there is no record here of how they got there, "
-                         "and they are not a copy of this source. Give an empty private channel")  # fmt: skip
+        raise Unknown("the copy already holds messages, there is no record here of how they got there, "
+                      "and they are not a copy of this source. Give an empty private channel")  # fmt: skip
     ledger = clone.Ledger(path)
     ledger.begin(source, copy, 0 if held or not newest else newest[0].id)
     ledger.owner = (await client.get_me()).id
@@ -86,17 +90,24 @@ async def sync(client, state: Path, source: int, copy: int, limit: int | None = 
         elif comments and here and not there:
             raise clone.Stop("a group for the comments can only be made before the first post is copied: "
                              "Telegram gives older posts no place for them")  # fmt: skip
-        reports = {"posts": await clone.run(client, posts, limit)}
+        reports, unknown = {"posts": await clone.run(client, posts, limit)}, False
         if here and there:
             await asyncio.sleep(client.pause and SETTLE)
             above = clone.Posts(source, copy, posts.pairs(), frozenset(posts.left_out()))
-            talk = await book(client, state / f"talk-{here}-{there}.db", here, there, above, sole)
-            reports["comments"] = await clone.run(client, talk, limit, above)
+            try:
+                talk = await book(client, state / f"talk-{here}-{there}.db", here, there, above, sole)
+            except Unknown:
+                unknown = True  # the posts are copied all the same
+            else:
+                reports["comments"] = await clone.run(client, talk, limit, above)
     result = {leg: r.summary() | {"different": r.different, "check_bytes": sorted(r.rehash),
                                   "ids_by_outcome": lookup.listed(r.outcomes)}
               for leg, r in reports.items()}
     if here and not there:
         result["comments"] = {"ok": False, "missing": "the copy has no group for comments"}
+    if unknown:
+        result["comments"] = {"ok": False, "missing": "the group of the copy already holds messages, there is no record here "
+                              "of how they got there, and they are not a copy of these comments: it is left as it is"}  # fmt: skip
     if refused:
         result["posts"]["look_refused"] = refused
     lookup.save(result, state / f"proof-{source}-{copy}.json")
