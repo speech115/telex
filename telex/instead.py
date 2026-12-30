@@ -219,18 +219,17 @@ def piece(text: str, marks, start: int, end: int, *, _smp: list[int] | None = No
 
 
 def cut(text: str, marks, first: int, rest: int) -> list[tuple[str, list]]:
-    total_w = wide(text)
-    if total_w <= first and len(marks or []) <= ASSUMED_MOST_MARKS:
+    if len(text) <= first and len(marks or []) <= ASSUMED_MOST_MARKS:
         return [(text, marks)]
     n_chars = len(text)
-    is_bmp = total_w == n_chars
+    is_bmp = wide(text) == n_chars
     smp = None if is_bmp else _smp_positions(text)
     starts = sorted(e.offset for e in marks or []) if marks else ()
     pieces, at = [], 0
     while at < n_chars and text[at:].strip():
         most = first if not pieces else rest
         u_at = _utf16_offset(at, smp)
-        max_end = max(at + 1, _max_char_for_utf16(at, u_at + most, n_chars, smp))
+        max_end = at + most  # the limit counts code points: https://core.telegram.org/constructor/config
         if starts:
             crowd_idx = bisect_right(starts, u_at - 1) + ASSUMED_MOST_MARKS
             if crowd_idx < len(starts):

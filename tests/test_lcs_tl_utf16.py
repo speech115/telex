@@ -74,5 +74,10 @@ def test_instead_utf16_wide_piece_and_cut_with_bmp_smp_and_surrogates():
     assert instead.wide("hello world") == 11
     emoji_text = "😀" * 50 + " " + "😀" * 50
     parts = instead.cut(emoji_text, None, 120, 120)
-    assert all(instead.wide(txt) <= 120 for txt, _ in parts)
+    assert all(len(txt) <= 120 for txt, _ in parts)
     assert "".join(txt for txt, _ in parts).replace(" ", "") == "😀" * 100
+
+
+def test_a_text_of_emoji_that_telegram_takes_whole_is_not_cut():
+    assert instead.cut("😀" * 4096, None, 4096, 4096) == [("😀" * 4096, None)]
+    assert [len(x) for x, _ in instead.cut("😀" * 5000, None, 4096, 4096)] == [4096, 904]
