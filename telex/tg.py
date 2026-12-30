@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import bisect
 import contextlib
 import copy
 import hashlib
@@ -9,6 +10,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import sys
 import time
@@ -58,11 +60,15 @@ WAITS = errors.FloodWaitError | errors.FloodPremiumWaitError
 ALL_CHATS = 0
 FILES = Path(call.STATE) / "files"
 KEPT = Path(call.STATE) / "attachments"
+_ASCII_NORM = str.maketrans({chr(c): (chr(c).lower() if chr(c).isalnum() else " ") for c in range(128)})
+_NONWORD = re.compile(r"[\W_]+")
 
 
 def norm(text: str) -> str:
+    if text.isascii():
+        return " ".join(text.translate(_ASCII_NORM).split())
     whole = unicodedata.normalize("NFC", text)  # an accent written as a sign of its own is not a gap
-    return re.sub(r"[\W_]+", " ", whole.casefold().replace("ё", "е")).strip()
+    return _NONWORD.sub(" ", whole.casefold().replace("ё", "е")).strip()
 
 
 def same(asked: str, name: str) -> bool:
@@ -92,6 +98,22 @@ class Line(ConnectionTcpFull):
         await asyncio.sleep(self.PAUSES[mine.quick])
         mine.dialled = time.monotonic()
         await super().connect(timeout, ssl)
+        writer = getattr(self, "_writer", None)
+        sock = writer.get_extra_info("socket") if writer else None
+        if sock is not None and sock.family in (socket.AF_INET, socket.AF_INET6):
+            for level, opt, val in (
+                (socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),
+                (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),
+                (socket.IPPROTO_TCP, getattr(socket, "TCP_KEEPIDLE", None), 30),
+                (socket.IPPROTO_TCP, getattr(socket, "TCP_KEEPALIVE", None), 30),
+                (socket.IPPROTO_TCP, getattr(socket, "TCP_KEEPINTVL", None), 10),
+                (socket.IPPROTO_TCP, getattr(socket, "TCP_KEEPCNT", None), 3),
+                (socket.IPPROTO_TCP, getattr(socket, "TCP_USER_TIMEOUT", None), 59_000),
+                (socket.IPPROTO_TCP, getattr(socket, "TCP_NOTSENT_LOWAT", None), 65_536),
+            ):
+                if opt is not None:
+                    with contextlib.suppress(OSError):
+                        sock.setsockopt(level, opt, val)
 
 
 class News(MessageBox):
@@ -612,6 +634,8 @@ class Account(TelegramClient):
         self.breaks = 0
         self.named_at, self.looked_at, self.naming = 0.0, 0.0, asyncio.Lock()
         self.held: dict[str, tuple[float, object]] = {}
+        self._learn_gen = 0
+        self._name_idx: tuple | None = None
         self.pace = asyncio.Semaphore(AT_ONCE)
         self.add_event_handler(self._seen, events.NewMessage())
         self.add_event_handler(self._seen, events.MessageEdited())
@@ -1020,6 +1044,7 @@ class Account(TelegramClient):
             self.usernames.pop(marked, None)
             if marked in self.names:
                 self.former[marked] = self.names.pop(marked)
+                self._learn_gen += 1
             return
         name = utils.get_display_name(entity)
         if name and entity.id != api.SERVICE_PEER:
@@ -1027,16 +1052,52 @@ class Account(TelegramClient):
             self.kinds[marked] = sort(entity)
             if getattr(entity, "username", None) or (getattr(entity, "participants_count", 0) or 0) > CROWD:
                 self.crowds.add(marked)
-            self.names[marked] = (norm(name), name)
+            pair = (norm(name), name)
+            if self.names.get(marked) != pair:
+                self.names[marked] = pair
+                self._learn_gen += 1
             self.former.pop(marked, None)
             if getattr(entity, "username", None):
                 self.usernames[marked] = entity.username.lower()
             elif not getattr(entity, "min", False):
                 self.usernames.pop(marked, None)
 
+    def _word_index(self):
+        ver = (len(self.names), self._learn_gen)
+        if self._name_idx is not None and self._name_idx[0] == ver:
+            return self._name_idx[1:]
+        by_norm: dict[str, list[int]] = {}
+        by_word: dict[str, set[int]] = {}
+        for pid, (n, _) in self.names.items():
+            by_norm.setdefault(n, []).append(pid)
+            for w in n.split():
+                by_word.setdefault(w, set()).add(pid)
+        sorted_words = sorted(by_word)
+        self._name_idx = (ver, by_norm, sorted_words, by_word)
+        return by_norm, sorted_words, by_word
+
     def candidates(self, ref: str) -> list[int]:
         if not (want := norm(ref)):
             return [i for i, (_, name) in self.names.items() if ref.strip() == name.strip() != ""]
+        if len(self.names) >= 128:
+            by_norm, sorted_words, by_word = self._word_index()
+            if exact := by_norm.get(want):
+                return list(exact)
+            sets = []
+            for w in want.split():
+                lo = bisect.bisect_left(sorted_words, w)
+                hi = bisect.bisect_left(sorted_words, w + "\U0010ffff")
+                if lo == hi:
+                    return []
+                hit: set[int] = set()
+                for idx in range(lo, hi):
+                    hit |= by_word[sorted_words[idx]]
+                sets.append(hit)
+            sets.sort(key=len)
+            found = sets[0]
+            for s in sets[1:]:
+                found = found & s
+            return list(found)
         exact = [i for i, (n, _) in self.names.items() if n == want]
         words = want.split()
         return exact or [i for i, (n, _) in self.names.items() if all(any(p.startswith(w) for p in n.split()) for w in words)]
@@ -1108,15 +1169,26 @@ class Account(TelegramClient):
             raise ValueError(f"another chat has the number {marked}")
         return entity
 
+    def _remember_held(self, key: str, peer) -> None:
+        now = time.monotonic()
+        self.held.pop(key, None)
+        self.held[key] = (now, peer)
+        if len(self.held) > 1024:
+            cutoff = now - HELD
+            self.held = {k: v for k, v in self.held.items() if v[0] >= cutoff}
+            while len(self.held) > 1024:
+                self.held.pop(next(iter(self.held)))
+
     async def holder(self, address: str):
         """Who has this @name or phone now. Both change hands, so the one who had it when last seen
         is looked at first: that is cheap, and Telegram limits how often a name may be looked up.
         Reading asks once in some minutes, a change asks each time."""
-        seen, peer = self.held.get(address.lower(), (-HELD, None))
+        key = address.lower()
+        seen, peer = self.held.get(key, (-HELD, None))
         if ERRAND.get() is Errand.READ and time.monotonic() - seen < HELD:
             return peer
         peer = await self._holder(address)
-        self.held[address.lower()] = time.monotonic(), peer
+        self._remember_held(key, peer)
         return peer
 
     async def _holder(self, address: str):
