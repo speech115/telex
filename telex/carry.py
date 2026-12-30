@@ -111,6 +111,7 @@ class Carrier:
             for lane in lanes:
                 lane.cancel()
             await asyncio.gather(*lanes, return_exceptions=True)
+            self.ledger.note_pieces()
         return types.InputFileBig(number, parts, title) if total > BIG else types.InputFile(number, parts, title, "")
 
     async def lane(self, message, thing, size, name, number, parts, total, lane: int, at: int) -> None:

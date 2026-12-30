@@ -857,3 +857,16 @@ async def test_the_parts_of_split_posts_are_read_as_often_for_many_posts_as_for_
     ledger.rest = lambda: asked.append(1) or rest()
     assert (await clone.run(tg, ledger)).ok
     assert len(asked) < 5 < len(ledger.pairs())
+
+
+def test_the_pieces_of_a_file_are_noted_once_a_second(tmp_path, monkeypatch):
+    now, ledger, seen = [100.0], clone.Ledger(tmp_path / "c.db"), []
+    monkeypatch.setattr(clone.time, "monotonic", lambda: now[0])
+    ledger.pieces("f", 0, 1, 7)
+    ledger.db.set_trace_callback(seen.append)
+    for at in range(4, 400):
+        ledger.piece("f", at % 4, at)
+        now[0] += 0.01
+    assert sum(x == "COMMIT" for x in seen) <= 5
+    ledger.note_pieces()
+    assert clone.Ledger(tmp_path / "c.db").pieces("f", 0, 1, 8) == (7, {0: 396, 1: 397, 2: 398, 3: 399})
