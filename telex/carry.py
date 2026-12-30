@@ -103,7 +103,22 @@ class Carrier:
         if parts > self.room.parts:
             raise Unfit("the file is larger than this account may send")
         number, done = self.ledger.pieces(name, time.time() - KEPT, time.time(), secrets.randbits(63))
-        lanes = [asyncio.create_task(self.lane(message, thing, size, name, number, parts, total, n, done.get(n, n)))
+        shared = [thing]
+        refresh_lock = asyncio.Lock()
+
+        async def refresh(stale_ref: bytes):
+            async with refresh_lock:
+                if getattr(shared[0], "file_reference", None) != stale_ref:
+                    return shared[0]
+                [fresh] = await self.client.get_messages(self.source, ids=[message.id])
+                held = match.things((fresh.media, fresh.rich_message)) if fresh else []
+                found = next((x for x in held if x.id == thing.id), None)
+                if found is None:
+                    raise Unfit("the file is not in the post any more") from None
+                shared[0] = found
+                return found
+
+        lanes = [asyncio.create_task(self.lane(message, shared, refresh, size, name, number, parts, total, n, done.get(n, n)))
                  for n in range(min(LANES, parts))]  # fmt: skip
         try:
             await asyncio.gather(*lanes)
@@ -111,36 +126,64 @@ class Carrier:
             for lane in lanes:
                 lane.cancel()
             await asyncio.gather(*lanes, return_exceptions=True)
+            self.ledger.flush_pieces()
         return types.InputFileBig(number, parts, title) if total > BIG else types.InputFile(number, parts, title, "")
 
-    async def lane(self, message, thing, size, name, number, parts, total, lane: int, at: int) -> None:
+    async def lane(self, message, shared, refresh, size, name, number, parts, total, lane: int, at: int) -> None:
         stuck = 0
-        while at < parts:
-            pieces = self.client.iter_download(place(thing, size), offset=at * PIECE, stride=LANES * PIECE,
-                                               request_size=PIECE, file_size=total, dc_id=thing.dc_id)  # fmt: skip
-            try:
-                async for piece in pieces:
-                    if len(piece) != min(PIECE, total - at * PIECE):
+        acked = at
+        while acked < parts:
+            cur = shared[0]
+            stale_ref = getattr(cur, "file_reference", b"")
+            q: asyncio.Queue[tuple[int, bytes] | None] = asyncio.Queue(maxsize=2)
+            dl_at = acked
+
+            async def producer(cur=cur, dl_at=dl_at, q=q) -> None:
+                pieces = self.client.iter_download(place(cur, size), offset=dl_at * PIECE, stride=LANES * PIECE,
+                                                   request_size=PIECE, file_size=total, dc_id=cur.dc_id)  # fmt: skip
+                try:
+                    async for piece in pieces:
+                        if len(piece) != min(PIECE, total - dl_at * PIECE):
+                            raise Unfit("Telegram gave less of the file than it has")
+                        await q.put((dl_at, bytes(piece)))
+                        dl_at += LANES
+                        if dl_at >= parts:
+                            break
+                    else:
                         raise Unfit("Telegram gave less of the file than it has")
+                    await q.put(None)
+                finally:
+                    await pieces.close()
+
+            async def consumer(q=q) -> None:
+                nonlocal acked, stuck
+                while True:
+                    item = await q.get()
+                    if item is None:
+                        return
+                    idx, data = item
                     await self.client(
-                        functions.upload.SaveBigFilePartRequest(number, at, parts, bytes(piece)) if total > BIG
-                        else functions.upload.SaveFilePartRequest(number, at, bytes(piece)))  # fmt: skip
-                    at, stuck = at + LANES, 0
-                    self.ledger.piece(name, lane, at)
-                    if at >= parts:
-                        break
-                else:
-                    raise Unfit("Telegram gave less of the file than it has")
+                        functions.upload.SaveBigFilePartRequest(number, idx, parts, data) if total > BIG
+                        else functions.upload.SaveFilePartRequest(number, idx, data))  # fmt: skip
+                    acked, stuck = idx + LANES, 0
+                    self.ledger.piece(name, lane, acked)
+
+            prod = asyncio.create_task(producer())
+            cons = asyncio.create_task(consumer())
+            try:
+                await asyncio.gather(prod, cons)
             except STALE:  # https://core.telegram.org/api/file-references
+                for task in (prod, cons):
+                    task.cancel()
+                await asyncio.gather(prod, cons, return_exceptions=True)
                 if (stuck := stuck + 1) > 2:
                     raise
-                [fresh] = await self.client.get_messages(self.source, ids=[message.id])
-                held = match.things((fresh.media, fresh.rich_message)) if fresh else []
-                thing = next((x for x in held if x.id == thing.id), None)
-                if thing is None:
-                    raise Unfit("the file is not in the post any more") from None
-            finally:
-                await pieces.close()
+                await refresh(stale_ref)
+            except BaseException:
+                for task in (prod, cons):
+                    task.cancel()
+                await asyncio.gather(prod, cons, return_exceptions=True)
+                raise
 
 
 def place(thing, size):
