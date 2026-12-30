@@ -48,3 +48,7 @@ def test_transcripts_active_index_messages_count_triggers_and_count_within(tmp_p
     # Parameterized json_each(:skip) in news()
     rows = log.news(0, 10, skip=[101])
     assert all(r[4] != 101 for r in rows)
+
+
+def test_a_write_does_not_carry_the_journal_itself_so_early(tmp_path):
+    assert tg.Log(tmp_path / "main.db").db.execute("PRAGMA wal_autocheckpoint").fetchone() == (20000,)

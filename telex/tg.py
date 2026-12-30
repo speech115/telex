@@ -31,7 +31,7 @@ from .view import CLOSED, brief, sort
 
 _WIN = os.name == "nt"
 SCHEMA = f"""
-PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint={1000 if _WIN else 4000};
+PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=20000;
 PRAGMA journal_size_limit={16 << 20 if _WIN else 32 << 20}; PRAGMA busy_timeout=5000; PRAGMA cache_size=-8192;
 PRAGMA temp_store=MEMORY;
 CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, peer_id INTEGER,
