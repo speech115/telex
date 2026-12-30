@@ -1,7 +1,8 @@
+import functools
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
-from telethon.tl import types
+from telethon.tl import TLObject, types
 
 # Set by Telegram itself or by other people; no client can write them into a copy.
 IMPOSSIBLE = frozenset({
@@ -17,26 +18,84 @@ IMPOSSIBLE = frozenset({
 # Per-session or per-server handles inside media, never content.
 HANDLES = frozenset({"access_hash", "file_reference", "dc_id", "results"})
 FILES = (types.Document, types.Photo)
+_FILE_SKIP = HANDLES | {"id", "date", "thumbs", "video_thumbs"}
+_POLL_SKIP = HANDLES | {"id", "hash", "creator"}
+
+
+@functools.cache
+def _tl_field_info(cls: type) -> tuple[tuple[str, ...], frozenset[str], tuple[str, ...]]:
+    init = cls.__init__
+    if hasattr(init, "__code__"):
+        c = init.__code__
+        names = tuple(k for k in c.co_varnames[1 : c.co_argcount + c.co_kwonlyargcount] if not k.startswith("_"))
+        return names, frozenset(names), tuple(sorted(names))
+    return (), frozenset(), ()
+
+
+def tl_fields(cls: type) -> tuple[str, ...]:
+    return _tl_field_info(cls)[0]
+
+
+_INTERNAL_ATTRS = frozenset({"named"})
+_PRIMITIVE = (str, int, bool, float, bytes)
+
+
+def _extra_fields(value, base_set: frozenset[str]) -> list[str] | None:
+    d = getattr(value, "__dict__", None)
+    if not d:
+        return None
+    diff = d.keys() - base_set
+    if not diff:
+        return None
+    extra = [k for k in diff if k and k[0] != "_" and k not in _INTERNAL_ATTRS]
+    return extra or None
+
+
+def field_names(value) -> tuple[str, ...]:
+    if isinstance(value, TLObject):
+        base, base_set, _ = _tl_field_info(type(value))
+        extra = _extra_fields(value, base_set)
+        return (*base, *extra) if extra else base
+    return tuple(k for k in value.to_dict() if k != "_")
 
 
 def fields(value, renditions: bool):
-    names = {k: getattr(value, k, None) for k in value.to_dict() if k != "_"}
+    names = {k: getattr(value, k, None) for k in field_names(value)}
     if not renditions and isinstance(value, types.MessageMediaDocument) and isinstance(value.document, types.Document):
         names.pop("alt_documents", None)
     return names
 
 
 def plain(value, *, renditions: bool = False):
+    if value is None or type(value) in _PRIMITIVE:
+        return value
     if isinstance(value, types.WebPage):
         return {"_": "WebPage", "url": value.url}
+    if isinstance(value, TLObject):
+        base, base_set, _ = _tl_field_info(type(value))
+        extra = _extra_fields(value, base_set)
+        names = (*base, *extra) if extra else base
+        skip = _FILE_SKIP if isinstance(value, FILES) else _POLL_SKIP if isinstance(value, types.Poll) else HANDLES
+        drop_alt = not renditions and isinstance(value, types.MessageMediaDocument) and isinstance(value.document, types.Document)
+        out = {"_": type(value).__name__}
+        for k in names:
+            if k in skip or (drop_alt and k == "alt_documents"):
+                continue
+            v = getattr(value, k, None)
+            if v is None or v is False or v == "" or v == []:
+                continue
+            pv = plain(v, renditions=renditions)
+            if pv:
+                out[k] = pv
+        return out
     if hasattr(value, "to_dict"):
         names = fields(value, renditions)
-        skip = HANDLES | ({"id", "date", "thumbs", "video_thumbs"}
-                          if isinstance(value, FILES) else set())  # fmt: skip
-        if isinstance(value, types.Poll):
-            skip = HANDLES | {"id", "hash", "creator"}
-        out = {k: plain(v, renditions=renditions) for k, v in names.items() if k not in skip}
-        return {"_": type(value).__name__} | {k: v for k, v in out.items() if v}
+        skip = _FILE_SKIP if isinstance(value, FILES) else _POLL_SKIP if isinstance(value, types.Poll) else HANDLES
+        out = {"_": type(value).__name__}
+        for k, v in names.items():
+            if k not in skip and (pv := plain(v, renditions=renditions)):
+                out[k] = pv
+        return out
     if isinstance(value, list | tuple):
         return [plain(v, renditions=renditions) for v in value]
     return value
@@ -47,7 +106,7 @@ def files(value, *, renditions: bool = False) -> list[tuple[str, int]]:
         return [(type(value).__name__, value.id)]
     if isinstance(value, types.WebPage):
         return []
-    if hasattr(value, "to_dict"):
+    if isinstance(value, TLObject) or hasattr(value, "to_dict"):
         value = list(fields(value, renditions).values())
     return [f for v in value for f in files(v, renditions=renditions)] if isinstance(value, list | tuple) else []
 
@@ -166,15 +225,32 @@ def members(messages: dict[int, object]) -> dict[int, list[int]]:
 
 
 def differences(a, b, pairs: dict[int, int], impossible: Counter) -> list[str]:
-    found = [] if type(a) is type(b) else ["type"]
-    for name in sorted((set(a.to_dict()) | set(b.to_dict())) - {"_"}):
-        x, y = (plain(getattr(m, name, None)) or None for m in (a, b))
+    ta, tb = type(a), type(b)
+    same_type = ta is tb
+    found = [] if same_type else ["type"]
+    if same_type and isinstance(a, TLObject):
+        _, base_set, sorted_base = _tl_field_info(ta)
+        ea, eb = _extra_fields(a, base_set), _extra_fields(b, base_set)
+        all_names = sorted(base_set | set(ea or ()) | set(eb or ())) if (ea or eb) else sorted_base
+    else:
+        all_names = sorted(set(field_names(a)) | set(field_names(b)))
+    for name in all_names:
+        if name == "grouped_id":
+            continue
+        va, vb = getattr(a, name, None), getattr(b, name, None)
         if name == "reply_to":
+            if va is None and vb is None:
+                continue
             x, y = parent(a, pairs), parent(b, None)
-        if name == "media" and isinstance(a.media, types.MessageMediaWebPage) and x and y:
-            # Who asked for the preview, the author or Telegram; the reader sees the same one.
-            x, y = ({k: v for k, v in z.items() if k != "manual"} for z in (x, y))
-        if name == "grouped_id" or x == y:
+        else:
+            if va is vb or (type(va) is type(vb) and type(va) in _PRIMITIVE and va == vb):
+                continue
+            x, y = plain(va) or None, plain(vb) or None
+            if name == "media" and isinstance(a.media, types.MessageMediaWebPage) and x and y:
+                # Who asked for the preview, the author or Telegram; the reader sees the same one.
+                x = {k: v for k, v in x.items() if k != "manual"}
+                y = {k: v for k, v in y.items() if k != "manual"}
+        if x == y:
             continue
         if name in IMPOSSIBLE:
             impossible[name] += x is not None
