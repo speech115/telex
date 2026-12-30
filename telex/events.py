@@ -151,7 +151,7 @@ class Events(Extension):
         self.subs: dict[str, dict] = json.loads(self.path.read_text()) if self.path.exists() else {}
         self.trusted: dict[tuple, float] = {}
         self.failed: dict[str, tuple[int, float]] = {}
-        self.told: dict[str, set[str]] = {}  # taken, while an event before them was not
+        self.told: dict[str, dict[tuple, int]] = {}  # how far a message was told, while an event before it was not taken
 
     def settings(self) -> dict:
         return {"listChanged": False}
@@ -324,30 +324,32 @@ class Events(Extension):
         wishes = [(a, {"chat": sub["chat"], "sender": 0, "me": own, "query": ""}) for a, own in zip(mine, me, strict=True)]
         rows = news.look(wishes, at, PAGE)
         chats: dict[tuple, list] = {}
-        queue, told = [], self.told.setdefault(id, set())
+        queue, told = [], self.told.setdefault(id, {})
         for a, row in rows:
-            what, data = self.data(a, row, at[a.alias], sub["wish"])
+            said = tg.recall(*row[4:])
+            key = a.alias, row[4], said["id"]
+            what, data = self.data(a, row, said, max(at[a.alias], told.get(key, 0)), sub["wish"])
             after = {x: max(n, row[0]) if x in head else n for x, n in at.items()}
-            event = data and {"eventId": f"tg_{a.alias}_{row[4]}_{data['message_id']}_{what}", "name": NAME,
+            event = data and row[0] > told.get(key, 0) and {"eventId": f"tg_{a.alias}_{row[4]}_{data['message_id']}_{what}", "name": NAME,
                               "timestamp": data["date"], "data": data, "cursor": str(news.cursor(after))}  # fmt: skip
-            queue.append((event, after))
-            if event and event["eventId"] not in told:
-                chats.setdefault((a.alias, row[4]), []).append(event)
+            work = event, key, row[0]
+            queue.append((*work, after))
+            if event:
+                chats.setdefault((a.alias, row[4]), []).append(work)
         again, held = id in self.failed, False
         going = asyncio.Semaphore(1 if again else AT_ONCE)  # an address that failed is tried with one
 
         def forward() -> None:
             """The place moves over what was taken, up to the first that was not."""
             after, taken = {}, False
-            while queue and (not queue[0][0] or queue[0][0]["eventId"] in told):
-                event, after = queue.pop(0)
-                taken = taken or bool(event)
-                told.discard(event and event["eventId"])
+            while queue and (not queue[0][0] or told.get(queue[0][1], 0) >= queue[0][2]):
+                _, key, _, after = queue.pop(0)
+                taken = bool(told.pop(key, 0)) or taken
             self.move(id, after, save=taken)
 
-        async def lane(events: list[dict]) -> None:
+        async def lane(works: list[tuple]) -> None:
             nonlocal held
-            for event in events:
+            for event, key, seq in works:
                 async with going:
                     if held:
                         return
@@ -356,11 +358,11 @@ class Events(Extension):
                     if not await self.deliver(id, event):
                         held = True
                         return
-                    told.add(event["eventId"])
+                    told[key] = seq
                     forward()
 
         forward()
-        await tg.together([lane(events) for events in chats.values()])
+        await tg.together([lane(works) for works in chats.values()])
         if held and not again and id in self.subs:  # several may have failed, or come through, side by side: it is one failure
             self.failed[id] = 1, time.time() + 2
         if not queue and len(rows) < PAGE:
@@ -393,11 +395,10 @@ class Events(Extension):
         self.failed[id] = tries, time.time() + min(2**tries, SLOWEST)
         return False
 
-    def data(self, a: tg.Account, row: tuple, since: int, wish: dict) -> tuple[str, dict | None]:
+    def data(self, a: tg.Account, row: tuple, said: dict, since: int, wish: dict) -> tuple[str, dict | None]:
         what, chat = news.what(since, row[1], row[2], row[3], row[7]), row[4]
         kind = a.kinds.get(chat) or ("person" if chat > 0 else "group")
         if wish.get("chat_kind", kind) != kind:
             return what, None
-        said = tg.recall(*row[4:])
         late = what == "heard" and said.get("transcript") and now_ms() - tg.millis(said["date"]) < LATE_WORDS
         return what, self.tell(a, said) | {"chat_kind": kind} if what == "new" or late else None

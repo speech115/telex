@@ -292,3 +292,24 @@ async def test_one_refused_event_does_not_repeat_the_others_and_a_cursor_never_s
     world.ev.subs.clear()
     await world.subscribe(cursor=first["cursor"])
     assert ("main", 1) in ids(await world.round())
+
+
+async def test_words_heard_while_an_earlier_event_is_refused_are_told_too(world, monkeypatch):
+    post, bad = events.post, [True]
+
+    def picky(url, body, headers):
+        if bad[0] and json.loads(body).get("data", {}).get("message_id") == 1:
+            return 503, b""
+        return post(url, body, headers)
+    await world.subscribe()
+    monkeypatch.setattr(events, "post", picky)
+    log = world.accounts[0].log
+    log.add([row(1, "раз", chat=201)], live=True)
+    log.add([row(2, chat=202, media="voice")], live=True)
+    assert ids(await world.round()) == [("main", 2)]
+    log.heard((202, 2), "купи хлеба", "x")
+    bad[0] = False
+    first, heard = await world.round()
+    assert ids([first, heard]) == [("main", 1), ("main", 2)] and "купи хлеба" in heard["data"]["transcript"]
+    assert not any(world.ev.told.values())
+    assert await world.round() == []
