@@ -2,6 +2,7 @@ import asyncio
 import json
 import re
 import threading
+import time
 
 import pytest
 from conftest import NOW, USERS, Fake, message
@@ -613,3 +614,15 @@ async def test_the_word_index_is_put_together_after_the_writes_and_not_in_them(t
     await log.tidy()
     assert parts() < 6 and (tmp_path / "a.db").stat().st_size > before
     assert len(log.search("слово7", None, 50)) == 12 and len(log.search("часть5", None, 50)) == 40 and not log.unfindable()
+
+
+async def test_status_survives_a_call_log_that_is_put_away_meanwhile(tmp_path, monkeypatch):
+    (tmp_path / "calls.jsonl").write_text(json.dumps({"at": time.time(), "tool": "read", "ms": 5, "error": ""}) + "\n")
+    aside = asyncio.to_thread
+
+    async def later(fn, *args):
+        (tmp_path / "calls.jsonl").unlink(missing_ok=True)
+        return await aside(fn, *args)
+    monkeypatch.setattr(asyncio, "to_thread", later)
+    status = await local.status(tmp_path, server.Telex([LiveFake()], "http://x"))
+    assert status["calls_7_days"]["read"]["calls"] == 1
