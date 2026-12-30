@@ -539,6 +539,7 @@ HELD = 5 * 60  # seconds for which reading trusts who had a @name
 PAGE = 100  # how many chats Telegram lists at once
 FAST = 3000  # longer reads go page by page with a second between them, or Telegram asks for a pause
 STRIDE = 90
+RECOVERY = 5  # seconds before Telegram is asked again for what it failed to give
 EPOCH = api.datetime.min.replace(tzinfo=UTC)
 FILTERS = {"photo": types.InputMessagesFilterPhotos, "video": types.InputMessagesFilterVideo,
            "voice": types.InputMessagesFilterRoundVoice, "audio": types.InputMessagesFilterMusic,
@@ -921,20 +922,40 @@ class Account(TelegramClient):
         dates = dates or [moment(x) for x in json.loads(self.log.fact("dates of chats") or "[]")]
         cuts = [None, *dates[1:]]
         parts = list(zip(cuts, [*cuts[1:], None], strict=True))[:-(-limit // STRIDE) if limit else None]
-        lanes, total = asyncio.Semaphore(LANES), 0
+        lanes, total, trouble = asyncio.Semaphore(LANES), 0, None
 
         async def stretch(start, end) -> list:
             nonlocal total
             rows, found = self.iter_dialogs(offset_date=start, ignore_pinned=True) if start else self.iter_dialogs(), []
-            async with lanes:
-                async for d in rows:
-                    found.append(d)
-                    if len(found) % PAGE == 0 and (end and d.message and d.message.date < end or len(found) >= limit > 0):
-                        break
+            async for d in rows:
+                found.append(d)
+                if len(found) % PAGE == 0 and (end and d.message and d.message.date < end or len(found) >= limit > 0):
+                    break
             total = max(total, getattr(rows, "total", None) or 0)
             return found
 
-        pages = await asyncio.gather(*(stretch(*x) for x in parts))
+        async def attempt(part) -> list | None:
+            nonlocal trouble
+            async with lanes:
+                if trouble:
+                    return None
+                try:
+                    return await stretch(*part)
+                except errors.RPCError as e:
+                    if abs(e.code or 500) < 500:
+                        raise
+                    trouble = e  # Telegram fails inside, and has been asked several times: the others would only add to it
+                    return None
+
+        pages, again = await together([attempt(x) for x in parts]), 2
+        while trouble:  # keep what came, and ask for the rest one by one
+            if not again:
+                raise trouble
+            again, trouble, lanes = again - 1, None, asyncio.Semaphore(1)
+            await asyncio.sleep(RECOVERY)
+            left = [n for n, page in enumerate(pages) if page is None]
+            for n, page in zip(left, await together([attempt(parts[n]) for n in left]), strict=True):
+                pages[n] = page
         joined = lambda: {d.id: d for page in pages for d in page}
         short = lambda: len(parts) > 1 and len(joined()) < min(total, limit or total)
         if short():  # what got a message meanwhile has moved to the first page
@@ -1172,7 +1193,7 @@ class Account(TelegramClient):
                 return await self.get_messages(peer, PAGE, offset_id=rows[-1].id, add_offset=skipped)
 
         if (left := min(limit, total - had) - len(rows)) > 0 and rows:
-            pages = await asyncio.gather(*(page(n) for n in range(0, left, PAGE)))
+            pages = await together([page(n) for n in range(0, left, PAGE)])
             if {page.total for page in pages} == {total}:
                 rows += itertools.chain(*pages)
             else:
@@ -1250,7 +1271,7 @@ class Account(TelegramClient):
         size = min(100, limit + 10)
         parts = [peers[start : start + size] for start in range(0, len(peers), size)]
         for near in itertools.batched(parts, LANES if limit >= PAGE else 1):
-            for rows in await asyncio.gather(*map(self._confirmed, near)):
+            for rows in await together([self._confirmed(x) for x in near]):
                 for d in rows:
                     yield d
 
