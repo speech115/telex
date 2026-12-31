@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 
 from .locks import hold
 
@@ -64,7 +65,7 @@ def unmarked(text: str) -> str:
     return re.sub(r"⟦/?\w+⟧", "", text)
 
 
-def main(words: list[str], ask, state: str) -> int:
+def main(words: list[str], ask: Callable[[list[str]], tuple[int, bytes]], state: str) -> int:
     if "--help" in words:
         print(__doc__)
         return 0
@@ -102,7 +103,7 @@ def main(words: list[str], ask, state: str) -> int:
         if batch["news"] and not place:
             sys.stdout.write(line)
             sys.stdout.flush()
-        elif batch["news"]:
+        elif batch["news"] and place:
             place.write(line, HANDED)
             if done := subprocess.run(command, shell=True, check=False, input=line, text=True,
                                       env=os.environ | {"TELEX_CURSOR": n}).returncode:  # fmt: skip

@@ -96,7 +96,8 @@ def outcome(status: int | str, tries: int) -> Outcome:
             return "taken"
         case int() if 300 <= status < 400 or status in (410, 413):
             return "given up"
-    return "given up" if tries >= TRIES else "later"
+        case _:
+            return "given up" if tries >= TRIES else "later"
 
 
 def wrong(why: str) -> MCPError:
@@ -156,7 +157,7 @@ def lines() -> httpcore2.ConnectionPool:
 def post(url: str, body: bytes, headers: dict[str, str]) -> tuple[int, bytes]:
     patience = dict.fromkeys(("connect", "read", "write", "pool"), PATIENCE)
     try:
-        with lines().stream("POST", url, headers=headers, content=body, extensions={"timeout": patience}) as answer:
+        with lines().stream("POST", url, headers=list(headers.items()), content=body, extensions={"timeout": patience}) as answer:
             said = b""
             for part in answer.iter_stream():
                 said += part
@@ -174,7 +175,7 @@ def address(url) -> str:
         parts = urlsplit(url or "")
         fine = url.isascii() and parts.scheme == "https" and parts.hostname and "%" not in parts.hostname and parts.port != 0
     except (ValueError, TypeError, AttributeError):
-        fine = False
+        fine, parts = False, urlsplit("")
     if not fine or parts.username is not None or parts.password is not None or parts.fragment:
         raise wrong("delivery.url must be an https address without a password or a fragment")
     return url
@@ -263,7 +264,7 @@ class Events(Extension):
         id, wish, url, client = self.named(params)
         if (params.delivery or {}).get("mode", "webhook") != "webhook":
             raise wrong("delivery.mode can only be webhook")
-        secret, now = (params.delivery or {}).get("secret"), time.time()
+        secret, now = (params.delivery or {}).get("secret", ""), time.time()
         key_of(secret)
         chat = await self.place_of(wish)
         old = self.living(id)

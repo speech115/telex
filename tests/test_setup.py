@@ -296,7 +296,7 @@ def test_who_may_come_in_from_outside(world, monkeypatch, capsys):
     cli.remote("https://x.example/")
     assert setup.config()["public_url"] == "https://x.example" and "a long password" not in capsys.readouterr().out
     owner = auth.Owner("https://x.example", server.STATE)
-    code = auth.pyotp.TOTP(owner.owner["totp_secret"]).now()
+    code = auth.TOTP(owner.owner["totp_secret"]).now()
     assert not owner.check("another password", code) and owner.check("a long password", code)
 
 

@@ -24,6 +24,7 @@ POST_TIMEOUT = 600
 RETRY = 300
 FRESH = timedelta(days=1)
 LANES = 3
+FLOODS = (errors.FloodWaitError, errors.FloodPremiumWaitError)
 
 
 def speech_server(settings: dict) -> httpx.AsyncClient:
@@ -70,7 +71,7 @@ async def recording_parts(parts, log: tg.Log, progress: Progress):
                 piece = await anext(stream)
             except StopAsyncIteration:
                 return
-            except (errors.FloodWaitError, errors.FloodPremiumWaitError) as e:
+            except FLOODS as e:
                 if retried or e.seconds > tg.PATIENCE:
                     raise
                 retried = True
@@ -107,7 +108,7 @@ async def transcribe(account: tg.Account, key: tuple[int, int], http: httpx.Asyn
                 sound = kept.read_bytes() if kept else await account.download_media(message, bytes)
             finally:
                 tg.VOICE_PARTS.reset(token)
-    except (ConnectionError, TimeoutError, errors.FloodWaitError, errors.FloodPremiumWaitError):
+    except (ConnectionError, TimeoutError, *FLOODS):
         raise
     except (errors.RPCError, ValueError, OSError) as e:
         log.misheard(key, type(e).__name__, final=False)
@@ -133,6 +134,20 @@ async def transcribe(account: tg.Account, key: tuple[int, int], http: httpx.Asyn
     log.misheard(key, f"HTTP {answer.status_code}", final=answer.status_code in (400, 413))
     progress.mark("failed")
     return False
+
+
+def trouble(e: BaseException) -> tuple[str, str]:
+    """What the diary says of a recording that is tried again later."""
+    match e:
+        case errors.FloodWaitError() | errors.FloodPremiumWaitError():
+            return "wait", f"seconds={e.seconds}"
+        case TimeoutError() | httpx.TimeoutException():
+            return "timeout", ""
+        case httpx.HTTPError() | ConnectionError():
+            return "offline", type(e).__name__
+        case asyncio.CancelledError():
+            return "interrupted", ""
+    return "error", type(e).__name__
 
 
 def quiet_hour(now: datetime, hours: list[int] | None) -> bool:
@@ -168,29 +183,17 @@ async def catch_up(account: tg.Account, http: httpx.AsyncClient, limit: int = 20
         for key in queue:
             try:
                 heard = await transcribe(account, key, http, progress)
-                done += heard  # not in one step with the await: the other lanes count too
-                if stop:
-                    return
-                continue
-            except (errors.FloodWaitError, errors.FloodPremiumWaitError) as e:
-                log.defer_voice(key, RETRY, e.seconds + 1)
-                progress.mark("wait", f"seconds={e.seconds}")
-            except (TimeoutError, httpx.TimeoutException):
-                log.defer_voice(key, RETRY)
-                progress.mark("timeout")
-            except (httpx.HTTPError, ConnectionError) as e:
-                log.defer_voice(key, RETRY)
-                progress.mark("offline", type(e).__name__)
-            except asyncio.CancelledError:
-                if asyncio.current_task().cancelling():
+            except (*FLOODS, TimeoutError, httpx.HTTPError, ConnectionError, asyncio.CancelledError,
+                    ValueError, AttributeError, TypeError, RuntimeError) as e:  # fmt: skip
+                if isinstance(e, asyncio.CancelledError) and asyncio.current_task().cancelling():
                     raise
-                log.defer_voice(key, RETRY)
-                progress.mark("interrupted")
-            except (ValueError, AttributeError, TypeError, RuntimeError) as e:
-                log.defer_voice(key, RETRY)
-                progress.mark("error", type(e).__name__)
-            stop = True
-            return
+                log.defer_voice(key, RETRY, e.seconds + 1 if isinstance(e, FLOODS) else 0)
+                progress.mark(*trouble(e))
+                stop = True
+            else:
+                done += heard  # not in one step with the await: the other lanes count too
+            if stop:
+                return
 
     others = [Progress(progress.slot) for _ in range(lanes - 1)]
     for other in others:

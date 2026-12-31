@@ -111,7 +111,7 @@ class Lane:
         if not holes:
             return None
         chat = max(holes, key=lambda p: (holes[p].between_known, self.reached.get(p, "9999"), self.a.latest.get(p, (tg.EPOCH,))[0]))
-        return chat, *holes[chat]
+        return chat, holes[chat][0], holes[chat][1]
 
     async def turn(self) -> None:
         while True:

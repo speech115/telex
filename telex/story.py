@@ -25,7 +25,7 @@ async def named(a, peer, ids: list[int]) -> list:
 def as_message(a, chat: int, s):
     number, kind = utils.resolve_id(chat)
     m = t.Message(s.id, kind(number), s.date, s.caption or "", media=s.media, entities=s.entities)
-    m._finish_init(a, {}, None)
+    m._finish_init(a, {}, None)  # pyright: ignore[reportAttributeAccessIssue] - Telethon adds it as it runs
     return m
 
 

@@ -50,9 +50,9 @@ def links(entities) -> list:
     return sorted((e.offset, e.length, e.url) for e in entities or () if isinstance(e, t.MessageEntityTextUrl))
 
 
-def shown(draft, topic: int = 0) -> dict | None:
+def shown(draft, topic: int = 0) -> dict:
     if not draft:
-        return None
+        return {}
     row = {"text": markdown.unparse(draft.message, draft.entities or []), "date": draft.date.isoformat(timespec="seconds"),
            "reply_to": answers(draft, topic), "topic": topic, "media": essence(draft.media or draft.rich_message),
            "mark": mark(draft)}  # fmt: skip
@@ -137,7 +137,7 @@ class Drafts:
                 with reading():
                     old, _ = await look(a, peer, topic)
             if alike(old) and (not old or styles(old.entities) == styles(entities)):
-                return {"draft": shown(old, topic), "note": "it was there already" if old else "the field was empty already"}
+                return {"draft": shown(old, topic) or None, "note": "it was there already" if old else "the field was empty already"}
             if old and mark(old) != replace and not (place in self.own and mark(old) == mark(self.own[place])):
                 raise Kept("nothing was saved: this lies in the field already, and you did not put it there. Tell the owner; "
                            "only if he wants it gone, repeat with its `mark` in `replace`", shown(old, topic))  # fmt: skip

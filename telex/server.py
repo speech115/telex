@@ -21,6 +21,7 @@ import tomllib
 import unicodedata
 import weakref
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any, NamedTuple
@@ -159,10 +160,10 @@ class Telex:
         if size == limit or not more or not rows:
             return rows, more
         left, last = limit - len(rows), rows[-1]["id"]
-        if agrees and self.trusted_log(a, chat_id):
-            if kept := await a.log.apart(left, "fresh_read", chat_id, left, last, 0, 0, "", "", rows[0]["id"]):
-                a.log.mark_asked(kept.rows)
-                return rows + kept.rows, kept.more
+        if (agrees and self.trusted_log(a, chat_id)
+                and (kept := await a.log.apart(left, "fresh_read", chat_id, left, last, 0, 0, "", "", rows[0]["id"]))):  # fmt: skip
+            a.log.mark_asked(kept.rows)
+            return rows + kept.rows, kept.more
         page, more = await a.page(peer, left, had=len(rows), offset_id=last)
         rows += [tg.brief(m) for m in page]
         a.record_top_page(chat_id, rows, more, asked=True)
@@ -214,7 +215,7 @@ class Telex:
             async with asyncio.TaskGroup() as group:
                 for m, path in zip(messages, paths, strict=True):
                     group.create_task(a.fetch(m, path))
-        except BaseException as e:
+        except BaseException as e:  # noqa: BLE001 - raised again below
             for path in paths:
                 path.unlink(missing_ok=True)
             raise (e.exceptions[0] if isinstance(e, BaseExceptionGroup) else e) from None
@@ -230,6 +231,58 @@ class Telex:
         token = secrets.token_urlsafe(32)
         self.links[token] = (now + 3600, path, name)
         return token
+
+
+@dataclass
+class Doubts:
+    """What the log found, and Telegram has to be asked about: it may have been edited or deleted since."""
+
+    app: Telex
+    a: tg.Account
+    asked: set[tuple[int, int]] = field(default_factory=set)
+    lost: set[tuple[int, int]] = field(default_factory=set)
+    unsure: set[tuple[int, int]] = field(default_factory=set)
+
+    def about(self, rows: list[dict]) -> dict[tuple[int, int], dict]:
+        doubt = {k: r for r in rows if not r.get("deleted") and (k := (r["chat_id"], r["id"])) not in self.asked}
+        trusted = {chat for chat in {chat for chat, _ in doubt} if self.app.trusted_log(self.a, chat)}
+        for key in self.a.log.covered([k for k in doubt if k[0] in trusted]):
+            del doubt[key]
+        return doubt
+
+    async def settle(self, doubt: dict[tuple[int, int], dict]) -> None:
+        self.lost |= await self.a.confirm(list(doubt.values()), unsure=self.unsure)
+        self.asked |= doubt.keys()
+
+    async def ahead(self, logged, limit: int) -> None:
+        """Asks beside the search, not after it. What fails here is asked again later, if it is still needed."""
+        doubt = self.about((await logged())[:limit])
+        chats, recent, now = len({chat for chat, _ in doubt}), self.app.ahead[self.a.alias], time.monotonic()
+        while recent and recent[0] < now - 60:
+            recent.popleft()
+        if doubt and chats <= AHEAD and len(recent) + chats <= AHEAD_A_MINUTE:
+            recent.extend([now] * chats)
+            with contextlib.suppress(errors.RPCError):
+                await self.settle(doubt)
+
+    def told(self, rows: dict[tuple[int, int], dict]) -> None:
+        for keys, why in ((self.lost, "Telegram no longer shows this chat"),
+                          (self.unsure, "Telegram asked for a pause, so it may be edited or deleted by now")):
+            for key in keys & rows.keys():
+                rows[key]["unconfirmed"] = f"from the log; {why}"
+
+
+async def asked_telegram(a: tg.Account, peer, limit: int, first, query: str, **how) -> tuple[dict[tuple[int, int], dict], bool]:
+    """What Telegram finds for any side of an OR, and whether there is more."""
+    if len(sides := OR.split(query)) > SIDES:
+        raise api.Refused(f"at most {SIDES} words with OR; with `local` as many as you like")
+    pages = await tg.together([a.page(peer, limit, first, search=side, **how) for side in sides])
+    live = [m for found, _ in pages for m in found if m]
+    for m in live:
+        if getattr(m, "chat", None):
+            a._learn(m.chat)
+    rows = {(m.chat_id, m.id): tg.brief(m) for m in live if m.chat_id != api.SERVICE_PEER and (not first or m.date >= first)}
+    return rows, any(left for _, left in pages)
 
 
 def stamp(moment) -> str:
@@ -518,7 +571,7 @@ def audit(alias: str, action: str, args: Any) -> None:
         f.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")
 
 
-def register(server: MCPServer, app: Telex) -> None:
+def register(server: MCPServer, app: Telex) -> None:  # noqa: C901, PLR0915 - every tool stands in it
     names = [a.alias for a in app.accounts]
     readers: set[str] = set()
     several_accounts = f"\naccount: {', '.join(names)}; {names[0]} if not named." if len(names) > 1 else ""
@@ -670,7 +723,8 @@ def register(server: MCPServer, app: Telex) -> None:
             return app.told(a.alias, now, await made(rows, out, (OLDER if more and not around_id else {}) | found))
 
     @tool(READ)
-    async def search(query: str = "", chat: str = "", sender: str = "", since: str = "",
+    async def search(  # noqa: C901
+                     query: str = "", chat: str = "", sender: str = "", since: str = "",
                      until: str = "", kind: str = "", limit: int = 30,
                      local: bool = False, counts: bool = False, after: str | int = "", wait: int = 0, settle: int = 5,
                      account: str | None = None) -> str:  # fmt: skip
@@ -701,78 +755,31 @@ def register(server: MCPServer, app: Telex) -> None:
             first, end = tg.moment(since), tg.moment(until, end=True)
             if counts:
                 return out(await tally_search(a, chat_id, who, query, first, end, kind, min(limit, 200)))
-            live, more, limit = [], False, min(limit, 20_000 if local_call() else 200)
+            limit = min(limit, 20_000 if local_call() else 200)
             now = app.tops()
-            asked, lost, unsure, fresh_chats = set(), set(), set(), {}
+            doubts = Doubts(app, a)
 
             async def logged() -> list[dict]:
                 return await a.log.aloof("search", query, chat_id, limit + 1, who, *map(stamp, (first, end)), kind)
 
-            def doubted(rows: list[dict]) -> dict:
-                """Those of the log that Telegram has to be asked about."""
-                doubt = {}
-                for r in rows:
-                    cid = r["chat_id"]
-                    if r.get("deleted") or (k := (cid, r["id"])) in asked:
-                        continue
-                    if cid not in fresh_chats:
-                        fresh_chats[cid] = app.trusted_log(a, cid)
-                    doubt[k] = r
-                for key in a.log.covered([k for k in doubt if fresh_chats[k[0]]]):
-                    del doubt[key]
-                return doubt
-
-            async def ahead() -> None:
-                """Asks beside the search, not after it. What fails here is asked again below, if it is still needed."""
-                doubt = doubted((await logged())[:limit])
-                chats, recent, at = len({cid for cid, _ in doubt}), app.ahead[a.alias], time.monotonic()
-                while recent and recent[0] < at - 60:
-                    recent.popleft()
-                if doubt and chats <= AHEAD and len(recent) + chats <= AHEAD_A_MINUTE:
-                    recent.extend([at] * chats)
-                    with contextlib.suppress(errors.RPCError):
-                        lost.update(await a.confirm(list(doubt.values()), unsure=unsure))
-                        asked.update(doubt)
-
+            fresh, more = {}, False
             if not local and (peer or (query.strip() and not author)):  # Telegram finds a sender only in one chat
-                if len(sides := OR.split(query)) > SIDES:
-                    raise api.Refused(f"at most {SIDES} words with OR; with `local` as many as you like")
-                *pages, _ = await tg.together([*(
-                    a.page(peer, limit, first, search=side, from_user=author,
-                           offset_date=before(end), filter=tg.FILTERS.get(kind))
-                    for side in sides), ahead()])  # fmt: skip
-                for found, left in pages:
-                    live, more = [*live, *found], more or left
-            fresh = {(m.chat_id, m.id): tg.brief(m) for m in live
-                     if m and m.chat_id != api.SERVICE_PEER and (not first or m.date >= first)}  # fmt: skip
-            for m in live:
-                if getattr(m, "chat", None):
-                    a._learn(m.chat)
-            asked |= fresh.keys()
-            lost -= fresh.keys()
-            unsure -= fresh.keys()
-            fresh_chats.clear()  # the news may have broken off meanwhile
+                (fresh, more), _ = await tg.together([
+                    asked_telegram(a, peer, limit, first, query, from_user=author, offset_date=before(end), filter=tg.FILTERS.get(kind)),
+                    doubts.ahead(logged, limit)])  # fmt: skip
+            doubts.lost.difference_update(fresh)
+            doubts.unsure.difference_update(fresh)
+            doubts.asked |= fresh.keys()
             while True:
-                rows = dict(fresh)
-                for row in await logged():
-                    rows.setdefault((row["chat_id"], row["id"]), row)
+                rows = {(row["chat_id"], row["id"]): row for row in await logged()} | fresh
                 newest = sorted(rows.values(), key=lambda r: r["date"], reverse=True)
-                if local:
+                if local or not (doubt := doubts.about(newest[:limit])):
                     break
-                doubt = doubted(newest[:limit])
-                if not doubt:
-                    break
-                asked |= doubt.keys()
-                lost |= await a.confirm(list(doubt.values()), unsure=unsure)
-            for key in lost & rows.keys():
-                rows[key]["unconfirmed"] = "from the log; Telegram no longer shows this chat"
-            for key in unsure & rows.keys():
-                rows[key]["unconfirmed"] = "from the log; Telegram asked for a pause, so it may be edited or deleted by now"
+                await doubts.settle(doubt)
+            doubts.told(rows)
             newest, longer = newest[:limit], len(newest) > limit
-            if fresh:
-                need_voice = [r for r in newest if (r["chat_id"], r["id"]) in fresh]
-                if need_voice:
-                    await a.log.apart(len(need_voice), "voiced", need_voice)
+            if need_voice := [r for r in newest if (r["chat_id"], r["id"]) in fresh]:
+                await a.log.apart(len(need_voice), "voiced", need_voice)
             found = await made(newest, lay, a, newest)
             if not local_call():
                 [excerpt(row, query) for row in found["messages"]]

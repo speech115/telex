@@ -1,8 +1,10 @@
 import re
 from datetime import datetime
+from typing import Any
 
 from telethon import utils
-from telethon.tl import custom, types
+from telethon.tl import types
+from telethon.tl.custom.file import File
 from telethon.tl.tlobject import TLObject
 
 from .api import SERVICE_PEER
@@ -14,7 +16,7 @@ NOISE = {"access_hash", "file_reference", "photo", "photos", "document", "docume
 MARKS = {types.TextBold: "**", types.TextItalic: "*", types.TextFixed: "`", types.TextStrike: "~~"}
 
 
-def essence(obj):
+def essence(obj) -> Any:
     if obj is None:
         return None
     if isinstance(obj, types.TextWithEntities):
@@ -60,7 +62,7 @@ def sort(chat) -> str:
 
 def inside(obj) -> list[dict]:
     if isinstance(obj, types.Document | types.Photo):
-        file = custom.file.File(obj)
+        file = File(obj)
         size = {"size": file.size, "seconds": getattr(file, "duration", None)}
         return [{k: v for k, v in ({"type": file.mime_type, "name": file.name} | size).items() if v}]
     if isinstance(obj, TLObject):
@@ -80,7 +82,7 @@ def words(obj) -> str:
         said = words(obj.text)
         return obj.url if said in ("", obj.url) else f"[{said}]({obj.url})"
     if mark := MARKS.get(type(obj)):
-        said = words(obj.text)
+        said = words(getattr(obj, "text", None))
         return f"{mark}{said}{mark}" if said else ""
     if isinstance(obj, types.TextCustomEmoji):
         return obj.alt or ""
@@ -99,7 +101,7 @@ def words(obj) -> str:
         return f"```{obj.language or ''}\n{words(obj.text)}\n```"
     if isinstance(obj, types.PageBlockBlockquote | types.PageBlockPullquote
                   | types.PageBlockBlockquoteBlocks):  # fmt: skip
-        quoted = words(getattr(obj, "blocks", None) or obj.text)
+        quoted = words(obj.blocks if isinstance(obj, types.PageBlockBlockquoteBlocks) else obj.text)
         shown = [f"> {line}" for line in quoted.splitlines()]
         return "\n".join([*shown, *filter(None, [words(obj.caption)])])
     inner = [v for k, v in vars(obj).items() if k not in NOISE
@@ -154,7 +156,7 @@ def brief(m) -> dict:
         "reply_to": getattr(reply, "reply_to_msg_id", None),
         "reply_to_chat": essence(elsewhere),
         "quote": CLOSED if quoted and getattr(elsewhere, "user_id", None) == SERVICE_PEER else quoted,
-        "topic": (reply.reply_to_top_id or reply.reply_to_msg_id) if getattr(reply, "forum_topic", False) else None,
+        "topic": (reply.reply_to_top_id or reply.reply_to_msg_id) if reply and getattr(reply, "forum_topic", False) else None,
         "forwarded": origin(m),
         "album": str(m.grouped_id) if m.grouped_id else None,
         "media": what,

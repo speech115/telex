@@ -7,7 +7,6 @@ import secrets
 import time
 from pathlib import Path
 
-import pyotp
 from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
@@ -16,6 +15,8 @@ from mcp.server.auth.provider import (
     construct_redirect_uri,
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from pyotp import random_base32
+from pyotp.totp import TOTP
 from starlette.responses import HTMLResponse, RedirectResponse
 
 DAY = 86400
@@ -39,12 +40,12 @@ def scrambled(password: str, salt: bytes) -> str:
 
 def enrol(state: Path, password: str) -> str:
     """Writes down who may open the door from outside; gives the address for an authenticator app."""
-    secret, salt = pyotp.random_base32(), secrets.token_bytes(16)
+    secret, salt = random_base32(), secrets.token_bytes(16)
     path = state / "owner.json"
     path.unlink(missing_ok=True)
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         json.dump({"totp_secret": secret, "password_scrypt": f"{salt.hex()}${scrambled(password, salt)}"}, f)
-    return pyotp.TOTP(secret).provisioning_uri("Telegram", issuer_name="Telex")
+    return TOTP(secret).provisioning_uri("Telegram", issuer_name="Telex")
 
 
 def plain(row: dict) -> dict:
@@ -140,7 +141,7 @@ class Owner:
         self.failures = [t for t in self.failures if t > now - 3600]
         if len(self.failures) >= 8:
             return False
-        totp, step = pyotp.TOTP(self.owner["totp_secret"]), int(now // 30)
+        totp, step = TOTP(self.owner["totp_secret"]), int(now // 30)
         hit = [c for c in (step - 1, step, step + 1)
                if c > self.last and hmac.compare_digest(totp.generate_otp(c), code)]  # fmt: skip
         salt, want = self.owner["password_scrypt"].split("$")

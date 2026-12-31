@@ -26,8 +26,10 @@ def number(after: str) -> int:
         return Memory.tick()
     if re.fullmatch(r"\d+", after):
         n = int(after)
+    elif moment := tg.moment(after):
+        n = int(moment.timestamp() * 1000) - 1
     else:
-        n = int(tg.moment(after).timestamp() * 1000) - 1
+        raise api.Refused("after is a cursor, a moment or now")
     if n > max(Memory.clock, now_ms()) + 60_000:
         raise api.Refused("this cursor lies in the future: it is not one of this Telex. Begin with after=now")
     return n
@@ -45,7 +47,8 @@ async def since(accounts: list[tg.Account], at: dict[str, int], wait: float, set
                 chat: str = "", sender: str = "", query: str = "") -> tuple[dict[str, int], list, dict]:  # fmt: skip
     if limit < 1:
         raise api.Refused("limit must be at least 1")
-    wishes, strangers = [], {}
+    wishes: list[tuple[tg.Account, dict]] = []
+    strangers: dict[str, api.Refused] = {}
     for a in accounts:
         try:
             ids = [await a.marked(await a.get_input_entity(x)) if x else 0 for x in (chat, sender)]
@@ -56,7 +59,7 @@ async def since(accounts: list[tg.Account], at: dict[str, int], wait: float, set
             "me": 0 if sender else await a.marked(tg.types.InputPeerSelf()), "query": query}))  # fmt: skip
     if not wishes:
         raise strangers.popitem()[1]
-    more = {"left_out": {alias: str(e) for alias, e in strangers.items()}} if strangers else {}
+    more: dict = {"left_out": {alias: str(e) for alias, e in strangers.items()}} if strangers else {}
     if begun := max((a.log.begun for a, _ in wishes if a.log.begun > at[a.alias]), default=0):
         more["note"] = f"news are kept from {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(begun / 1000))} on: what was changed before is not told"
     started, seen, rows, last, spoken = time.monotonic(), -1, [], 0, 0.0
@@ -82,7 +85,7 @@ async def since(accounts: list[tg.Account], at: dict[str, int], wait: float, set
             return at, [], more
         left = [settle - silent / 1000, settle * FULL - (now_ms() - rows[0][1][0]) / 1000, wait + settle * FULL - waited] if rows else [wait - waited]
         await wait_any(gens, max(0.001, min(left)))
-    told = [(a, tg.recall(*row[4:]) | {"what": what(at[a.alias], *row[1:4], row[7])}) for a, row in rows[:limit]]
+    told = [(a, tg.recall(*row[4:]) | {"what": what(at[a.alias], row[1], row[2], row[3], row[7])}) for a, row in rows[:limit]]
     if len(rows) > limit:
         return reached(rows[limit - 1][1][0]), told, more | {"more": "ask again at once with `next`"}
     return reached(seen), told, more
@@ -99,7 +102,7 @@ async def wait_any(gens: list[tuple], timeout: float) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def look(wishes, at: dict[str, int], limit: int) -> list[tuple]:
+def look(wishes: list[tuple[tg.Account, dict]], at: dict[str, int], limit: int) -> list[tuple]:
     found = []
     for a, wish in wishes:
         said = a.log.match(wish["query"]) if wish["query"].strip() else ""

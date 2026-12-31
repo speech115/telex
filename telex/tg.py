@@ -16,6 +16,7 @@ import threading
 import time
 import unicodedata
 import weakref
+from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -711,7 +712,7 @@ class Account(TelegramClient):
         self.torn: set[int] = set()
         self.on_lost = lambda chat: None
         self.on_own = lambda chat, message: None
-        self.on_came = lambda message: None
+        self.on_came: Callable[[types.Message], object] = lambda message: None
         self.mending = asyncio.Lock()
         self.sending = asyncio.Semaphore(AT_ONCE)
         self.busy, self.quiet = 0, 0.0
@@ -1153,8 +1154,7 @@ class Account(TelegramClient):
 
     async def get_input_entity(self, peer):
         if isinstance(peer, str):
-            text, picked = peer.strip(), PICKED.get()
-            must_be_exact = picked is None
+            text = peer.strip()
             link = LINK.match(text)
             path = text[link.end():] if link else ""
             if re.search(r"[?&](comment|thread)=", path):
@@ -1162,7 +1162,7 @@ class Account(TelegramClient):
                                   "channel, topic the number of the post. To answer: chat is the group")  # fmt: skip
             if post := re.fullmatch(r"(?:c/(\d+)|@?(?!joinchat/)(\w+))(?:/s)?(?:/\d+)?(/\d+)?/?(?:\?(?:single|t=\w+|&)*)?", path):
                 channel, username, topic = post.groups()
-                if topic and must_be_exact:
+                if topic and PICKED.get() is None:
                     raise api.Refused("this link names a topic too: give the chat alone, and what to answer in `reply_to`")
                 text = str(-1000000000000 - int(channel)) if channel else f"@{username}"
             if re.fullmatch(r"-?\d+", text):
@@ -1174,24 +1174,7 @@ class Account(TelegramClient):
             elif not link and text.lower() in self.usernames.values() and not self.candidates(text):
                 peer = await self.holder(f"@{text}")
             elif not link and not re.match(r"@|\+\d|https?://", text):
-                found = await self.named(text)
-                if not found:
-                    if shut := [i for i, (name, _) in self.former.items() if name == norm(text)]:
-                        raise api.Refused(f"{text!r} is closed to this account now. What the log kept of it: read with local, "
-                                          "by id", [self.introduced(i) for i in shut])  # fmt: skip
-                    raise api.Refused(f"{text!r} matches no chat")
-                alike = all(self.names[i][0] == norm(text) for i in found)
-                if must_be_exact:
-                    alike = alike and same(text, self.names[found[0]][1])
-                if len(found) > 1 or must_be_exact and not alike:
-                    found.sort(key=lambda i: self.latest.get(i, (EPOCH,))[0], reverse=True)
-                    rows = [self.introduced(i) for i in found[:10]]
-                    if len(found) == 1:
-                        raise api.Refused(f"nobody is called just {text!r}; if this is the one, pass the id", {"chats": rows})
-                    if picked is None or not alike or found[0] not in self.latest:
-                        raise api.Refused(f"{text!r} is not one chat; pass an id", {"chats": rows})
-                    picked.append({"asked": text, "taken": rows[0], "others": rows[1:]})
-                peer = found[0]
+                peer = await self._called(text)
         try:
             entity = await self._addressed(peer)
         except ValueError:
@@ -1201,6 +1184,25 @@ class Account(TelegramClient):
         if getattr(entity, "user_id", None) == api.SERVICE_PEER:
             raise api.Refused("Telegram's login-code chat is closed")
         return entity
+
+    async def _called(self, text: str) -> int:
+        """The one chat of this name. Reading may take the newest of several and say so; a change may not."""
+        found, picked = await self.named(text), PICKED.get()
+        if not found:
+            if shut := [i for i, (name, _) in self.former.items() if name == norm(text)]:
+                raise api.Refused(f"{text!r} is closed to this account now. What the log kept of it: read with local, "
+                                  "by id", [self.introduced(i) for i in shut])  # fmt: skip
+            raise api.Refused(f"{text!r} matches no chat")
+        alike = all(self.names[i][0] == norm(text) for i in found) and (picked is not None or same(text, self.names[found[0]][1]))
+        if len(found) > 1 or picked is None and not alike:
+            found.sort(key=lambda i: self.latest.get(i, (EPOCH,))[0], reverse=True)
+            rows = [self.introduced(i) for i in found[:10]]
+            if len(found) == 1:
+                raise api.Refused(f"nobody is called just {text!r}; if this is the one, pass the id", {"chats": rows})
+            if picked is None or not alike or found[0] not in self.latest:
+                raise api.Refused(f"{text!r} is not one chat; pass an id", {"chats": rows})
+            picked.append({"asked": text, "taken": rows[0], "others": rows[1:]})
+        return found[0]
 
     async def _addressed(self, peer):
         """Numbers of people, groups and channels overlap, and Telethon's memory looks at the bare number alone."""

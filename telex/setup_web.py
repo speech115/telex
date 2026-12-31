@@ -20,10 +20,11 @@ import time
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from importlib import resources
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
+from starlette.types import Receive, Scope, Send
 
 if TYPE_CHECKING:
     from .setup import Flow, Outcome
@@ -44,7 +45,7 @@ def choose_language(accept_language: str | None) -> str:
     """Russian if the browser puts it first, English otherwise."""
     if not accept_language:
         return "en"
-    ranked = []
+    ranked: list[tuple[float, int, str]] = []
     for index, part in enumerate(accept_language.split(",")):
         tag, _, params = part.strip().partition(";")
         weight = re.search(r"q=([0-9.]+)", params)
@@ -75,7 +76,7 @@ class Site:
     def url(self) -> str:
         return f"{self.origin}/{self.token}/"
 
-    async def __call__(self, scope, receive, send) -> None:
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         response = await self.respond(Request(scope, receive))
         response.headers.update(HEADERS)
         final = self.flow.is_final() and isinstance(response, HTMLResponse | JSONResponse)
@@ -110,7 +111,7 @@ class Site:
             form = None
         if not isinstance(form, dict):
             return Response(status_code=400)
-        outcome = await self.flow.act(route, form)
+        outcome = await self.flow.act(route, cast("dict[str, Any]", form))
         return JSONResponse(self.flow.view(), OUTCOMES[outcome])
 
     def _page(self, request: Request) -> Response:

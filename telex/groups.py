@@ -32,7 +32,7 @@ async def look(a: tg.Account, chat: int) -> int:
         return LATEST
     news = await a(functions.updates.GetChannelDifferenceRequest(
         types.InputChannel(known.id, known.hash), types.ChannelMessagesFilterEmpty(), state.pts, limit=10))
-    place = news.dialog.pts if isinstance(news, types.updates.ChannelDifferenceTooLong) else news.pts
+    place = getattr(news.dialog, "pts", 0) if isinstance(news, types.updates.ChannelDifferenceTooLong) else news.pts
     if channel in box.map and box.map[channel].pts < place:  # it did not come by itself: Telethon fetches it in its own order
         late = types.UpdateChannelTooLong(channel, place)
         await a._updates_queue.put(types.Updates([late], [], [], datetime.now(UTC), 0))

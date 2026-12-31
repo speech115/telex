@@ -13,7 +13,7 @@ import tomllib
 import webbrowser
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import segno
 from telethon import TelegramClient, errors, functions, utils
@@ -145,7 +145,7 @@ class Flow:
     def is_final(self) -> bool:
         return self.step in ENDED
 
-    def view(self) -> dict:
+    def view(self) -> dict[str, Any]:
         seen = {"step": self.step, "alias": self.alias, "error": self.error,
                 "paths": {"config": shown(server.CONFIG), "session": shown(session(self.alias))}}  # fmt: skip
         if self.step == "qr" and self.qr:
@@ -160,7 +160,7 @@ class Flow:
             seen["user"] = {"first_name": utils.get_display_name(self.user), "username": self.user.username}
         return seen
 
-    async def act(self, action: str, form: dict) -> Outcome:
+    async def act(self, action: str, form: dict[str, Any]) -> Outcome:
         if action not in ACTIONS:
             return "unknown"
         steps, do = ACTIONS[action]

@@ -17,7 +17,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple, get_args
 
 from telethon import errors, utils
 from telethon.tl import functions, types
@@ -43,7 +43,8 @@ THIS_MESSAGE_REFUSED = re.compile("BROADCAST_PUBLIC_VOTERS|TODO|STORY|GIVEAWAY|I
 MOST_REFUSED_IN_A_ROW = 3
 FEWEST = 3
 LONGEST_NAMED_CAPTION, LONGEST_NAMED_TEXT = 900, 3900
-WAYS = ("forward", "anew", "carried", "bare", "words", "plain words")
+type Way = Literal["forward", "anew", "carried", "bare", "words", "plain words"]
+WAYS: tuple[Way, ...] = get_args(Way.__value__)
 EDITABLE = {"message", "entities", "media", "invert_media"}
 LEDGER = """
 CREATE TABLE IF NOT EXISTS clone(source INTEGER, copy INTEGER, base INTEGER);
@@ -87,7 +88,7 @@ class Full(Exception):
 @dataclass
 class Unit:
     messages: list
-    way: str = "forward"
+    way: Way = "forward"
     reply: types.InputReplyToMessage | None = None
     losses: dict[str, str] = field(default_factory=dict)
     spared: bool = False
@@ -132,9 +133,12 @@ class Ledger:
         self.db.close()
 
     @property
-    def chats(self) -> Chats | None:
-        row = self.db.execute("SELECT source, copy, base FROM clone").fetchone()
-        return row and Chats(*row)
+    def begun(self) -> bool:
+        return self.db.execute("SELECT 1 FROM clone").fetchone() is not None
+
+    @property
+    def chats(self) -> Chats:
+        return Chats(*self.db.execute("SELECT source, copy, base FROM clone").fetchone())
 
     def begin(self, source: int, copy: int, base: int) -> None:
         with self.db:
@@ -446,7 +450,7 @@ async def makeable(work: Work, message) -> bool:
     return not isinstance(message.media, types.MessageMediaToDo) or (await work.room()).premium
 
 
-async def possible(work: Work, messages: list, way: str) -> bool:
+async def possible(work: Work, messages: list, way: Way) -> bool:
     files = any(match.things([m.media, m.rich_message]) for m in messages)
     guarded, one = any(map(work.guards, messages)), len(messages) == 1
     if way == "forward":
@@ -460,7 +464,7 @@ async def possible(work: Work, messages: list, way: str) -> bool:
     return files if way == "carried" else not (guarded and files)
 
 
-async def next_way(work: Work, messages: list, after: str = "") -> str | None:
+async def next_way(work: Work, messages: list, after: Way | None = None) -> Way | None:
     for way in WAYS[WAYS.index(after) + 1 if after else 0 :]:
         if await possible(work, messages, way):
             return way
@@ -471,7 +475,7 @@ def emoji(message) -> bool:
     return any(isinstance(e, types.MessageEntityCustomEmoji) for e in message.entities or [])
 
 
-async def changes(work: Work, messages: list, way: str, why: str) -> dict[str, str]:
+async def changes(work: Work, messages: list, way: Way, why: str) -> dict[str, str]:
     found, media = {}, [m.media for m in messages]
     if way.endswith("words"):
         why = why or "this channel forbids forwards, and nothing else can carry it"
@@ -495,7 +499,21 @@ async def changes(work: Work, messages: list, way: str, why: str) -> dict[str, s
     return found
 
 
-async def plan(work: Work, messages: list, pairs: dict[int, int], way: str = "", why: str = "") -> Unit:
+def unsigned(messages: list, named: bool) -> dict[str, str]:
+    """What tells who wrote it, and gets lost when it is sent anew. `named`: a name should stand above the words."""
+    first, found = messages[0], {}
+    if first.fwd_from:
+        found["fwd_from"] = "a message sent anew cannot name its first author"
+    if any(m.reply_markup for m in messages):
+        found["reply_markup"] = "only bots can send buttons"
+    if any(m.via_bot_id for m in messages):
+        found["via_bot_id"] = "only the bot can sign"
+    if named and isinstance(first.from_id, types.PeerUser) and not hasattr(first, "named"):
+        found["from_id"] = "there is no room for the author's name"
+    return found
+
+
+async def plan(work: Work, messages: list, pairs: dict[int, int], way: Way | None = None, why: str = "") -> Unit:
     way = way or await next_way(work, messages) or "words"
     unit, first, talk = Unit(messages, way), messages[0], work.voices
     if any(m.post_author for m in messages):
@@ -523,15 +541,7 @@ async def plan(work: Work, messages: list, pairs: dict[int, int], way: str = "",
                 if root := pairs.get(getattr(first.reply_to, "reply_to_top_id", None)):
                     unit.reply = types.InputReplyToMessage(root)
     if unit.resend:
-        if first.fwd_from:
-            unit.losses["fwd_from"] = "a message sent anew cannot name its first author"
-        if any(m.reply_markup for m in messages):
-            unit.losses["reply_markup"] = "only bots can send buttons"
-        if any(m.via_bot_id for m in messages):
-            unit.losses["via_bot_id"] = "only the bot can sign"
-        if talk and isinstance(first.from_id, types.PeerUser) and not hasattr(first, "named") and not unit.way.endswith("words"):
-            unit.losses["from_id"] = "there is no room for the author's name"
-        unit.losses |= await changes(work, messages, unit.way, why)
+        unit.losses |= unsigned(messages, talk and not unit.way.endswith("words")) | await changes(work, messages, unit.way, why)
     elif talk and not first.fwd_from:
         unit.losses["fwd_from"] = NAMED
     return unit
@@ -938,13 +948,11 @@ async def catch_up(client, ledger: Ledger) -> bool:
     return True
 
 
-async def copy_new(work: Work, limit: int | None = None) -> None:
-    client, ledger, posts = work.client, work.ledger, work.posts
-    await recall(work)
-    await finish(work)
-    pairs, skipped, source = ledger.pairs(), ledger.left_out(), work.source
-    fresh, edge = [], posts.edge(work.repeats) if posts else float("inf")
-    for i in sorted(set(source) - set(pairs) - set(skipped)):
+def fresh(work: Work) -> list:
+    """What is not copied yet, in order; what can never be copied is noted as left out."""
+    ledger, posts, source, found = work.ledger, work.posts, work.source, []
+    edge = posts.edge(work.repeats) if posts else float("inf")
+    for i in sorted(set(source) - set(ledger.pairs()) - set(ledger.left_out())):
         if i >= edge:
             break
         if isinstance(source[i], types.MessageService):
@@ -954,8 +962,15 @@ async def copy_new(work: Work, limit: int | None = None) -> None:
         elif source[i] and getattr(source[i].media, "ttl_seconds", None):
             ledger.leave_out(i, f"post {i}: its author made it to disappear")
         elif source[i]:
-            fresh.append(source[i])
-    waiting = units(fresh, frozenset(source[i].grouped_id for i in pairs if source.get(i)))[:limit]
+            found.append(source[i])
+    return found
+
+
+async def copy_new(work: Work, limit: int | None = None) -> None:
+    client, ledger, source = work.client, work.ledger, work.source
+    await recall(work)
+    await finish(work)
+    waiting = units(fresh(work), frozenset(source[i].grouped_id for i in ledger.pairs() if source.get(i)))[:limit]
     alone, refused = 0, []
     while waiting:
         unit, room = await plan(work, waiting.pop(0), work.pairs), work.quota

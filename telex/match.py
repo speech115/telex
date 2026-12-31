@@ -18,7 +18,7 @@ CELLS = 25_000_000
 class Post:
     id: int
     part: int
-    message: object
+    message: types.Message
     looks: list
 
 
@@ -192,10 +192,10 @@ def changed(post: Post, twin) -> bool:
     return bool(when) and post.message.date <= twin.date <= when
 
 
-def kin(posts: list[Post], copies: list) -> list[tuple[Post, object]]:
+def kin(posts: list[Post], copies: list) -> list[tuple[Post, types.Message]]:
     found = [(post, twin) for post in posts for twin in copies if not post.part and changed(post, twin) and same_file(post, twin)]
-    posts, copies = Counter(post.id for post, _ in found), Counter(twin.id for _, twin in found)
-    return [(post, twin) for post, twin in found if posts[post.id] == copies[twin.id] == 1]
+    of_post, of_twin = Counter(post.id for post, _ in found), Counter(twin.id for _, twin in found)
+    return [(post, twin) for post, twin in found if of_post[post.id] == of_twin[twin.id] == 1]
 
 
 def same_file(post: Post, twin) -> bool:
