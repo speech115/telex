@@ -173,17 +173,45 @@ async def test_a_named_change_ignores_plain_position_and_working_directory(door,
     assert len(account.done) == 2
     assert plain_first == local.bare(marked_second)
 
-    a, b = tmp_path / "a", tmp_path / "b"
-    a.mkdir()
-    b.mkdir()
-    (a / "note.txt").write_text("from a")
-    (b / "note.txt").write_text("from b")
-    assert local.same_call(str(a), ["send", "chat=@masha", "files=note.txt", "--once=f1"]) != local.same_call(
-        str(b), ["send", "chat=@masha", "files=note.txt", "--once=f1"]
-    )
-    assert local.same_call(str(a), ["send", "chat=@masha", "files=note.txt", "--once=f1"]) == local.same_call(
-        str(b), ["--plain", "--once=f1", "send", "chat=@masha", f"files={a / 'note.txt'}"]
-    )
+
+async def test_a_named_send_of_a_file_is_the_same_while_its_path_is(door, monkeypatch, capsys, tmp_path):
+    account, _ = door
+    sent = []
+
+    async def takes(peer, file, **_):
+        sent.append(file)
+        return message(77, 101, "")
+    monkeypatch.setattr(account, "send_file", takes)
+    for name in "ab":
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "note.txt").write_text(f"from {name}")
+    words = "send", "chat=@masha", "files=note.txt", "--once=f"
+    monkeypatch.chdir(tmp_path / "a")
+    assert await run(monkeypatch, *words) == 0 and len(sent) == 1
+    (tmp_path / "a/note.txt").unlink()
+    if os.name != "nt":  # a link that now leads to another file
+        (tmp_path / "a/note.txt").symlink_to(tmp_path / "b/note.txt")
+    assert await run(monkeypatch, *words) == 0 and len(sent) == 1
+    monkeypatch.chdir(tmp_path / "b")
+    assert await run(monkeypatch, "send", "chat=@masha", f"files={tmp_path / 'a/note.txt'}", "--once=f") == 0 and len(sent) == 1
+    assert await run(monkeypatch, *words) == 0 and len(sent) == 2
+
+
+async def test_a_file_of_a_user_who_does_not_exist_is_an_answer(door, monkeypatch, capsys):
+    assert await run(monkeypatch, "send", "chat=@masha", "files=~nobody-here/x") == 1
+    assert "cannot read" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("place", [0, 1, 2])
+async def test_a_named_script_happens_once_wherever_its_name_stands(door, monkeypatch, capsys, place):
+    account, _ = door
+    words = ["run", '{"tool": "send", "args": {"chat": "@masha", "text": "раз"}}']
+    words.insert(place, "--once=s")
+    assert [await run(monkeypatch, *words) for _ in range(2)] == [0, 0] and len(account.done) == 1
+
+
+async def test_a_script_that_failed_says_so_wherever_its_name_stands(door, monkeypatch, capsys):
+    assert await run(monkeypatch, "--plain", "run", '{"tool": "nothing"}') == 1
 
 
 @UNIX

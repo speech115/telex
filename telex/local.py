@@ -96,6 +96,10 @@ def summary(notes: list[str], days: int = 7) -> dict:
     return result
 
 
+def attached(folder: Path, files: str) -> list[Path]:
+    return [folder / os.path.expanduser(p) for p in files.split(",")]
+
+
 def meaning(words: list[str], folder: Path) -> tuple[str, dict, str]:
     tool, *rest = words
     action = rest.pop(0) if tool == "act" and rest and "=" not in rest[0] else ""
@@ -109,7 +113,7 @@ def meaning(words: list[str], folder: Path) -> tuple[str, dict, str]:
         args[key] = value
     to = args.pop("to", "") if tool == "file" else ""
     if tool == "send" and args.get("files", "[")[:1] != "[":
-        args["files"] = [folder / Path(p).expanduser() for p in args["files"].split(",")]
+        args["files"] = attached(folder, args["files"])
     if action:
         account = {"account": args.pop("account")} if "account" in args else {}
         args = {"action": action, "args": {k: v if k in WORDS else value_of(v) for k, v in args.items()}} | account
@@ -216,18 +220,12 @@ def without_marks(words: list[str]) -> list[str]:
     return [w for w in words if w != "--plain" and not w.startswith(NAMED)]
 
 
-def same_call(folder: str, words: list[str]) -> tuple:
-    once = tuple(sorted({w for w in words if w.startswith(NAMED)}))
-    core = without_marks(words)
+def same_call(folder: Path, words: list[str]) -> tuple:
+    """What makes two commands one change. The folder matters only to paths, and what lies there may change in between."""
+    names, core = {w for w in words if w.startswith(NAMED)}, without_marks(words)
     if core[:1] == ["send"]:
-        base = Path(folder)
-        core = [
-            "files=" + ",".join(str((base / Path(p).expanduser()).resolve()) for p in w[6:].split(","))
-            if w.startswith("files=") and w[6:7] != "["
-            else w
-            for w in core
-        ]
-    return once, tuple(core)
+        core = [("files", *attached(folder, w[6:])) if w.startswith("files=") and w[6:7] != "[" else w for w in core]
+    return frozenset(names), *core
 
 
 async def answer(server: Server, app, words: list[str], folder: Path) -> bytes:
@@ -332,7 +330,7 @@ async def listen(server: Server, app) -> asyncio.Server:
     async def work(folder: str, words: list[str]) -> tuple[int, bytes]:
         try:
             reply = await answer(server, app, words, Path(folder))
-            return int(words[:1] == ["run"] and b'\n{"error": ' in b"\n" + reply), reply
+            return int(without_marks(words)[:1] == ["run"] and b'\n{"error": ' in b"\n" + reply), reply
         except Exception as e:  # noqa: BLE001
             return 5 if kind(e) in WAIT else 1, f"{e or kind(e)}\n".encode()
 
@@ -353,13 +351,13 @@ async def listen(server: Server, app) -> asyncio.Server:
             return
         plain = "--plain" in words
         named = any(w.startswith(NAMED) for w in words)
-        first = next(iter(without_marks(words)), "")
+        first, *rest = without_marks(words) or [""]
         script = first == "run"
-        change = first in changes or (script and any(re.search(rf'"tool"\s*:\s*"{x}"', words[-1]) for x in changes))
+        change = first in changes or (script and any(re.search(rf'"tool"\s*:\s*"{x}"', "".join(rest)) for x in changes))
         memory = NAMED_MEMORY if named else MEMORY
         if change:
             shared = [w for w in words if w != "--plain"]
-            task = joint.join(same_call(folder, words), lambda: work(folder, shared), memory)
+            task = joint.join(same_call(Path(folder), words), lambda: work(folder, shared), memory)
         else:
             task = asyncio.create_task(work(folder, words))
         done, _ = await asyncio.wait({task}, timeout=PATIENCE if change and not script else None)
