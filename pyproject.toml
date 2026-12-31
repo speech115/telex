@@ -58,6 +58,7 @@ strict = ["telex/call.py", "telex/locks.py", "telex/setup_web.py", "telex/watch.
 venvPath = "."
 venv = ".venv"
 pythonVersion = "3.12"
+pythonPlatform = "Linux"
 reportMatchNotExhaustive = "error"
 
 [tool.pytest.ini_options]
