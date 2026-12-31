@@ -159,10 +159,9 @@ class Telex:
             return rows, more
         left, last = limit - len(rows), rows[-1]["id"]
         if agrees and self.trusted_log(a, chat_id):
-            older, more = await a.log.apart(left, "fresh_read", chat_id, left, last, 0, 0, "", "", rows[0]["id"])
-            if older is not None:
-                a.log.mark_asked(older)
-                return rows + older, more
+            if kept := await a.log.apart(left, "fresh_read", chat_id, left, last, 0, 0, "", "", rows[0]["id"]):
+                a.log.mark_asked(kept.rows)
+                return rows + kept.rows, kept.more
         page, more = await a.page(peer, left, had=len(rows), offset_id=last)
         rows += [tg.brief(m) for m in page]
         a.record_top_page(chat_id, rows, more, asked=True)
@@ -609,19 +608,17 @@ def register(server: MCPServer, app: Telex) -> None:
             async def recent(row):
                 top_id = (row.get("last") or {}).get("id") or a.latest.get(row["id"], (None, 0))[1]
                 want = min(few * 4, 100)
-                got = None
-                if app.trusted_log(a, row["id"]):
-                    got, _ = await a.log.aloof("fresh_read", row["id"], want, 0, 0, 0, "", "", top_id)
-                from_log = got is not None
-                if from_log:
+                trusted = app.trusted_log(a, row["id"])
+                if kept := trusted and await a.log.aloof("fresh_read", row["id"], want, 0, 0, 0, "", "", top_id):
+                    got = kept.rows
                     a.log.mark_asked(got)
                 else:
                     async with turn:
                         live_page, more_page = await a.page(row["id"], want)
                     got = [tg.brief(m) for m in live_page]
                     a.record_top_page(row["id"], got, more_page, asked=True)
-                shown = got if from_log else await a.log.aloof("voiced", got)
-                row |= {"messages": lay(a, folded(shown)[:few])["messages"]}
+                    got = await a.log.aloof("voiced", got)
+                row |= {"messages": lay(a, folded(got)[:few])["messages"]}
                 row |= {"seen": got[0]["id"]} if got else {}
                 row.pop("last", None)
 
@@ -695,13 +692,13 @@ def register(server: MCPServer, app: Telex) -> None:
                 doubt = app.unchecked(a, chat_id, rows if len(rows) >= limit else [], first)
                 found = (OLDER if len(rows) >= limit and not around_id else {}) | doubt | await made(rows, lay, a, rows)
                 return app.told(a.alias, now, await made(rows, out, found))
-            rows, more = None, False
+            kept = None
             if not live and not topic and (before_id or around_id or since or until) and app.trusted_log(a, chat_id):
                 top_id = a.latest.get(chat_id, (None, 0))[1]
-                rows, more = await a.log.apart(limit, "fresh_read", chat_id, limit, before_id, after_id, around_id,
-                                               stamp(first), stamp(end), top_id)  # fmt: skip
-            from_log = rows is not None
-            if from_log:
+                kept = await a.log.apart(limit, "fresh_read", chat_id, limit, before_id, after_id, around_id,
+                                         stamp(first), stamp(end), top_id)  # fmt: skip
+            if kept:
+                rows, more = kept
                 a.log.mark_asked(rows)
             else:
                 how = {"offset_id": before_id, "min_id": after_id, "reply_to": topic,
@@ -719,8 +716,8 @@ def register(server: MCPServer, app: Telex) -> None:
                     older, more = await a.page(peer, limit - len(newer), first, **how)
                     rows = [tg.brief(m) for m in (*reversed(newer), *older)]
                     a.log.add(rows, asked=True)
-            shown = rows if from_log else await a.log.apart(len(rows), "voiced", rows)
-            found = await made(rows, lay, a, shown, chat_id)
+                rows = await a.log.apart(len(rows), "voiced", rows)
+            found = await made(rows, lay, a, rows, chat_id)
             if rows and not (before_id or around_id or end or topic):
                 found = {"seen": rows[0]["id"]} | found
             if around_id and around_id not in {r["id"] for r in rows}:

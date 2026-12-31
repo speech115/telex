@@ -443,7 +443,7 @@ class Events(Extension):
                 [*(t for _, t in self.failed.values()), *(s["until"] for s in self.subs.values()), now + soon],
             )
             timeout = max(0.05, next_wake - now)
-            await news._wait_any(gens, timeout)
+            await news.wait_any(gens, timeout)
 
     def behind(self, id: str) -> bool:
         """More is waiting than one step takes: nothing new has to come for the next one."""
