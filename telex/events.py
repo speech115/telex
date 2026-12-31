@@ -19,8 +19,9 @@ import secrets
 import socket
 import ssl
 import time
+from collections.abc import Set
 from datetime import UTC, datetime
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 from urllib.parse import urlsplit
 
 import httpcore2
@@ -83,6 +84,7 @@ class Subscription(TypedDict):
     wish: dict[str, str]
     chat: int
     at: dict[str, int]
+    owed: NotRequired[list[list]]  # account, chat, message: new and not told, though the place went past where they came
     until: float
 
 
@@ -276,12 +278,12 @@ class Events(Extension):
             raise wrong("ttlMs is a number of milliseconds")
         await self.verify(id, url, secret, client)
         old = self.living(id)  # it may have moved while the address was asked
-        keys = [[secret, None]]
+        keys, owed = [[secret, None]], []
         if old:
-            at, cut = old["at"], False
+            at, owed, cut = old["at"], old.get("owed", []), False
             keys += [[k, now + BOTH_KEYS if end is None else end] for k, end in old["keys"] if k != secret]
         until = now + max(SHORTEST, min(USUAL if ttl is None else ttl, LONGEST)) / 1000
-        self.subs[id] = {"client": client, "url": url, "keys": keys, "wish": wish, "chat": chat, "at": at, "until": until}
+        self.subs[id] = {"client": client, "url": url, "keys": keys, "wish": wish, "chat": chat, "at": at, "owed": owed, "until": until}
         self.failed.pop(id, None)
         if not old:
             self.told.pop(id, None)
@@ -383,11 +385,12 @@ class Events(Extension):
         wishes = [(a, {"chat": sub["chat"], "sender": 0, "me": own, "query": ""}) for a, own in zip(mine, me, strict=True)]
         rows = news.look(wishes, at, PAGE)
         chats: dict[tuple, list] = {}
-        queue, told = collections.deque(), self.told.setdefault(id, {})
+        queue, told, owed = collections.deque(), self.told.setdefault(id, {}), set(map(tuple, sub.get("owed", [])))
         for a, row in rows:
             said = tg.recall(*row[4:])
             key = a.alias, row[4], said["id"]
-            what, data = self.data(a, row, said, max(at[a.alias], told.get(key, 0)), sub["wish"])
+            since = told.get(key) or (0 if key in owed else at[a.alias])
+            what, data = self.data(a, row, said, since, sub["wish"])
             after = {x: max(n, row[0]) if x in head else n for x, n in at.items()}
             event = data and row[0] > told.get(key, 0) and {"eventId": f"tg_{a.alias}_{row[4]}_{data['message_id']}_{what}", "name": NAME,
                               "timestamp": data["date"], "data": data, "cursor": str(news.cursor(after))}  # fmt: skip
@@ -401,12 +404,13 @@ class Events(Extension):
         def forward() -> None:
             """The place moves over what was taken, up to the first that was not."""
             nonlocal dirty
-            after, taken = {}, False
+            after, taken, passed = {}, False, set()
             while queue and (not queue[0][0] or told.get(queue[0][1], 0) >= queue[0][2]):
                 _, key, _, after = queue.popleft()
                 taken = bool(told.pop(key, 0)) or taken
+                passed.add(key)
             if after:
-                self.move(id, after)
+                self.move(id, after, passed)
                 dirty = dirty or taken
 
         async def lane(works: list[tuple]) -> None:
@@ -432,11 +436,24 @@ class Events(Extension):
         if held and id in self.subs and not (again and id in self.failed):  # several may have failed, or come through, side by side
             self.failed[id] = 1, time.time() + 2
         if not queue and len(rows) < PAGE:
-            self.move(id, {x: max(n, head.get(x, 0)) for x, n in at.items()})
+            self.move(id, {x: max(n, head.get(x, 0)) for x, n in at.items()}, all_seen=True)
 
-    def move(self, id: str, at: dict[str, int]) -> None:
-        if sub := self.subs.get(id):  # a refresh may have put a new one in its place
-            sub["at"] = sub["at"] | {x: max(n, sub["at"].get(x, 0)) for x, n in at.items()}
+    def move(self, id: str, at: dict[str, int], passed: Set[tuple] = frozenset(), *, all_seen: bool = False) -> None:
+        """What came before the new place, but was changed and stands after it, stays owed unless it was `passed` or told.
+
+        It runs after every event, so it looks only at the stretch it crosses; `all_seen` drops what the wish left out."""
+        if not (sub := self.subs.get(id)):  # a refresh may have put a new one in its place
+            return
+        was, gone = sub["at"], passed | self.told.get(id, {}).keys()
+        sub["at"] = was | {x: max(n, was.get(x, 0)) for x, n in at.items()}
+        owed = dict.fromkeys(map(tuple, sub.get("owed", [])))
+        for a in self.accounts:
+            place = sub["at"].get(a.alias, 0)
+            if place > was.get(a.alias, place):
+                owed |= dict.fromkeys((a.alias, *key) for key in a.log.overtaken(was[a.alias], place))
+            if all_seen:
+                owed = {key: None for key in owed if key[0] != a.alias or a.log.stands_after(place, *key[1:])}
+        sub["owed"] = [list(key) for key in owed if key not in gone]
 
     async def deliver(self, id: str, event: dict) -> bool:
         """False: not yet, stay at this place."""

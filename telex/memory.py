@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS picture_texts(hash TEXT PRIMARY KEY, text TEXT, recog
 CREATE VIRTUAL TABLE IF NOT EXISTS word_index USING fts5(text, tags, detail=column, content='',
   contentless_delete=1, prefix='2 3', tokenize='unicode61');
 CREATE INDEX IF NOT EXISTS by_seq ON messages(seq, came);
+CREATE INDEX IF NOT EXISTS changed_since ON messages(came, seq, peer_id, message_id) WHERE came>0 AND seq<>came;
 CREATE INDEX IF NOT EXISTS unsigned ON messages(id) WHERE from_id IS NULL AND peer_id>0;
 CREATE INDEX IF NOT EXISTS transcripts_active ON transcripts(status, peer_id, message_id, attempts, media_status, updated_at)
   WHERE status IN ('pending', 'retryable');
@@ -198,6 +199,16 @@ class Memory:
             {"since": since, "chat": chat, "sender": sender, "me": me, "match": match, "limit": limit,
              "skip": json.dumps(list(skip)) if skip else "[]"},
         ).fetchall()  # fmt: skip
+
+    def overtaken(self, was: int, place: int) -> list[tuple[int, int]]:
+        """Messages that came between these two places in the news and stand after both, because they were changed since."""
+        return self.db.execute("SELECT peer_id, message_id FROM messages INDEXED BY changed_since "
+                               "WHERE came>0 AND seq<>came AND came>:was AND came<=:place AND seq>:place",
+                               {"was": was, "place": place}).fetchall()  # fmt: skip
+
+    def stands_after(self, place: int, chat: int, message: int) -> bool:
+        return bool(self.db.execute("SELECT 1 FROM messages WHERE peer_id=? AND message_id=? AND seq>?",
+                                    (chat, message, place)).fetchone())  # fmt: skip
 
     def index(self, ids: list[int]) -> None:
         rows = [r for start in range(0, len(ids), 1000) for r in self.db.execute(

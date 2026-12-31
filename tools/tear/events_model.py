@@ -276,8 +276,7 @@ class EventsWebhookModel(TearModel):
         ):
             delivered_set = set(self.delivered_ids)
             settled = delivered_set | self.given_up
-            told_late = {eid.replace("_heard", "_new") for eid in delivered_set}  # the words came first: the same message
-            missing_new = sorted(self.expected_new_ids - settled - told_late)
+            missing_new = sorted(self.expected_new_ids - settled)
             assert_that(
                 not missing_new,
                 "no-lost-events-after-drain",
