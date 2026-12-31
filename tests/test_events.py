@@ -313,3 +313,57 @@ async def test_words_heard_while_an_earlier_event_is_refused_are_told_too(world,
     assert ids([first, heard]) == [("main", 1), ("main", 2)] and "купи хлеба" in heard["data"]["transcript"]
     assert not any(world.ev.told.values())
     assert await world.round() == []
+
+
+def refuses(world, chat):
+    """The address takes everything but this chat, until the test puts `post` back."""
+    usual = events.post
+    return lambda url, body, head: (500, b"") if json.loads(body).get("data", {}).get("chat_id") == chat else usual(url, body, head)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("then", ["edited", "heard"])
+async def test_a_message_that_changed_before_it_was_told_is_still_new(world, monkeypatch, restart, then):
+    a, _ = world.accounts
+    await world.subscribe()
+    a.log.add([row(1, "первое", media="voice"), row(2, "другой чат", chat=102)], live=True)
+    if then == "edited":
+        a.log.add([row(1, "правка", edited=now(1000))], live=True)
+    else:
+        a.log.heard((101, 1), "сказано", "whisper")
+    with monkeypatch.context() as m:
+        m.setattr(events, "post", refuses(world, 101))
+        assert ids(await world.round()) == [("main", 2)]
+    if restart:
+        world.start()
+    [told] = await world.round()
+    assert told["eventId"] == "tg_main_101_1_new"
+    assert ("правка" in told["data"]["text"]) if then == "edited" else ("сказано" in told["data"]["transcript"])
+    a.log.add([row(1, "вторая правка", edited=now(2000))], live=True)
+    assert await world.round() == [] and not any(s["owed"] for s in world.ev.subs.values())
+
+
+async def test_a_message_changed_beyond_the_first_page_is_told_once(world, monkeypatch):
+    monkeypatch.setattr(events, "PAGE", 3)
+    a, _ = world.accounts
+    await world.subscribe()
+    a.log.add([row(i, f"n{i}") for i in range(1, 8)], live=True)
+    a.log.add([row(1, "правка", edited=now(1000))], live=True)
+    told = [x for _ in range(4) for x in ids(await world.round())]
+    assert sorted(told) == [("main", i) for i in range(1, 8)]
+
+
+async def test_a_message_changed_while_it_is_told_is_not_told_again(world, monkeypatch):
+    a, _ = world.accounts
+    await world.subscribe()
+    a.log.add([row(1, "первое"), row(2, "второе")], live=True)
+    usual = a.log
+    deliver = world.ev.deliver
+
+    async def slowly(id, event):
+        done = await deliver(id, event)
+        if event["data"]["message_id"] == 1:
+            usual.add([row(1, "правка", edited=now(1000))], live=True)
+        return done
+    monkeypatch.setattr(world.ev, "deliver", slowly)
+    assert ids([*await world.round(), *await world.round()]) == [("main", 1), ("main", 2)]

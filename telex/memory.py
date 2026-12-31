@@ -199,6 +199,11 @@ class Memory:
              "skip": json.dumps(list(skip)) if skip else "[]"},
         ).fetchall()  # fmt: skip
 
+    def overtaken(self, place: int) -> list[tuple[int, int, int]]:
+        """Messages that came up to this place in the news and stand after it, because they were changed since."""
+        return self.db.execute("SELECT peer_id, message_id, came FROM messages INDEXED BY by_seq "
+                               "WHERE seq>?1 AND came BETWEEN 1 AND ?1", (place,)).fetchall()  # fmt: skip
+
     def index(self, ids: list[int]) -> None:
         rows = [r for start in range(0, len(ids), 1000) for r in self.db.execute(
             f"SELECT {TIME_THEN_ROW}, m.text, t.text, {PICTURE}, m.peer_id, m.from_id, "
