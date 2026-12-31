@@ -31,6 +31,19 @@ class _Owner:
         self.db = {"access": {}, "refresh": {"x": {"client_id": "gpt", "expires_at": time.time() + 9999}}}
 
 
+class Watched(events.Events):
+    """Notes what was given up after the last try: only that may be missing later."""
+
+    given_up: set[str]
+
+    async def deliver(self, id: str, event: dict) -> bool:
+        last = self.failed.get(id, (0, 0))[0] + 1 >= events.TRIES
+        settled = await super().deliver(id, event)
+        if settled and last:
+            self.given_up.add(event["eventId"])
+        return settled
+
+
 class EventsWebhookModel(TearModel):
     def open(self, ctx: OpenCtx) -> None:
         self.bug = ctx.bug
@@ -68,7 +81,8 @@ class EventsWebhookModel(TearModel):
         self.added_voices: list[tuple[int, int, int]] = []
         self.added_texts: list[tuple[int, int, int]] = []
         self.last_saved_at: dict[str, int] = {}
-        self.had_410 = False
+        self.given_up: set[str] = set()
+        self.own: set[int] = set()
         self.had_replay_window = False
         self.failed_delivery_seen = False
 
@@ -87,8 +101,6 @@ class EventsWebhookModel(TearModel):
                 self.delivered.append(said)
                 self.delivered_ids.append(said["eventId"])
                 self.last_cursor = said.get("cursor")
-            elif status == 410:
-                self.had_410 = True
             else:
                 self.failed_delivery_seen = True
             if self.bug == "advance-on-500" and status == 500:
@@ -96,10 +108,11 @@ class EventsWebhookModel(TearModel):
             return status, b""
 
         events.post = fake_post
-        self.ev = events.Events(self.accounts, self.owner, self.tmp, server.event)
+        self._reload_events()
 
     def _reload_events(self) -> None:
-        self.ev = events.Events(self.accounts, self.owner, self.tmp, server.event)
+        self.ev = Watched(self.accounts, self.owner, self.tmp, server.event)
+        self.ev.given_up = self.given_up
 
     def choices(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -158,6 +171,8 @@ class EventsWebhookModel(TearModel):
         acc = self.accounts[acc_idx]
         mid = self.next_msg_id
         self.next_msg_id += 1
+        if action["from_me"]:
+            self.own.add(mid)
         row: dict[str, Any] = {
             "chat_id": chat,
             "id": mid,
@@ -192,8 +207,8 @@ class EventsWebhookModel(TearModel):
                     "chat_id": chat,
                     "id": mid,
                     "date": _iso(),
-                    "from_id": chat,
-                    "from": "Masha",
+                    "from_id": 1 if mid in self.own else chat,
+                    "from": "Me" if mid in self.own else "Masha",
                     "text": f"edit-{mid}",
                     "edited": _iso(5),
                 }
@@ -257,11 +272,12 @@ class EventsWebhookModel(TearModel):
             and self.webhook_status == 200
             and not self.fail_chat_101
             and not self.ev.failed
-            and not self.had_410
             and not self.ev.behind(self.active_sub_id)
         ):
             delivered_set = set(self.delivered_ids)
-            missing_new = sorted(self.expected_new_ids - delivered_set)
+            settled = delivered_set | self.given_up
+            told_late = {eid.replace("_heard", "_new") for eid in delivered_set}  # the words came first: the same message
+            missing_new = sorted(self.expected_new_ids - settled - told_late)
             assert_that(
                 not missing_new,
                 "no-lost-events-after-drain",
@@ -270,7 +286,8 @@ class EventsWebhookModel(TearModel):
             missing_heard = sorted(
                 eid
                 for eid in self.expected_heard_ids
-                if eid not in delivered_set
+                if eid not in settled
+                and eid.replace("_heard", "_new") not in self.given_up
                 and not any(
                     ev["eventId"] == eid.replace("_heard", "_new") and ev["data"].get("transcript")
                     for ev in self.delivered
@@ -283,7 +300,9 @@ class EventsWebhookModel(TearModel):
             )
             if self.delivered:
                 self._collect("delivered-events")
-            if self.failed_delivery_seen and not missing_new and self.expected_new_ids:
+            if self.given_up:
+                self._collect("given-up-after-the-last-try")
+            if self.failed_delivery_seen and self.expected_new_ids & delivered_set:
                 self._collect("recovered-after-5xx")
             if not self.had_replay_window:
                 dups = [eid for eid in delivered_set if self.delivered_ids.count(eid) > 1]

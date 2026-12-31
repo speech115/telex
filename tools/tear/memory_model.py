@@ -28,7 +28,7 @@ class MemorySpansFtsModel(TearModel):
         self.word_seq = 0
         self.max_head = 0
         self.live_words: dict[tuple[int, int], str] = {}
-        self.replaced_words: set[str] = set()
+        self.replaced_words: list[str] = []
         self.pre_deleted: set[tuple[int, int]] = set()
         self.deleted_keys: set[tuple[int, int]] = set()
         self.active_ids: dict[int, list[int]] = {c: [] for c in CHATS}
@@ -111,7 +111,7 @@ class MemorySpansFtsModel(TearModel):
                 live=True,
             )
         if old_w:
-            self.replaced_words.add(old_w)
+            self.replaced_words.append(old_w)
         self.live_words[(c, mid)] = new_w
         return {"edited": [c, mid], "new": new_w}
 
@@ -194,7 +194,7 @@ class MemorySpansFtsModel(TearModel):
         unfindable = self.log.unfindable()
         expect_eq(unfindable, 0, "fts-zero-unfindable", f"word_index missed {unfindable} messages")
 
-        for old_w in list(self.replaced_words)[-4:]:
+        for old_w in self.replaced_words[-4:]:
             hits = self.log.search(old_w, None, 5)
             assert_that(not hits, "fts-no-stale-edited-word", f"stale word {old_w!r} still found after edit: {hits}")
 

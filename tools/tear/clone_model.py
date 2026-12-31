@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import shutil
 import tempfile
 from pathlib import Path
@@ -12,7 +13,7 @@ from telethon.tl import types as t
 from test_clone import HERE, NOW, THERE, Lost, answer, photo, post
 from test_quota import Clock, Counting
 
-from telex import clone
+from telex import clone, proof
 
 
 class CloneLedgerModel(TearModel):
@@ -44,8 +45,7 @@ class CloneLedgerModel(TearModel):
         self.alive_src: list[int] = []
         self.deleted_src: set[int] = set()
         self.fwd_src: set[int] = set()
-        self.last_report_ok = True
-        self.last_report_diff: list[int] = []
+        self.report = proof.Report(0)
 
     def _reopen_ledger(self) -> None:
         self.ledger.db.close()
@@ -178,8 +178,7 @@ class CloneLedgerModel(TearModel):
         self.tg.fail = {}
         self.syncs_ok += 1
         self.synced_now = True
-        self.last_report_ok = bool(report.ok)
-        self.last_report_diff = list(report.different)
+        self.report = report
         return {"sync": "ok", "ok": report.ok, "different": list(report.different), "outcomes": dict(report.outcomes)}
 
     async def _op_sync(self, _action: Any) -> dict[str, Any]:
@@ -237,10 +236,10 @@ class CloneLedgerModel(TearModel):
             }
             extra_copies = [m for m in copies if m.id not in known_copy_ids]
             alive_copy_texts = {self.tg.chats[THERE][pairs[sid]].message for sid in self.alive_src if sid in pairs}
-            dups = [
+            dups = [  # without words it is the rest of an album, of a post that was deleted: counted below
                 m.id
                 for m in extra_copies
-                if m.message in alive_copy_texts or any((m.message or "").startswith(f"[src={sid}] ") for sid in self.alive_src)
+                if m.message and (m.message in alive_copy_texts or m.message.startswith(tuple(f"[src={i}] " for i in self.alive_src)))
             ]
             assert_that(
                 not dups,
@@ -252,10 +251,11 @@ class CloneLedgerModel(TearModel):
                 "no-unexplained-extra-copies",
                 f"more extra copies ({[m.id for m in extra_copies]}) than deleted source posts ({sorted(self.deleted_src)})",
             )
+            unexplained = set(self.report.strays) - {m.id for m in extra_copies}
             assert_that(
-                self.last_report_ok,
+                dataclasses.replace(self.report, strays=sorted(unexplained)).ok,
                 "proof-report-ok-after-clean-sync",
-                f"clone.run returned ok=False after clean sync (different={self.last_report_diff})",
+                f"clone.run returned ok=False after clean sync: {self.report.summary()}",
             )
 
     def state(self) -> dict[str, Any]:

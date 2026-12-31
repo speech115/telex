@@ -23,9 +23,11 @@ import local_model  # noqa: E402
 import memory_model  # noqa: E402
 from host import serve_tests  # noqa: E402
 
+SPECS = [*local_model.SPECS, *clone_model.SPECS, *events_model.SPECS, *memory_model.SPECS]
+
 
 def main() -> None:
-    serve_tests([*local_model.SPECS, *clone_model.SPECS, *events_model.SPECS, *memory_model.SPECS])
+    serve_tests(SPECS)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ or stdin/stdout. Zero third-party dependencies beyond Python's standard library.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import json
 import math
@@ -152,7 +153,7 @@ class _Session:
         self.trial = trial
         self.loop = loop
         self.labels: list[dict[str, Any]] = []
-        self.round_acts: list[tuple[int, Any, int]] = []
+        self.round_acts: list[tuple[int, Any]] = []
         self.round_expected = 0
 
     def run(self, fn, *args, **kwargs):
@@ -243,28 +244,16 @@ def _open_channel():
         r_fd, w_fd = int(r_str), int(w_str)
         os.set_inheritable(r_fd, False)
         os.set_inheritable(w_fd, False)
-        return os.fdopen(r_fd, "rb", buffering=0), os.fdopen(w_fd, "wb", buffering=0)
+        return os.fdopen(r_fd, "rb"), os.fdopen(w_fd, "wb", buffering=0)
 
     addr = os.environ.pop("TEAR_CHANNEL_ADDR", None)
     if addr:
         host, port_s = addr.rsplit(":", 1)
         sock = socket.create_connection((host, int(port_s)))
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        return sock.makefile("rb", buffering=0), sock.makefile("wb", buffering=0)
+        return sock.makefile("rb"), sock.makefile("wb", buffering=0)
 
     return sys.stdin.buffer, sys.stdout.buffer
-
-
-def _readline(stream) -> bytes:
-    buf = bytearray()
-    while True:
-        ch = stream.read(1)
-        if not ch:
-            break
-        buf.extend(ch)
-        if ch == b"\n":
-            break
-    return bytes(buf)
 
 
 class _Server:
@@ -293,20 +282,21 @@ class _Server:
             sess.loop.close()
 
     def flush_round(self, sess: _Session) -> None:
-        acts, sess.round_acts, sess.round_expected = sess.round_acts, [], 0
-        actions = [a for _, a, _ in acts]
+        acts, sess.round_acts, sess.round_expected = dict(sess.round_acts), [], 0
         try:
-            results = sess.run(sess.trial.round, actions)
+            results = sess.run(sess.trial.round, list(acts.values()))
             if len(results) != len(acts):
                 raise RuntimeError(f"round returned {len(results)} replies for {len(acts)} actions")
-            for (act_id, _, _), res in zip(acts, results, strict=True):
+            replies = []
+            for act_id, res in zip(acts, results, strict=True):
                 reply = _base_reply(act_id, sess.node)
                 reply["result"] = res
                 self.attach_state(reply, sess)
-                self.send(reply)
-        except BaseException as exc:  # noqa: BLE001
-            for act_id, _, _ in acts:
-                self.send(_from_exception(act_id, exc, sess))
+                replies.append(reply)
+        except Exception as exc:  # noqa: BLE001
+            replies = [_from_exception(act_id, exc, sess) for act_id in acts]
+        for reply in replies:  # each action gets one answer, whatever went wrong
+            self.send(reply)
 
     def _op_describe(self, req_id: int, _req: dict[str, Any]) -> None:
         reply = _base_reply(req_id)
@@ -343,8 +333,10 @@ class _Server:
             if sess.labels:
                 reply["labels"], sess.labels = sess.labels, []
             self.send(reply)
-        except BaseException as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             self.send(_from_exception(req_id, exc, sess))
+            with contextlib.suppress(Exception):  # it may have opened half; what it patched must not stay
+                sess.run(trial.close)
             loop.close()
 
     def _op_close(self, req_id: int, _req: dict[str, Any]) -> None:
@@ -361,13 +353,13 @@ class _Server:
         sess.now_ns = max(sess.now_ns, int(req.get("nowNs", "0")))
         calls = int(((req.get("schedules") or {}).get("runtime") or {}).get("calls") or 0)
         if sess.round_expected > 0:
-            sess.round_acts.append((req_id, req["action"], sess.now_ns))
+            sess.round_acts.append((req_id, req["action"]))
             if len(sess.round_acts) >= sess.round_expected:
                 self.flush_round(sess)
             return
         if calls >= 2:
             sess.round_expected = calls
-            sess.round_acts = [(req_id, req["action"], sess.now_ns)]
+            sess.round_acts = [(req_id, req["action"])]
             return
         res = sess.run(sess.trial.act, req["action"])
         reply = _base_reply(req_id, sess.node)
@@ -415,12 +407,12 @@ class _Server:
             return
         try:
             handler(req_id, req, self.session)
-        except BaseException as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             self.send(_from_exception(req_id, exc, self.session))
 
     def run(self) -> None:
         while True:
-            raw = _readline(self.reader)
+            raw = self.reader.readline()
             if not raw:
                 self.close_session()
                 return

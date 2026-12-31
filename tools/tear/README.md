@@ -1,7 +1,8 @@
 # Telex Tear Models
 
 Optional model-based tests driven by [Anomaly's Tear](https://github.com/anomalyco/tear) over host protocol v4 (`tools/tear/host.py`).
-They use no extra Python dependencies and never talk to real Telegram accounts.
+They use no extra Python dependencies and never talk to real Telegram accounts. `tests/test_tear.py` takes a few short walks
+through each model without `tear`, so the usual tests tell when a model no longer fits the code.
 
 ## Prerequisites
 

@@ -46,7 +46,6 @@ class LocalJointModel(TearModel):
         self.orig_files = tg.FILES
         self.orig_patience = local.PATIENCE
         self.orig_memory = local.MEMORY
-        self.orig_named_memory = local.NAMED_MEMORY
         self.orig_windows = local.WINDOWS
 
         srv.STATE = self.tmp
@@ -54,7 +53,6 @@ class LocalJointModel(TearModel):
         local.WINDOWS = True
         local.PATIENCE = 0.025
         local.MEMORY = 0.2
-        local.NAMED_MEMORY = 1.0
 
         self.account = Fake()
         self.plain_send = self.account.send_message
@@ -200,7 +198,6 @@ class LocalJointModel(TearModel):
         tg.FILES = self.orig_files
         local.PATIENCE = self.orig_patience
         local.MEMORY = self.orig_memory
-        local.NAMED_MEMORY = self.orig_named_memory
         local.WINDOWS = self.orig_windows
         shutil.rmtree(self.tmp, ignore_errors=True)
 
