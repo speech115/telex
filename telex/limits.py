@@ -64,7 +64,7 @@ class Daily:
         sent, users, places = 0, [], ENTERS[kind](request) if kind in ENTERS else []
         if kind in SENDS:
             peer, sent = SENDS[kind](request)
-            if isinstance(peer, t.InputPeerSelf):
+            if isinstance(peer, t.InputPeerSelf) or getattr(peer, "user_id", 0) == a._self_id:
                 return []
             if isinstance(peer, t.InputPeerUser | t.InputPeerUserFromMessage):
                 users = [peer]
@@ -99,3 +99,8 @@ class Daily:
     def give_back(self, places: list[int]) -> None:
         with self.db:
             self.db.executemany("DELETE FROM spent WHERE id=?", [(i,) for i in places])
+
+    def not_met(self, places: list[int], ids: list[int]) -> None:
+        """Telegram accepted an invitation and named people whom it did not add."""
+        with self.db:
+            self.db.executemany("DELETE FROM spent WHERE id=? AND what='stranger' AND who=?", [(i, str(id)) for i in places for id in ids])

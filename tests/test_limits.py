@@ -26,7 +26,7 @@ class Wired(Fake):
 @pytest.fixture
 def a(monkeypatch):
     a = Wired()
-    a.reached, a.trouble = [], None
+    a.reached, a.trouble, a.answer = [], None, SimpleNamespace()
 
     async def wire(self, sender, request, *_):
         if isinstance(request, f.messages.GetHistoryRequest):
@@ -35,7 +35,7 @@ def a(monkeypatch):
         self.reached.append(request)
         if self.trouble:
             raise self.trouble
-        return SimpleNamespace()
+        return self.answer
 
     monkeypatch.setattr(TelegramClient, "_call", wire)
     a._sender, a.kinds[-1000000000600] = object(), "channel"
@@ -92,6 +92,7 @@ async def test_groups_can_be_joined_only_so_often(a):
 async def test_ones_own_places_are_free(a):
     for _ in range(12):
         await a(say(t.InputPeerSelf()))
+        await a(say(t.InputPeerUser(a._self_id, 1)))  # what Telethon makes of one's own number
         await a(say(CHANNEL))
     await a(f.messages.SetTypingRequest(KNOWN, t.SendMessageTypingAction()))
     assert not a.log.db.execute("SELECT count(*) FROM spent").fetchone()[0]
@@ -105,6 +106,25 @@ async def test_what_telegram_refused_is_not_counted(a):
     with pytest.raises(errors.ServerError):
         await a(say(NEW))
     assert a.log.db.execute("SELECT what, who FROM spent").fetchall() == [("message", ""), ("stranger", str(MASHA2.id))]
+
+
+async def test_a_batch_that_does_not_fit_takes_no_places(a):
+    for _ in range(9):
+        await a(say(KNOWN))
+    with pytest.raises(api.Refused):
+        await a([say(KNOWN), say(KNOWN)])
+    assert len(a.reached) == 9
+    await a(say(KNOWN))
+
+
+@pytest.mark.parametrize("request_", [
+    f.channels.InviteToChannelRequest(t.InputChannel(500, 4), [t.InputUser(1, 1), t.InputUser(2, 2)]),
+    f.messages.CreateChatRequest([t.InputUser(1, 1), t.InputUser(2, 2)], "а"),
+])  # fmt: skip
+async def test_whom_telegram_could_not_add_is_not_counted(a, request_):
+    a.answer = t.messages.InvitedUsers(t.UpdatesTooLong(), [t.MissingInvitee(2)])
+    await a(request_)
+    assert a.log.db.execute("SELECT who FROM spent").fetchall() == [("1",)]
 
 
 async def test_calls_at_once_cannot_share_the_last_place(a):

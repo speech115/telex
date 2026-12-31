@@ -12,8 +12,9 @@ to open them. Go on if they agree.
     if that fails, ask the user to start a new session, type `/mcp`, choose `telex` and `Authenticate`
   - Codex: `codex mcp add telex --url {{address}}`, and if no login page opens, `codex mcp login telex`
   - Another program: a remote MCP server (Streamable HTTP) with sign-in by OAuth, added the way that program does it
-- The login command waits for the user: let it run for up to 15 minutes. A page opens in their browser. They scan its QR code with
-  the phone: Telegram > Settings > Devices > Link Desktop Device. If Telegram asks for their cloud password, they type it on that
+- The login command waits for the user: let it run for up to 15 minutes. A page opens in their browser. If they logged in
+  there before, it only asks to press Allow. Otherwise it shows a QR code, and they scan it with the phone: Telegram > Settings >
+  Devices > Link Desktop Device. If Telegram asks for their cloud password, they type it on that
   page. Never ask for a password or a login code in this chat.
 - The tools may appear only in a new session: say so if you do not see them. The first thing to try: `chats` with `unanswered=true`.
 

@@ -168,14 +168,16 @@ async def test_the_key_of_the_house_is_made_once(house):
         host.key_of_house(house.state)
 
 
-async def test_a_person_can_be_removed_when_the_key_is_lost(house, monkeypatch):
+async def test_the_owner_hears_that_a_login_nobody_can_open_stays_in_telegram(house, monkeypatch, capsys):
     await join(house, ANNA)
     person = house.house.people["201"]
     await person.stop()
     monkeypatch.setattr(setup, "client", lambda path, keys, **_: sealed.at(path))
     monkeypatch.setattr(sealed, "KEY", secrets.token_bytes(32))
-    await house.house.remove("201", log_out=True)
-    assert not person.folder.exists()
+    with pytest.raises(SystemExit, match="NOT logged out of Telegram.*Settings > Devices"):
+        await asyncio.to_thread(host.remove, "Анна")
+    assert not person.folder.exists() and "logged out" not in capsys.readouterr().out
+    assert not list(house.state.glob("still_open_*"))
 
 
 async def test_one_person_cannot_send_without_end(house):
@@ -194,6 +196,8 @@ async def test_an_agent_reads_how_to_connect_itself(house):
             said = await http.get(link, headers={"accept": accept})
             assert said.headers["content-type"].startswith("text/markdown") and "set-cookie" not in said.headers
             assert link in said.text and f"telex {house.url}/mcp" in said.text and "{{" not in said.text
+            assert "Allow" in said.text
+        assert "invitation link" in (await http.get(house.url)).text
         page = await http.get(link, headers={"accept": "text/html,*/*"})
         assert f"открой {link} через curl" in page.text and "{{" not in page.text
         assert "xdg-open" not in (await http.get(house.url)).text

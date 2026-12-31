@@ -120,6 +120,7 @@ class Person:
         self.about = json.loads((folder / "person.json").read_text())
         self.process: asyncio.subprocess.Process | None = None
         self.keeper: asyncio.Task | None = None
+        self.still_open = False  # in Telegram, and nobody here has the key to end it
         self.web = httpx.AsyncClient(
             transport=httpx.AsyncHTTPTransport(uds=str(self.state / "web.sock"), limits=httpx.Limits(max_connections=50)),
             base_url="http://telex", timeout=httpx.Timeout(None, connect=5))  # fmt: skip
@@ -171,7 +172,7 @@ class Person:
         return (self.folder / "leave").exists()
 
     async def log_out(self) -> bool:
-        """Whether Telegram has closed this login. Their Telex is stopped if it could not do that itself."""
+        """Whether nothing is left to do about this login. Their Telex is stopped if it could not close it itself."""
         with contextlib.suppress(httpx.HTTPError, ValueError, KeyError):
             if (await self.web.post("/log_out", timeout=15)).json()["done"]:
                 return True
@@ -183,6 +184,7 @@ class Person:
             client = setup.client(path, (config["api_id"], config["api_hash"]))
         except sealed.WrongKey:
             log.warning("%s: nobody can open this login any more; it stays in their Telegram until they end it", self.id)
+            self.still_open = True
             return True
         try:
             async with asyncio.timeout(20):
@@ -504,8 +506,10 @@ class House(auth.Door):
             await person.stop()
             await person.web.aclose()
             del self.people[id]
+            if person.still_open:
+                still_open(id).touch(mode=0o600)  # `telex host remove` waits for the folder to go, and reads this
             shutil.rmtree(person.folder)
-            log.warning("%s: left; the login and the messages are deleted", id)
+            log.warning("%s: left; the login and the messages are deleted here", id)
 
     async def look(self, id: str) -> None:
         person = self.people[id]
@@ -695,7 +699,10 @@ class House(auth.Door):
         text = (Path(__file__).parent / "host_agent.md").read_text("utf-8")
         first = (f"- Open {invitation} in the user's own browser (`open`, `xdg-open` or `start`). It remembers the invitation, which the\n"
                  "  login needs. The link is personal: give it to nobody.\n")  # fmt: skip
-        text = text.replace("{{invited}}", first if invitation else "").replace("{{address}}", f"{self.url}/mcp")
+        if not invitation:
+            first = "" if self.public else ("- This server lets in only invited people. Ask the user for their invitation link and open it in their own\n"
+                                            "  browser first; without it the login page asks for the link.\n")  # fmt: skip
+        text = text.replace("{{invited}}", first).replace("{{address}}", f"{self.url}/mcp")
         text = text.replace("{{host}}", urlsplit(self.url).hostname)
         return Response(text, media_type="text/markdown", headers=CLOSED | {"Vary": "Accept"})
 
@@ -932,11 +939,20 @@ def remove(name: str) -> None:
     print(f"{name} is not invited any more")
 
 
+def still_open(id: str) -> Path:
+    return server.STATE / f"still_open_{id}"
+
+
 def take_away(name: str, id: str) -> None:
     folder = server.STATE / "people" / id
+    still_open(id).unlink(missing_ok=True)
     (folder / "leave").touch(mode=0o600)
     for _ in range(60):
         if not folder.exists():
+            if still_open(id).exists():
+                still_open(id).unlink()
+                raise SystemExit(f"{name}: everything of theirs is deleted here, but they are NOT logged out of Telegram: the key of "
+                                 "this login is lost. Ask them to end the session Telex in Telegram, Settings > Devices")  # fmt: skip
             print(f"{name}: logged out of Telegram, and everything of theirs is deleted")
             return
         time.sleep(1)

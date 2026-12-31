@@ -794,9 +794,18 @@ class Account(TelegramClient):
     async def _call(self, sender, request, ordered=False, flood_sleep_threshold=None):
         if self.daily is None:
             return await self._busily(sender, request, ordered, flood_sleep_threshold)
-        places = [p for r in (request if isinstance(request, list) else [request]) for p in await self.daily.take(self, r)]
+        places = []
         try:
-            return await self._busily(sender, request, ordered, flood_sleep_threshold)
+            for r in request if isinstance(request, list) else [request]:
+                places += await self.daily.take(self, r)
+        except BaseException:  # nothing of a batch is sent when one part has no place
+            self.daily.give_back(places)
+            raise
+        try:
+            result = await self._busily(sender, request, ordered, flood_sleep_threshold)
+            for r in result if isinstance(result, list) else [result]:
+                self.daily.not_met(places, [m.user_id for m in getattr(r, "missing_invitees", None) or ()])
+            return result
         except errors.RPCError as e:
             if abs(e.code or 500) < 500:  # Telegram said no; after its own trouble the message may be there
                 self.daily.give_back(places)
