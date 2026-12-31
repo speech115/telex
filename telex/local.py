@@ -216,6 +216,20 @@ def without_marks(words: list[str]) -> list[str]:
     return [w for w in words if w != "--plain" and not w.startswith(NAMED)]
 
 
+def same_call(folder: str, words: list[str]) -> tuple:
+    once = tuple(sorted({w for w in words if w.startswith(NAMED)}))
+    core = without_marks(words)
+    if core[:1] == ["send"]:
+        base = Path(folder)
+        core = [
+            "files=" + ",".join(str((base / Path(p).expanduser()).resolve()) for p in w[6:].split(","))
+            if w.startswith("files=") and w[6:7] != "["
+            else w
+            for w in core
+        ]
+    return once, tuple(core)
+
+
 async def answer(server: Server, app, words: list[str], folder: Path) -> bytes:
     plain = "--plain" in words
     if NAMED in words:
@@ -328,7 +342,7 @@ async def listen(server: Server, app) -> asyncio.Server:
         if password and not secrets.compare_digest(said.pop(0).encode(), password.encode()):
             writer.close()
             return
-        folder, *words = key = tuple(said)
+        folder, *words = said
         if words == ["--leave"]:
             writer.close()
             app.leave()
@@ -337,14 +351,21 @@ async def listen(server: Server, app) -> asyncio.Server:
             joint.receipted(words[-1])
             writer.close()
             return
+        plain = "--plain" in words
         named = any(w.startswith(NAMED) for w in words)
         first = next(iter(without_marks(words)), "")
         script = first == "run"
         change = first in changes or (script and any(re.search(rf'"tool"\s*:\s*"{x}"', words[-1]) for x in changes))
         memory = NAMED_MEMORY if named else MEMORY
-        task = joint.join(key, lambda: work(folder, words), memory) if change else asyncio.create_task(work(folder, words))
+        if change:
+            shared = [w for w in words if w != "--plain"]
+            task = joint.join(same_call(folder, words), lambda: work(folder, shared), memory)
+        else:
+            task = asyncio.create_task(work(folder, words))
         done, _ = await asyncio.wait({task}, timeout=PATIENCE if change and not script else None)
         code, reply = task.result() if done else (1, STILL)
+        if change and plain and done:
+            reply = bare(reply.decode("utf-8", "replace")).encode()
         receipt = f" {task.get_name()}" if change and done and (code or not named) else ""
         with contextlib.suppress(ConnectionError):
             writer.write(f"{code}{receipt}\n".encode() + reply)

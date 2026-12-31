@@ -154,6 +154,38 @@ async def test_a_named_change_happens_once_even_when_its_answer_was_read(door, m
     assert "needs a key" in capsys.readouterr().err
 
 
+async def test_a_named_change_ignores_plain_position_and_working_directory(door, monkeypatch, capsys, tmp_path):
+    account, _ = door
+    other = tmp_path / "other"
+    other.mkdir()
+    assert await run(monkeypatch, *SEND, "--once=k1") == 0
+    marked = capsys.readouterr().out
+    assert await run(monkeypatch, "--plain", "--once=k1", *SEND) == 0
+    plain = capsys.readouterr().out
+    assert len(account.done) == 1
+    assert plain == local.bare(marked)
+
+    assert await run(monkeypatch, "--plain", *SEND, "--once=k2") == 0
+    plain_first = capsys.readouterr().out
+    monkeypatch.chdir(other)
+    assert await run(monkeypatch, "--once=k2", *SEND) == 0
+    marked_second = capsys.readouterr().out
+    assert len(account.done) == 2
+    assert plain_first == local.bare(marked_second)
+
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    (a / "note.txt").write_text("from a")
+    (b / "note.txt").write_text("from b")
+    assert local.same_call(str(a), ["send", "chat=@masha", "files=note.txt", "--once=f1"]) != local.same_call(
+        str(b), ["send", "chat=@masha", "files=note.txt", "--once=f1"]
+    )
+    assert local.same_call(str(a), ["send", "chat=@masha", "files=note.txt", "--once=f1"]) == local.same_call(
+        str(b), ["--plain", "--once=f1", "send", "chat=@masha", f"files={a / 'note.txt'}"]
+    )
+
+
 @UNIX
 async def test_a_change_that_was_done_stays_done_when_the_service_leaves_before_the_receipt(socket_dir, monkeypatch, capsys):
     monkeypatch.setattr(call, "STATE", str(socket_dir))
