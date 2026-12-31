@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 import os
 import sqlite3
@@ -43,6 +44,13 @@ class Whole(Telegram):
 
 
 PAIRS = {2: 2, 4: 3, 5: 4, 6: 5, 8: 6}
+
+
+def strangers_among_the_comments():
+    tg = Whole({HERE: GROUP, THERE: COPIED_GROUP})
+    tg.chats[GROUP] = {1: repeated_post(1, GROUP, HERE, 2), 2: post(2, "первый", peer=GROUP), 3: post(3, "второй", peer=GROUP)}
+    tg.chats[COPIED_GROUP] = {i: post(i, f"чужое {i}", peer=COPIED_GROUP) for i in range(1, 6)}
+    return tg
 
 
 @pytest.fixture
@@ -179,6 +187,64 @@ async def test_a_copy_of_unknown_origin_is_not_continued(home):
     with pytest.raises(clone.Stop, match="no record"):
         await clones.sync(tg, home, HERE, THERE)
     assert len(tg.chats[THERE]) == before and not list(home.glob("clone-*.db"))
+
+
+async def test_comments_of_unknown_origin_do_not_stop_the_posts(home):
+    tg = strangers_among_the_comments()
+    before = dict(tg.chats[COPIED_GROUP])
+    for text in ("свежий", "ещё один"):
+        new = max(tg.chats[HERE]) + 1
+        tg.chats[HERE][new] = post(new, text)
+        result = await clones.sync(tg, home, HERE, THERE)
+        copy = clone.Ledger(home / f"clone-{HERE}-{THERE}.db").pairs()[new]
+        assert tg.chats[THERE][copy].message == text
+        assert not result["comments"]["ok"] and "no record" in result["comments"]["missing"]
+        assert json.loads((home / f"proof-{HERE}-{THERE}.json").read_text())["posts"]["ids"] == new
+    assert tg.chats[COPIED_GROUP] == before and not list(home.glob("talk-*.db"))
+
+
+async def test_no_ledger_is_left_open(home, monkeypatch):
+    lines, connect = [], sqlite3.connect
+    monkeypatch.setattr(clone.sqlite3, "connect", lambda *a, **k: lines.append(connect(*a, **k)) or lines[-1])
+
+    def left_open():
+        found = 0
+        for line in lines:
+            with contextlib.suppress(sqlite3.ProgrammingError):
+                line.execute("SELECT 1")
+                found += 1
+        lines.clear()
+        return found
+
+    class Session:
+        async def __aenter__(self):
+            tg.get_dialogs = lambda: asyncio.sleep(0)
+            return tg
+
+        async def __aexit__(self, *_):
+            pass
+
+    tg = strangers_among_the_comments()
+    monkeypatch.setattr(lookup, "reader", lambda account: Session())
+    jobs = clones.Jobs(tg, home)
+    clone.Ledger(home / "clone-8-9.db").db.close()
+    await jobs.start(HERE, THERE, auto=True)
+    await asyncio.gather(*jobs.tasks)
+    assert not jobs.failed and lines and not left_open()
+    tg.groups = {}
+    tg.chats[HERE][15] = post(15, "свежий")
+    await clones.fresh(jobs)
+    assert lines and not left_open()
+    await jobs.run(HERE, THERE, at_once=True)
+    assert not jobs.failed and lines and not left_open()
+    assert jobs.rows() and lines and not left_open()
+    jobs.lost(-1000000000000 - HERE)
+    await asyncio.gather(*jobs.tasks)
+    assert not jobs.failed and lines and not left_open()
+    tg.get_me = lambda: asyncio.sleep(0, SimpleNamespace(id=8))
+    with pytest.raises(clone.Stop, match="another account"):
+        await clones.Jobs(tg, home, sole=False).start(HERE, THERE)
+    assert lines and not left_open()
 
 
 async def test_a_takeover_that_fails_leaves_no_ledger(home, old):

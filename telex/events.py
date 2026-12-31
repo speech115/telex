@@ -6,6 +6,9 @@ the news (see news.py) that moves only after the address said 2xx, so a restart 
 import asyncio
 import base64
 import binascii
+import collections
+import contextlib
+import errno
 import hashlib
 import hmac
 import http.client
@@ -14,8 +17,10 @@ import json
 import logging
 import os
 import secrets
+import selectors
 import socket
 import ssl
+import threading
 import time
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
@@ -36,9 +41,10 @@ HOUR = 3_600_000
 SHORTEST, USUAL, LONGEST = 60_000, 24 * HOUR, 7 * 24 * HOUR
 REACH = 24 * HOUR  # an older cursor would pour days of messages into a chat
 LATE_WORDS = HOUR
-MOST, PAGE = 16, 50
+MOST, PAGE, AT_ONCE = 16, 50, 4
 TRIES, SLOWEST = 10, 300
 PATIENCE = 10
+STAGGER = 0.25  # seconds
 BOTH_KEYS, TRUSTED = 300, 900
 NAT64 = ipaddress.ip_network("64:ff9b::/96")
 CATALOG = [{
@@ -98,32 +104,146 @@ def signed(keys: list[str], id: str, body: bytes) -> dict[str, str]:
     return {"webhook-id": id, "webhook-timestamp": at, "webhook-signature": " ".join(f"v1,{m}" for m in marks)}
 
 
-def public(host: str, port: int) -> str:
-    found = [ipaddress.ip_address(x[4][0]) for x in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
-    for a in found:
+_SSL_CTX: ssl.SSLContext | None = None
+_SSL_LOCK = threading.Lock()
+_POOL_LOCK = threading.Lock()
+_POOL: dict[tuple[str, int], list[tuple[float, "Pinned"]]] = {}
+_KEEPALIVE_EXPIRY = 55.0
+
+
+def _ssl_context() -> ssl.SSLContext:
+    global _SSL_CTX
+    if _SSL_CTX is None:
+        with _SSL_LOCK:
+            if _SSL_CTX is None:
+                _SSL_CTX = ssl.create_default_context()
+    return _SSL_CTX
+
+
+def public_addrs(host: str, port: int) -> list[tuple]:
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not infos:
+        raise PermissionError(f"{host} has no public address")
+    for info in infos:
+        a = ipaddress.ip_address(info[4][0])
         inner = getattr(a, "ipv4_mapped", None) or getattr(a, "sixtofour", None)
         if not a.is_global or a.is_multicast or a.version == 6 and a in NAT64 or inner and not inner.is_global:
             raise PermissionError(f"{host} is not a public address")
-    return str(found[0])
+    return infos
+
+
+def public(host: str, port: int) -> str:
+    return str(public_addrs(host, port)[0][4][0])
+
+
+def _interleave_families(infos: list[tuple]) -> list[tuple]:
+    v6 = [x for x in infos if x[0] == socket.AF_INET6]
+    v4 = [x for x in infos if x[0] == socket.AF_INET]
+    other = [x for x in infos if x[0] not in (socket.AF_INET6, socket.AF_INET)]
+    out = []
+    for i in range(max(len(v6), len(v4))):
+        if i < len(v6):
+            out.append(v6[i])
+        if i < len(v4):
+            out.append(v4[i])
+    return out + other
+
+
+def _dial_happy_eyeballs(infos: list[tuple], timeout: float) -> socket.socket:
+    """The next address is tried when the ones before it are silent for a while, but they are not given up:
+    https://www.rfc-editor.org/rfc/rfc8305"""
+    left, end = _interleave_families(infos), time.monotonic() + (timeout or PATIENCE)
+    error: OSError = TimeoutError("timed out")
+    with selectors.DefaultSelector() as going, contextlib.ExitStack() as rest:
+        while (left or going.get_map()) and (now := time.monotonic()) < end:
+            if left:
+                family, kind, proto, _, address = left.pop(0)
+                try:
+                    raw = rest.enter_context(contextlib.closing(socket.socket(family, kind, proto)))
+                    raw.setblocking(False)
+                    code = raw.connect_ex(address)
+                    if code not in (0, errno.EINPROGRESS, errno.EWOULDBLOCK):  # no way there, such as no IPv6 here
+                        raise OSError(code, os.strerror(code))
+                    going.register(raw, selectors.EVENT_WRITE)
+                except OSError as e:
+                    error = e
+                    continue
+            for key, _ in going.select(min(STAGGER, end - now) if left else end - now):
+                raw = key.fileobj
+                going.unregister(raw)
+                if code := raw.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR):
+                    error = OSError(code, os.strerror(code))
+                    raw.close()
+                    continue
+                won = raw.dup()
+                won.settimeout(timeout)
+                with contextlib.suppress(OSError):
+                    won.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                return won
+    raise error
 
 
 class Pinned(http.client.HTTPSConnection):
     """Goes to the address that was checked, not to what the name means a moment later."""
 
     def connect(self):
-        raw = socket.create_connection((public(self.host, self.port), self.port), self.timeout)
-        self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=self.host)
+        addrs = public_addrs(self.host, self.port)
+        raw = _dial_happy_eyeballs(addrs, self.timeout)
+        self.sock = _ssl_context().wrap_socket(raw, server_hostname=self.host)
+
+
+def _acquire_conn(host: str, port: int) -> Pinned:
+    now = time.monotonic()
+    with _POOL_LOCK:
+        bucket = _POOL.get((host, port))
+        while bucket:
+            ts, conn = bucket.pop()
+            if now - ts < _KEEPALIVE_EXPIRY and conn.sock is not None:
+                return conn
+            with contextlib.suppress(OSError):
+                conn.close()
+    return Pinned(host, port, timeout=PATIENCE)
+
+
+def _release_conn(host: str, port: int, conn: Pinned) -> None:
+    if conn.sock is None:
+        return
+    with _POOL_LOCK:
+        bucket = _POOL.setdefault((host, port), [])
+        if len(bucket) < AT_ONCE:
+            bucket.append((time.monotonic(), conn))
+            return
+    with contextlib.suppress(OSError):
+        conn.close()
 
 
 def post(url: str, body: bytes, headers: dict[str, str]) -> tuple[int, bytes]:
     parts = urlsplit(url)
-    line = Pinned(parts.hostname, parts.port or 443, timeout=PATIENCE)
-    try:
-        line.request("POST", (parts.path or "/") + (f"?{parts.query}" if parts.query else ""), body, headers)
-        answer = line.getresponse()
-        return answer.status, answer.read(65536)
-    finally:
-        line.close()
+    host, port = parts.hostname, parts.port or 443
+    target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    reused = False
+    for attempt in range(2):
+        line = _acquire_conn(host, port)
+        reused = line.sock is not None
+        try:
+            line.request("POST", target, body, headers)
+            answer = line.getresponse()
+            data = answer.read(65536)
+            close_hdr = (answer.getheader("connection") or "").lower() == "close"
+            if answer.will_close or close_hdr or not answer.isclosed():  # the rest of a long answer would meet the next one
+                line.close()
+            else:
+                _release_conn(host, port, line)
+            return answer.status, data
+        except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
+            with contextlib.suppress(OSError):
+                line.close()
+            if not reused or attempt == 1:
+                raise
+        except BaseException:
+            with contextlib.suppress(OSError):
+                line.close()
+            raise
 
 
 def address(url) -> str:
@@ -151,6 +271,8 @@ class Events(Extension):
         self.subs: dict[str, dict] = json.loads(self.path.read_text()) if self.path.exists() else {}
         self.trusted: dict[tuple, float] = {}
         self.failed: dict[str, tuple[int, float]] = {}
+        self.told: dict[str, dict[tuple, int]] = {}  # how far a message was told, while an event before it was not taken
+        self._wake = tg.Broadcaster()
 
     def settings(self) -> dict:
         return {"listChanged": False}
@@ -237,7 +359,10 @@ class Events(Extension):
         until = now + max(SHORTEST, min(USUAL if ttl is None else ttl, LONGEST)) / 1000
         self.subs[id] = {"client": client, "url": url, "keys": keys, "wish": wish, "chat": chat, "at": at, "until": until}
         self.failed.pop(id, None)
+        if not old:
+            self.told.pop(id, None)
         self.save()
+        self._wake.notify()
         return {"id": id, "refreshBefore": iso(until * 1000), "cursor": str(news.cursor(at)), "truncated": cut}
 
     async def unsubscribe(self, ctx, params: Subscribe) -> dict:
@@ -293,21 +418,38 @@ class Events(Extension):
                    for table in ("access", "refresh") for row in self.owner.db[table].values())  # fmt: skip
 
     async def run(self) -> None:
-        while True:
+        while not news.LEAVING.is_set():
+            gens = [(self._wake, self._wake.gen), *((a.log.changed, a.log.changed.gen) for a in self.accounts)]
+            failed = False
             try:
                 now = time.time()
                 if gone := [i for i, s in self.subs.items() if s["until"] <= now or not self.allowed(s["client"])]:
                     for id in gone:
                         del self.subs[id]
                         self.failed.pop(id, None)
+                        self.told.pop(id, None)
                     self.save()
                 due = [id for id in self.subs if self.failed.get(id, (0, 0))[1] <= now]
                 for e in await asyncio.gather(*map(self.step, due), return_exceptions=True):
                     if isinstance(e, Exception):
                         log.error("events: a step failed", exc_info=e)
+                        failed = True
             except Exception:
                 log.exception("events: this round failed")
-            await asyncio.sleep(1)
+                failed = True
+            now = time.time()
+            soon = 1.0 if failed or any(map(self.behind, self.subs.keys() - self.failed.keys())) else 60.0
+            next_wake = min(
+                [*(t for _, t in self.failed.values()), *(s["until"] for s in self.subs.values()), now + soon],
+            )
+            timeout = max(0.05, next_wake - now)
+            await news._wait_any(gens, timeout)
+
+    def behind(self, id: str) -> bool:
+        """More is waiting than one step takes: nothing new has to come for the next one."""
+        sub = self.subs[id]
+        return any(a.log.head() > sub["at"].get(a.alias, now_ms()) for a in self.accounts
+                   if sub["wish"].get("account", a.alias) == a.alias)  # fmt: skip
 
     async def step(self, id: str) -> None:
         sub = self.subs[id]
@@ -319,16 +461,59 @@ class Events(Extension):
         me = [await a.marked(tg.types.InputPeerSelf()) for a in mine]
         wishes = [(a, {"chat": sub["chat"], "sender": 0, "me": own, "query": ""}) for a, own in zip(mine, me, strict=True)]
         rows = news.look(wishes, at, PAGE)
+        chats: dict[tuple, list] = {}
+        queue, told = collections.deque(), self.told.setdefault(id, {})
         for a, row in rows:
-            what, data = self.data(a, row, at[a.alias], sub["wish"])
+            said = tg.recall(*row[4:])
+            key = a.alias, row[4], said["id"]
+            what, data = self.data(a, row, said, max(at[a.alias], told.get(key, 0)), sub["wish"])
             after = {x: max(n, row[0]) if x in head else n for x, n in at.items()}
-            if data:
-                event = {"eventId": f"tg_{a.alias}_{row[4]}_{data['message_id']}_{what}", "name": NAME,
-                         "timestamp": data["date"], "data": data, "cursor": str(news.cursor(after))}  # fmt: skip
-                if not await self.deliver(id, event):
-                    return
-            self.move(id, after, save=bool(data))
-        if len(rows) < PAGE:
+            event = data and row[0] > told.get(key, 0) and {"eventId": f"tg_{a.alias}_{row[4]}_{data['message_id']}_{what}", "name": NAME,
+                              "timestamp": data["date"], "data": data, "cursor": str(news.cursor(after))}  # fmt: skip
+            work = event, key, row[0]
+            queue.append((*work, after))
+            if event:
+                chats.setdefault((a.alias, row[4]), []).append(work)
+        again, held, dirty = id in self.failed, False, False
+        going = asyncio.Semaphore(1 if again else AT_ONCE)  # an address that failed is tried with one
+
+        def forward() -> None:
+            """The place moves over what was taken, up to the first that was not."""
+            nonlocal dirty
+            after, taken = {}, False
+            while queue and (not queue[0][0] or told.get(queue[0][1], 0) >= queue[0][2]):
+                _, key, _, after = queue.popleft()
+                taken = bool(told.pop(key, 0)) or taken
+            if after:
+                self.move(id, after, save=False)
+                dirty = dirty or taken
+
+        async def lane(works: list[tuple]) -> None:
+            nonlocal held
+            for event, key, seq in works:
+                async with going:
+                    if held:
+                        return
+                    if queue[0][0] is not event and (sub := self.subs.get(id)):  # to go on from here must not skip those before it
+                        event["cursor"] = str(news.cursor(at | sub["at"]))
+                    if not await self.deliver(id, event):
+                        held = True
+                        return
+                    told[key] = seq
+                    forward()
+
+        forward()
+        try:
+            await tg.together([lane(works) for works in chats.values()])
+        finally:
+            if dirty and id in self.subs:
+                self.save()
+        if held and id in self.subs:
+            if not again:  # several may have failed, or come through, side by side: it is one failure
+                self.failed[id] = 1, time.time() + 2
+            elif id not in self.failed:  # sibling succeeded after another failed: preserve backoff
+                self.failed[id] = 1, time.time() + 2
+        if not queue and len(rows) < PAGE:
             self.move(id, {x: max(n, head.get(x, 0)) for x, n in at.items()})
 
     def move(self, id: str, at: dict[str, int], *, save: bool = False) -> None:
@@ -358,11 +543,10 @@ class Events(Extension):
         self.failed[id] = tries, time.time() + min(2**tries, SLOWEST)
         return False
 
-    def data(self, a: tg.Account, row: tuple, since: int, wish: dict) -> tuple[str, dict | None]:
+    def data(self, a: tg.Account, row: tuple, said: dict, since: int, wish: dict) -> tuple[str, dict | None]:
         what, chat = news.what(since, row[1], row[2], row[3], row[7]), row[4]
         kind = a.kinds.get(chat) or ("person" if chat > 0 else "group")
         if wish.get("chat_kind", kind) != kind:
             return what, None
-        said = tg.recall(*row[4:])
         late = what == "heard" and said.get("transcript") and now_ms() - tg.millis(said["date"]) < LATE_WORDS
         return what, self.tell(a, said) | {"chat_kind": kind} if what == "new" or late else None

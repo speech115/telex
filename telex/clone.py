@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import contextlib
 import copy as copying
 import hashlib
 import json
@@ -124,6 +125,11 @@ class Ledger:
     def __init__(self, path: Path | str):
         self.db = sqlite3.connect(path)
         self.db.executescript(LEDGER)
+        self.up, self.noted = {}, 0.0  # what has gone up since the last note of it
+
+    def close(self) -> None:
+        """Python itself closes a dropped connection only at some later garbage collection."""
+        self.db.close()
 
     @property
     def chats(self) -> Chats | None:
@@ -231,9 +237,16 @@ class Ledger:
         return found.pop(-1), found
 
     def piece(self, name: str, lane: int, at: int) -> None:
+        """A note waits for the disk, so it is made once a second: what is not noted may go up again."""
+        self.up[name, lane] = at
+        if time.monotonic() - self.noted >= 1:
+            self.note_pieces()
+
+    def note_pieces(self) -> None:
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO pieces SELECT name, ?, ?, began FROM pieces "
-                            "WHERE name=? AND lane=-1", (lane, at, name))  # fmt: skip
+            self.db.executemany("INSERT OR REPLACE INTO pieces SELECT name, ?, ?, began FROM pieces "
+                                "WHERE name=? AND lane=-1", [(lane, at, name) for (name, lane), at in self.up.items()])  # fmt: skip
+        self.up, self.noted = {}, time.monotonic()
 
     def forget_pieces(self, names: list[str]) -> None:
         with self.db:
@@ -864,10 +877,10 @@ async def opened(client, ledger: Ledger, posts: Posts | None = None, raw: dict |
 
 
 async def recognised(client, source: int, copy: int, posts: Posts | None = None) -> bool:
-    ledger = Ledger(":memory:")
-    ledger.begin(source, copy, 0)
-    work = await opened(client, ledger, posts)
-    found = await reading(work)
+    with contextlib.closing(Ledger(":memory:")) as ledger:
+        ledger.begin(source, copy, 0)
+        work = await opened(client, ledger, posts)
+        found = await reading(work)
     known = bool(posts) or found.alike >= FEWEST and found.placed >= 0
     return known and found.alike * 2 >= len(work.tail)
 
@@ -888,13 +901,28 @@ async def spared(work: Work, unit: Unit) -> Unit | None:
 
 
 async def run(client, ledger: Ledger, limit: int | None = None, posts: Posts | None = None):
-    work = await opened(client, ledger, posts)
+    work, before = await opened(client, ledger, posts), ledger.pairs()
     await copy_new(work, limit)
     await pin(client, ledger, work.source, work.there)
-    report = await prove(client, ledger, posts)
-    if await amend(work, report):
-        report = await prove(client, ledger, posts)
+    read = await both(client, ledger, ledger.chats, work.raw if ledger.pairs() == before else None)
+    report = await prove(client, ledger, posts, read)
+    rest = ledger.rest()
+    places = {i: [place, *rest.get(i, [])] for i, place in ledger.pairs().items()}
+    if touched := await amend(work, report):
+        read = await both(client, ledger, ledger.chats, *read, touched, [c for i in touched for c in places[i]])
+        report = await prove(client, ledger, posts, read)
     return report
+
+
+async def both(client, ledger: Ledger, chats, source: dict | None = None, copy: dict | None = None,
+               changed=(), places=()) -> tuple[dict, dict]:  # fmt: skip
+    """The source and the copy, whole. Of what was read a moment ago only what has changed since is asked for again."""
+    here, there, _ = chats
+    if source is None:
+        source = await lookup.every_id(client, here, at_least=ledger.newest)
+    if copy is None:
+        return source, await lookup.every_id(client, there, at_least=max(ledger.pairs().values(), default=0))
+    return await lookup.renewed(client, here, source, changed), await lookup.renewed(client, there, copy, places)
 
 
 async def catch_up(client, ledger: Ledger) -> bool:
@@ -983,8 +1011,8 @@ def mirrored(repeats: dict[int, int], copy: dict, posts: Posts) -> dict[int, int
     return {i: twin for i, twin in twins.items() if twin}
 
 
-async def amend(work: Work, report: proof.Report) -> int:
-    client, ledger, done = work.client, work.ledger, 0
+async def amend(work: Work, report: proof.Report) -> set[int]:
+    client, ledger, done = work.client, work.ledger, set()
     pairs, rest, losses, new = ledger.pairs(), ledger.rest(), ledger.losses(), ledger.files()
     ours = {i for i in pairs if work.source.get(i) and "guess" not in losses.get(i, {})}
     stale = ours & ({i for i, names in report.different.items() if EDITABLE & set(names)} | report.rehash)
@@ -992,7 +1020,7 @@ async def amend(work: Work, report: proof.Report) -> int:
         if i in ours and "pinned" in names and not work.source[i].pinned:
             await client(functions.messages.UpdatePinnedMessageRequest(
                 work.there, pairs[i], unpin=True))  # fmt: skip
-            done += 1
+            done.add(i)
     for i in sorted(stale):
         lost, media = losses.get(i, {}), None
         m = instead.shown(work.source[i], lost, work.link)
@@ -1006,12 +1034,12 @@ async def amend(work: Work, report: proof.Report) -> int:
             if spare := rest.get(i, [])[max(0, len(pieces) - 1) :]:
                 await client(functions.channels.DeleteMessagesRequest(work.there, spare))
                 ledger.drop_rest(spare)
-                done += 1
+                done.add(i)
             for n, (place, (text, marks)) in enumerate(zip([pairs[i], *rest.get(i, [])], pieces, strict=False)):
                 await rewrite(work, place, text, marks, media if not n else None, m if not n else None)
             for x in match.things(m.media) if media else ():
                 ledger.file_stands(x.id, pairs[i])
-            done += 1
+            done.add(i)
         except (TypeError, Unfit, errors.BadRequestError, errors.ForbiddenError):
             continue
         await asyncio.sleep(client.pause and PAUSE)
@@ -1042,11 +1070,11 @@ async def pin(client, ledger: Ledger, source: dict, copy) -> None:
                 await asyncio.sleep(client.pause and PAUSE)
 
 
-async def prove(client, ledger: Ledger, posts: Posts | None = None) -> proof.Report:
-    here, there, base = ledger.chats
+async def prove(client, ledger: Ledger, posts: Posts | None = None, read: tuple[dict, dict] | None = None) -> proof.Report:
+    here, there, base = chats = ledger.chats
     pairs, skipped, rest = ledger.pairs(), ledger.left_out(), ledger.rest()
-    raw = source = await lookup.every_id(client, here, at_least=ledger.newest)
-    copy = await lookup.every_id(client, there, at_least=max(pairs.values(), default=0))
+    raw, copy = read or await both(client, ledger, chats)
+    source, copy = raw, dict(copy)
     known = ledger.losses()
     for i, old in ledger.marks().items():
         if i not in known or not source.get(i):

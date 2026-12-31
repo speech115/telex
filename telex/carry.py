@@ -11,7 +11,7 @@ from telethon import errors, utils
 from telethon.extensions import BinaryReader
 from telethon.tl import functions, types
 
-from . import instead, match
+from . import instead, match, proof
 from .tg import BIG, LANES, PIECE, weight
 
 KEPT = 3600  # loose pieces live "between several minutes and several hours": the same page
@@ -28,14 +28,14 @@ def swapped(value, new: dict[int, object]):
         return [swapped(v, new) for v in value]
     if isinstance(value, types.Photo | types.Document):
         return new.get(value.id, value)
-    if isinstance(value, types.WebPage) or not hasattr(value, "to_dict"):
+    if isinstance(value, types.WebPage) or not (isinstance(value, types.TLObject) or hasattr(value, "to_dict")):
         return value
     value = copying.copy(value)
-    for name in value.to_dict():
+    for name in proof.field_names(value):
         old = getattr(value, name, None)
         if name.endswith("_id") and isinstance(old, int) and old in new:
             setattr(value, name, new[old].id)
-        elif name != "_":
+        else:
             setattr(value, name, swapped(old, new))
     return value
 
@@ -111,6 +111,7 @@ class Carrier:
             for lane in lanes:
                 lane.cancel()
             await asyncio.gather(*lanes, return_exceptions=True)
+            self.ledger.note_pieces()
         return types.InputFileBig(number, parts, title) if total > BIG else types.InputFile(number, parts, title, "")
 
     async def lane(self, message, thing, size, name, number, parts, total, lane: int, at: int) -> None:

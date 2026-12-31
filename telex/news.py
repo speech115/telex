@@ -66,6 +66,7 @@ async def since(accounts: list[tg.Account], at: dict[str, int], wait: float, set
         return at | {a.alias: max(n, at[a.alias]) for a, _ in wishes}
 
     while True:
+        gens = [(a.log.changed, a.log.changed.gen) for a, _ in wishes]
         head = max(a.log.head() for a, _ in wishes)
         if head != seen:
             rows, seen = look(wishes, at, limit + 1), head
@@ -80,11 +81,37 @@ async def since(accounts: list[tg.Account], at: dict[str, int], wait: float, set
             break
         if not rows and waited >= wait or LEAVING.is_set():
             return at, [], more
-        await asyncio.sleep(STEP)
+        if getattr(asyncio, "wait", None) is None:
+            await asyncio.sleep(STEP)
+        else:
+            if rows:
+                rem = min(
+                    settle - silent / 1000,
+                    settle * FULL - (now_ms() - rows[0][1][0]) / 1000,
+                    wait + settle * FULL - waited,
+                )
+                rem = max(0.001, rem)
+            else:
+                rem = max(0.001, wait - waited)
+            await _wait_any(gens, rem)
     told = [(a, tg.recall(*row[4:]) | {"what": what(at[a.alias], *row[1:4], row[7])}) for a, row in rows[:limit]]
     if len(rows) > limit:
         return reached(rows[limit - 1][1][0]), told, more | {"more": "ask again at once with `next`"}
     return reached(seen), told, more
+
+
+async def _wait_any(gens: list[tuple], timeout: float) -> None:
+    if LEAVING.is_set() or any(b.gen != g for b, g in gens):
+        return
+    tasks = [asyncio.create_task(b.wait(g, timeout=timeout)) for b, g in gens]
+    tasks.append(asyncio.create_task(LEAVING.wait()))
+    try:
+        _, pending = await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def look(wishes, at: dict[str, int], limit: int) -> list[tuple]:

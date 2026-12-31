@@ -206,3 +206,22 @@ async def test_a_refusal_fences_the_words_of_others(a, monkeypatch, action, args
     with pytest.raises(Exception, match=order) as refused:
         await mcp.call_tool("act", {"action": action, "args": {"chat": "@masha", "message_id": 5} | args})
     assert re.search(rf"⟦(\w+)⟧.*{order}.*⟦/\1⟧", str(refused.value)) and str(refused.value).count(order) == 1
+
+
+async def test_a_vote_and_a_click_read_the_message_once_before_they_act(a):
+    a.media = POLL
+    await act.act(a, "vote", {"chat": "@masha", "message_id": 5, "answers": [0]})
+    names = [type(r).__name__ for r in a.sent]
+    assert names[: names.index("SendVoteRequest")].count("GetMessagesRequest") == 1
+    a.sent.clear()
+    a._mb_entity_cache.extend([MASHA2], [])
+    await act.act(a, "click", {"chat": "@masha", "message_id": 5, "button": "Да"})
+    assert [type(r).__name__ for r in a.sent].count("GetMessagesRequest") == 1
+
+
+@pytest.mark.parametrize("name, args", [("vote", {"answers": [0]}), ("click", {"button": "Да"})])
+async def test_a_vote_and_a_click_leave_a_message_of_another_chat_alone(a, name, args):
+    a.media = POLL
+    with pytest.raises(api.Refused, match="no such"):
+        await act.act(a, name, {"chat": "@masha", "message_id": 7} | args)
+    assert not a.changes and not any(isinstance(r, f.messages.GetBotCallbackAnswerRequest) for r in a.sent)

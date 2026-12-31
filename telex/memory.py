@@ -20,9 +20,20 @@ CREATE TABLE IF NOT EXISTS picture_texts(hash TEXT PRIMARY KEY, text TEXT, recog
 CREATE VIRTUAL TABLE IF NOT EXISTS word_index USING fts5(text, tags, detail=column, content='',
   contentless_delete=1, prefix='2 3', tokenize='unicode61');
 CREATE INDEX IF NOT EXISTS by_seq ON messages(seq, came);
+CREATE INDEX IF NOT EXISTS unsigned ON messages(id) WHERE from_id IS NULL AND peer_id>0;
+CREATE INDEX IF NOT EXISTS transcripts_active ON transcripts(status, peer_id, message_id, attempts, media_status, updated_at)
+  WHERE status IN ('pending', 'retryable');
+CREATE INDEX IF NOT EXISTS photos_by_date ON messages(date DESC, peer_id, message_id, edited_at, seq, came)
+  WHERE payload->>'$.media'='photo' AND deleted_at IS NULL;
 CREATE TRIGGER IF NOT EXISTS gone_before_it_came AFTER INSERT ON messages BEGIN
   UPDATE messages SET deleted_at=t.deleted_at FROM tombstones t WHERE messages.id=NEW.id AND t.message_id=NEW.message_id
     AND t.peer_id IN (NEW.peer_id, iif(NEW.peer_id>-1000000000000, 0, NEW.peer_id));
+END;
+CREATE TRIGGER IF NOT EXISTS count_messages_ins AFTER INSERT ON messages BEGIN
+  INSERT INTO facts VALUES('messages_count', 1) ON CONFLICT(name) DO UPDATE SET value=value+1;
+END;
+CREATE TRIGGER IF NOT EXISTS count_messages_del AFTER DELETE ON messages BEGIN
+  UPDATE facts SET value=max(0, value-1) WHERE name='messages_count';
 END;
 DROP TABLE IF EXISTS fts;
 DROP INDEX IF EXISTS by_id;
@@ -83,6 +94,16 @@ class Memory:
                 self.db.execute("UPDATE messages SET seq=NULL WHERE seq IS NOT NULL")
                 self.db.execute("DROP TABLE IF EXISTS word_index")
         self.db.executescript(SCHEMA)
+        if self.fact("messages_count") is None:
+            self.remember("messages_count", self.db.execute("SELECT count(*) FROM messages").fetchone()[0])
+        self.pieces, self.carried = True, 0
+        cfg = dict(self.db.execute("SELECT k, v FROM word_index_config WHERE k IN ('automerge','usermerge','crisismerge')"))
+        want = {"automerge": 0, "usermerge": 2, "crisismerge": 64}
+        if any(cfg.get(k) != v for k, v in want.items()):
+            with self.db:
+                for k, v in want.items():
+                    if cfg.get(k) != v:
+                        self.db.execute("INSERT INTO word_index(word_index, rank) VALUES(?, ?)", (k, v))  # see tidy()
         self.begun = self.fact("begun") or self.remember("begun", now_ms())
         self.number(commit=True)
 
@@ -103,6 +124,40 @@ class Memory:
     def head(self) -> int:
         return self.db.execute("SELECT max(seq) FROM messages").fetchone()[0] or 0
 
+    def busiest(self, me: int | None) -> list[int]:
+        """Supergroups with news of the last day; the names of chats are not known yet after a start. The plus signs keep SQLite on the index by time."""
+        return [p for (p,) in self.db.execute(
+            "SELECT peer_id FROM messages WHERE seq>=? AND came>0 AND +peer_id<-1000000000000 "
+            "AND NOT EXISTS(SELECT 1 FROM chats c WHERE c.peer_id=messages.peer_id AND c.kind='channel') "
+            "GROUP BY +peer_id ORDER BY sum(from_id IS ?)>0 DESC, count(*) DESC", (now_ms() - 86_400_000, me))]  # fmt: skip
+
+    def attached(self, since: str, kinds: tuple[str, ...]) -> list[tuple[int, int]]:
+        """What people sent to the owner with a file, and did not delete."""
+        return self.db.execute(
+            "SELECT peer_id, message_id FROM messages WHERE seq>=unixepoch(?1)*1000 AND date>=?1 AND +peer_id>0 AND from_id=+peer_id "
+            "AND deleted_at IS NULL AND payload->>'$.media' IN (SELECT value FROM json_each(?2)) ORDER BY seq DESC",
+            (since, json.dumps(kinds))).fetchall()  # fmt: skip
+
+    def was_deleted(self, chat: int, message: int) -> bool:
+        row = self.db.execute("SELECT deleted_at FROM messages WHERE peer_id=? AND message_id=?", (chat, message)).fetchone()
+        return bool(row and row[0])
+
+    def deleted_keys(self, keys: list[tuple[int, int]]) -> set[tuple[int, int]]:
+        if not keys:
+            return set()
+        return {keys[i] for (i,) in self.db.execute(
+            "SELECT key FROM json_each(?) AS pair WHERE EXISTS ("
+            "SELECT 1 FROM messages WHERE peer_id=pair.value->>0 AND message_id=pair.value->>1 AND deleted_at IS NOT NULL)",
+            (json.dumps(keys),),
+        )}
+
+    def unpictured(self, history: bool, limit: int) -> list[tuple]:
+        return self.db.execute(
+            "SELECT peer_id, message_id, edited_at FROM messages m WHERE payload->>'$.media'='photo' AND deleted_at IS NULL "
+            f"AND {'TRUE' if history else f'NOT {NEVER_NEWS}'} AND NOT EXISTS(SELECT 1 FROM pictures p "
+            "WHERE p.peer_id=m.peer_id AND p.message_id=m.message_id) ORDER BY date DESC LIMIT ?", (limit,)
+        ).fetchall()  # fmt: skip
+
     def bump(self, ids, *, quiet: bool = False) -> None:
         for i in ids:
             n = self.tick()
@@ -118,16 +173,20 @@ class Memory:
 
     def news(self, since: int, limit: int, *, match: str = "", chat: int = 0, sender: int = 0,
              me: int = 0, skip=()) -> list[tuple]:  # fmt: skip
+        few = match and len(self.db.execute("SELECT 1 FROM messages WHERE seq>? LIMIT ?", (since, MANY)).fetchall()) < MANY
+        said = (f"EXISTS(SELECT 1 FROM word_index WHERE word_index MATCH :match AND rowid={TIME_THEN_ROW})" if few
+                else f"m.id IN (SELECT {ROW_OF_PLACE} FROM (SELECT rowid AS place FROM word_index WHERE word_index MATCH :match))")
         rules = {"m.peer_id=:chat": chat, "m.from_id=:sender": sender, "m.from_id IS NOT :me": me,
-                 f"EXISTS(SELECT 1 FROM word_index WHERE word_index MATCH :match AND rowid={TIME_THEN_ROW})": match}  # fmt: skip
+                 said: match}  # fmt: skip
         if not chat:
-            rules[f"m.peer_id NOT IN ({','.join(map(str, skip))})"] = bool(skip)
+            rules["m.peer_id NOT IN (SELECT value FROM json_each(:skip))"] = bool(skip)
         return self.db.execute(
             "SELECT m.seq, m.came, m.edited_at, t.updated_at, m.peer_id, m.from_id, m.payload, m.deleted_at, t.text, "
             f"{PICTURE} FROM messages m INDEXED BY by_seq LEFT JOIN transcripts t USING(peer_id, message_id) "
             f"WHERE m.seq>:since AND NOT {NEVER_NEWS} AND m.peer_id<>{api.SERVICE_PEER}"
             + "".join(f" AND {rule}" for rule, value in rules.items() if value) + " ORDER BY m.seq LIMIT :limit",
-            {"since": since, "chat": chat, "sender": sender, "me": me, "match": match, "limit": limit},
+            {"since": since, "chat": chat, "sender": sender, "me": me, "match": match, "limit": limit,
+             "skip": json.dumps(list(skip)) if skip else "[]"},
         ).fetchall()  # fmt: skip
 
     def index(self, ids: list[int]) -> None:
@@ -137,14 +196,18 @@ class Memory:
             "FROM json_each(?) AS batch JOIN messages m ON m.id=batch.value "
             f"LEFT JOIN transcripts t USING(peer_id, message_id) WHERE m.peer_id<>{api.SERVICE_PEER}",
             (ids[0] if len(ids) == 1 else json.dumps(ids[start:start + 1000]),))]  # fmt: skip
-        found = set()
+        found, self.pieces = set(), self.pieces or bool(rows)
+        batch = []
         for place, *texts, chat, sender, kind in sorted(rows):  # out of order each row would be a file of its own
             text = self.norm(" ".join(filter(None, texts)))
             found.update(text.split())
             tags = " ".join(tag(*x) for x in (("c", chat), ("s", sender), ("k", kind)) if x[1])
-            self.db.execute("INSERT OR REPLACE INTO word_index(rowid, text, tags) VALUES(?,?,?)", (place, text, tags))
-        self.db.executemany("INSERT OR IGNORE INTO vocabulary VALUES(?,?)",
-                            ((r := root(w), w[len(r):]) for w in found))  # fmt: skip
+            batch.append((place, text, tags))
+        if batch:
+            self.db.executemany("INSERT OR REPLACE INTO word_index(rowid, text, tags) VALUES(?,?,?)", batch)
+        if found:
+            self.db.executemany("INSERT OR IGNORE INTO vocabulary VALUES(?,?)",
+                                ((r := root(w), w[len(r):]) for w in found))  # fmt: skip
 
     def forms(self, word: str) -> str:
         ask, mine = self.db.execute, root(word)
@@ -231,12 +294,18 @@ class Memory:
             "SELECT message_id FROM messages WHERE peer_id=? AND message_id BETWEEN ? AND ? AND deleted_at IS NULL",
             (chat, low, high))]  # fmt: skip
 
+    def count_within(self, chat: int, low: int, high: int) -> int:
+        return self.db.execute(
+            "SELECT count(*) FROM messages WHERE peer_id=? AND message_id BETWEEN ? AND ? AND deleted_at IS NULL",
+            (chat, low, high),
+        ).fetchone()[0]
+
     def top_span(self, chat: int) -> tuple[int, int] | None:
         row = self.db.execute("SELECT low, high FROM spans WHERE peer_id=? ORDER BY low DESC LIMIT 1", (chat,)).fetchone()
         return (row[0], row[1]) if row else None
 
     def span_containing(self, chat: int, msg_id: int) -> tuple[int, int] | None:
-        row = self.db.execute("SELECT low, high FROM spans WHERE peer_id=? AND low<=? AND high>=? LIMIT 1",
+        row = self.db.execute("SELECT low, high FROM spans WHERE peer_id=? AND low<=? AND high>=? ORDER BY low DESC LIMIT 1",
                               (chat, msg_id, msg_id)).fetchone()  # fmt: skip
         return (row[0], row[1]) if row else None
 

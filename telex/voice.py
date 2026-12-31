@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 import httpx2 as httpx
 from telethon import errors
 
-from . import tg
+from . import attachments, tg
 
 MAX_BYTES = 24 * 2**20
 EVERY = 60
@@ -30,7 +30,7 @@ def speech_server(settings: dict) -> httpx.AsyncClient:
     token = settings.get("token")
     return httpx.AsyncClient(
         base_url=httpx.URL(settings["url"]), headers={"Authorization": f"Bearer {token}"} if token else {},
-        timeout=POST_TIMEOUT,
+        timeout=POST_TIMEOUT, limits=httpx.Limits(keepalive_expiry=55.0),
     )
 
 
@@ -92,18 +92,19 @@ async def transcribe(account: tg.Account, key: tuple[int, int], http: httpx.Asyn
         async with asyncio.timeout(MEDIA_TIMEOUT):
             progress.mark("message")
             message = await account.get_messages(key[0], ids=key[1])
-            if not message or not message.file:
+            kept = None if message and message.file else attachments.find(account.alias, *key)
+            if not kept and (not message or not message.file):
                 log.misheard(key, "the recording is gone", final=True)
                 progress.mark("missing")
                 return False
-            if message.file.size > MAX_BYTES:
+            if (kept.stat().st_size if kept else message.file.size) > MAX_BYTES:
                 log.misheard(key, "too large", final=True)
                 progress.mark("large")
                 return False
             progress.mark("download")
             token = tg.VOICE_PARTS.set(lambda parts: recording_parts(parts, log, progress))
             try:
-                sound = await account.download_media(message, bytes)
+                sound = kept.read_bytes() if kept else await account.download_media(message, bytes)
             finally:
                 tg.VOICE_PARTS.reset(token)
     except (ConnectionError, TimeoutError, errors.FloodWaitError, errors.FloodPremiumWaitError):
@@ -114,7 +115,7 @@ async def transcribe(account: tg.Account, key: tuple[int, int], http: httpx.Asyn
         return False
 
     progress.mark("post")
-    name = f"voice{message.file.ext or '.ogg'}"
+    name = f"voice{(kept.suffix if kept else message.file.ext) or '.ogg'}"
     async with asyncio.timeout(POST_TIMEOUT):
         answer = await http.post(str(http.base_url).rstrip("/"), files={"file": (name, sound, "application/octet-stream")})
     progress.mark("response", f"status={answer.status_code}")
@@ -148,12 +149,10 @@ async def catch_up(account: tg.Account, http: httpx.AsyncClient, limit: int = 20
     log = account.log
     progress = progress or Progress(0)
     if progress.last_done is None:
-        progress.last_done = log.db.execute(
-            "SELECT max(unixepoch(updated_at)) FROM transcripts WHERE status='done'"
-        ).fetchone()[0] or 0
+        progress.last_done = await log.aloof("last_heard")
     if (log.fact("voice_wait") or 0) > time.time():
         return 0
-    waiting = log.unheard(limit, for_worker=True, since=since)
+    waiting = await log.aloof("unheard", limit, for_worker=True, since=since)
     if not waiting:
         return 0
     progress.mark("health")

@@ -3,6 +3,7 @@ import contextlib
 import json
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 from telethon import errors, events
@@ -15,6 +16,10 @@ ALBUM = 1  # the pictures of one album come one by one
 AGAIN = (5, 15, 60, 300, 900)  # after a copy that failed
 SETTLE = 15  # Telegram repeats fresh posts among the comments with a delay
 ORPHAN = "nobody knows which account runs this clone: start it once from the account that made the copy"
+
+
+class Unknown(clone.Stop):
+    """The copy holds messages that this source does not explain."""
 
 
 @contextlib.contextmanager
@@ -40,10 +45,15 @@ async def owned(client, ledger: clone.Ledger, sole: bool = False) -> bool:
 
 
 async def begun(client, path: Path, sole: bool) -> clone.Ledger | None:
-    if not path.exists() or not (ledger := clone.Ledger(path)).chats:
+    if not path.exists():
         return None
-    if not await owned(client, ledger, sole):
-        raise clone.Stop("this clone belongs to another account" if ledger.owner else ORPHAN)
+    with contextlib.ExitStack() as unwanted:
+        ledger = unwanted.enter_context(contextlib.closing(clone.Ledger(path)))
+        if not ledger.chats:
+            return None
+        if not await owned(client, ledger, sole):
+            raise clone.Stop("this clone belongs to another account" if ledger.owner else ORPHAN)
+        unwanted.pop_all()
     return ledger
 
 
@@ -57,27 +67,32 @@ async def book(client, path: Path, source: int, copy: int, above: clone.Posts | 
     held = [m for m in newest if not isinstance(m, types.MessageService)
             and not (above and lookup.repeated({m.id: m}, above.copy))]  # fmt: skip
     if held and not await clone.recognised(client, source, copy, above):
-        raise clone.Stop("the copy already holds messages, there is no record here of how they got there, "
-                         "and they are not a copy of this source. Give an empty private channel")  # fmt: skip
+        raise Unknown("the copy already holds messages, there is no record here of how they got there, "
+                      "and they are not a copy of this source. Give an empty private channel")  # fmt: skip
+    owner = (await client.get_me()).id
     ledger = clone.Ledger(path)
     ledger.begin(source, copy, 0 if held or not newest else newest[0].id)
-    ledger.owner = (await client.get_me()).id
+    ledger.owner = owner
     return ledger
 
 
-def ledgers(state: Path) -> list[clone.Ledger]:
-    found = [clone.Ledger(path) for path in sorted(state.glob("clone-*.db"))]
-    return [ledger for ledger in found if ledger.chats]
+def ledgers(state: Path) -> Iterator[clone.Ledger]:
+    """Each one is open only until the next is asked for."""
+    for path in sorted(state.glob("clone-*.db")):
+        with contextlib.closing(clone.Ledger(path)) as ledger:
+            if ledger.chats:
+                yield ledger
 
 
 async def sync(client, state: Path, source: int, copy: int, limit: int | None = None, sole: bool = False,
                comments: bool = False) -> dict:
     if source == copy:
         raise clone.Stop("a channel cannot be its own copy")
-    with alone(state), alone(state, f"clone-{source}-{copy}.lock"):
+    with alone(state), alone(state, f"clone-{source}-{copy}.lock"), contextlib.ExitStack() as used:
         client.quota = quota.Quota(state / f"quota-{(await client.get_me()).id}.json")
         here, there = await clone.group(client, source), await clone.group(client, copy)
         posts = await book(client, state / f"clone-{source}-{copy}.db", source, copy, sole=sole)
+        used.callback(posts.close)
         refused = {}
         if not posts.pairs():
             if comments and here and not there:
@@ -86,17 +101,25 @@ async def sync(client, state: Path, source: int, copy: int, limit: int | None = 
         elif comments and here and not there:
             raise clone.Stop("a group for the comments can only be made before the first post is copied: "
                              "Telegram gives older posts no place for them")  # fmt: skip
-        reports = {"posts": await clone.run(client, posts, limit)}
+        reports, unknown = {"posts": await clone.run(client, posts, limit)}, False
         if here and there:
             await asyncio.sleep(client.pause and SETTLE)
             above = clone.Posts(source, copy, posts.pairs(), frozenset(posts.left_out()))
-            talk = await book(client, state / f"talk-{here}-{there}.db", here, there, above, sole)
-            reports["comments"] = await clone.run(client, talk, limit, above)
+            try:
+                talk = await book(client, state / f"talk-{here}-{there}.db", here, there, above, sole)
+            except Unknown:
+                unknown = True  # the posts are copied all the same
+            else:
+                used.callback(talk.close)
+                reports["comments"] = await clone.run(client, talk, limit, above)
     result = {leg: r.summary() | {"different": r.different, "check_bytes": sorted(r.rehash),
                                   "ids_by_outcome": lookup.listed(r.outcomes)}
               for leg, r in reports.items()}
     if here and not there:
         result["comments"] = {"ok": False, "missing": "the copy has no group for comments"}
+    if unknown:
+        result["comments"] = {"ok": False, "missing": "the group of the copy already holds messages, there is no record here "
+                              "of how they got there, and they are not a copy of these comments: it is left as it is"}  # fmt: skip
     if refused:
         result["posts"]["look_refused"] = refused
     lookup.save(result, state / f"proof-{source}-{copy}.json")
@@ -126,7 +149,10 @@ async def catch_up(client, state: Path, source: int, copy: int, sole: bool) -> b
     with alone(state, f"clone-{source}-{copy}.lock"):
         client.quota = quota.Quota(state / f"quota-{(await client.get_me()).id}.json")
         ledger = await begun(client, state / f"clone-{source}-{copy}.db", sole)
-        return bool(ledger) and await clone.catch_up(client, ledger)
+        if not ledger:
+            return False
+        with contextlib.closing(ledger):
+            return await clone.catch_up(client, ledger)
 
 
 async def due(client, state: Path, source: int, copy: int) -> bool:
@@ -176,8 +202,10 @@ class Jobs:
 
     async def start(self, source: int, copy: int, limit: int | None = None, auto=None, comments: bool = False) -> str:
         ledger = await begun(self.account, self.state / f"clone-{source}-{copy}.db", self.sole)
-        if ledger and auto is False:
-            ledger.auto = False
+        if ledger:
+            with contextlib.closing(ledger):
+                if auto is False:
+                    ledger.auto = False
         if (source, copy) in self.running:
             return "already running"
         self.running[source, copy] = "waiting"
@@ -208,7 +236,8 @@ class Jobs:
                                     raise
                                 await asyncio.sleep(client.pause and SETTLE)
             if auto is not None:
-                clone.Ledger(self.state / f"clone-{source}-{copy}.db").auto = auto
+                with contextlib.closing(clone.Ledger(self.state / f"clone-{source}-{copy}.db")) as ledger:
+                    ledger.auto = auto
             self.failed.pop(key, None)
             self.looked[key] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         except Exception as e:  # noqa: BLE001

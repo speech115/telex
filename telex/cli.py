@@ -10,28 +10,34 @@
   telex host https://ADDRESS        let other people connect their own Telegram there: docs/host.md
   telex launcher                    a faster `telex` for programs that call it all the time"""
 
+from __future__ import annotations
+
 import asyncio
 import getpass
 import sys
 import time
 import tomllib
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import segno
-from mcp.server.mcpserver import MCPServer
-from telethon import errors
-from telethon.sessions import SQLiteSession, StringSession
-
-from . import api, auth, host, server, service, setup, skill, tg
+if TYPE_CHECKING:
+    from . import tg
 
 
 def named(alias: str) -> tg.Account:
+    from . import server
+
     for account in server.load(alias)[1]:
         return account
     raise SystemExit(f"{alias} is not in {server.CONFIG}")
 
 
 async def login(alias: str) -> None:
+    import segno
+    from telethon import errors
+
+    from . import api, server, tg
+
     account = named(alias)
     await account.connect()
     fresh = not await account.is_user_authorized()
@@ -52,7 +58,7 @@ async def login(alias: str) -> None:
         try:
             for other in tomllib.loads(server.CONFIG.read_text())["accounts"]:
                 path = server.STATE / f"{other}.db"
-                if other != alias and path.exists() and tg.Log(path).owner() == me.id:
+                if other != alias and path.exists() and tg.owner_in(path) == me.id:
                     raise api.Refused(f"it is connected already, as {other}")
             account.log.own(me.id)
         except api.Refused as e:
@@ -66,6 +72,8 @@ async def login(alias: str) -> None:
 
 
 async def cloud_password(account: tg.Account) -> None:
+    from telethon import errors
+
     print("The QR code was accepted. Now your Telegram cloud password; it stays hidden as you type.")
     for _ in range(3):
         try:
@@ -79,6 +87,10 @@ async def cloud_password(account: tg.Account) -> None:
 
 
 def apart(account: tg.Account) -> tg.Account:
+    from telethon.sessions import SQLiteSession, StringSession
+
+    from . import tg
+
     if not isinstance(account.session, SQLiteSession):
         return account
     copy = StringSession(StringSession.save(account.session))
@@ -86,6 +98,10 @@ def apart(account: tg.Account) -> tg.Account:
 
 
 async def check() -> None:
+    from mcp.server.mcpserver import MCPServer
+
+    from . import server, tg
+
     accounts = [apart(a) for a in server.load()[1]]
     await tg.start(accounts)
     if not accounts:
@@ -126,6 +142,8 @@ sys.exit(main())
 
 
 def uninstall() -> None:
+    from . import server, service, skill
+
     service.stop()
     skill.remove()
     print(f"""The skills are gone too. What is left:
@@ -135,6 +153,10 @@ In Telegram, Settings > Devices, end the device Telex.""")
 
 
 def remote(url: str) -> None:
+    import segno
+
+    from . import auth, server, setup
+
     if not url.startswith("https://") or url.count("/") != 2 + url.endswith("/"):
         raise SystemExit("an address looks like this: https://telex.example.com")
     if not setup.config().get("accounts"):
@@ -153,22 +175,36 @@ def main() -> None:
         case [_, "--help" | "-h"]:
             print(__doc__)
         case ["serve"]:
+            from . import server
+
             server.serve()
         case ["serve", "--tended"]:
+            from . import service
+
             service.tended()
         case ["setup", *rest] if len(names := [w for w in rest if w != "--terminal"]) < 2:
+            from . import setup
+
             setup.setup(*names, in_terminal="--terminal" in rest)
         case ["start"]:
+            from . import service, setup
+
             if not setup.config().get("accounts"):
                 raise SystemExit("connect an account first: telex setup")
             service.start()
         case ["stop"]:
+            from . import service
+
             service.stop()
         case ["skill"]:
+            from . import skill
+
             skill.install()
         case ["uninstall"]:
             uninstall()
         case ["host", *words]:
+            from . import host
+
             host.main(words)
         case ["remote", url]:
             remote(url)

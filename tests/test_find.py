@@ -1,6 +1,8 @@
 import asyncio
 import logging
+import re
 import unicodedata
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -314,3 +316,190 @@ async def test_the_same_words_again_are_not_a_failure(account, monkeypatch):
     account.now = {5: message(5, 101, "готово")}
     done = await act.edit(account, await account.get_input_entity(101), 5, "готово")
     assert done["text"] == "готово" and "already" in done["note"]
+
+
+def walk(count):
+    """An account with many chats: how many pages of them were asked for shows in `sent`."""
+    a = Fake()
+    people = [t.User(id=1000 + i, first_name=f"Гость{i}", access_hash=1) for i in range(count)]
+    a.people = people
+
+    async def dialogs():
+        for i, who in enumerate(a.people):
+            if i % tg.PAGE == 0:
+                a.sent.append("page")
+            yield SimpleNamespace(entity=who, id=who.id, is_user=True, message=None, dialog=SimpleNamespace(
+                read_inbox_max_id=0, read_outbox_max_id=0, pinned=False, unread_mark=False))
+
+    a.iter_dialogs = dialogs
+    return a
+
+
+async def test_a_username_without_its_sign_is_found_without_listing_every_chat(monkeypatch):
+    a = Fake()
+    await a.learn_names()
+    a.named_at = 1
+    monkeypatch.setattr(a, "learn_names", None)
+    assert (await a.get_input_entity("masha")).user_id == MASHA.id
+
+
+async def test_a_wrong_name_asks_for_the_newest_chats_only(monkeypatch):
+    monkeypatch.setattr(tg, "PAGE", 10)
+    a = walk(100)
+    await a.learn_names()
+    assert a.sent.count("page") == 10
+    a.named_at -= 100
+    a.looked_at, a.sent[:] = 0, []
+    tries = await asyncio.gather(*(a.get_input_entity("Никто") for _ in range(3)), return_exceptions=True)
+    assert all("matches no chat" in str(e) for e in tries) and a.sent.count("page") <= 2
+
+
+async def test_a_new_chat_is_found_by_name(monkeypatch):
+    monkeypatch.setattr(tg, "PAGE", 10)
+    a = walk(100)
+    await a.learn_names()
+    a.looked_at, a.sent[:] = 0, []
+    a.people.insert(0, t.User(id=5, first_name="Новенький", access_hash=1))
+    a._mb_entity_cache.extend([a.people[0]], [])
+    assert (await a.get_input_entity("Новенький")).user_id == 5 and a.sent.count("page") <= 3
+
+
+async def test_a_name_changed_in_silence_is_found_once_a_day(monkeypatch):
+    monkeypatch.setattr(tg, "PAGE", 10)
+    a = walk(100)
+    await a.learn_names()
+    a.people[95] = t.User(id=1095, first_name="Переименован", access_hash=1)
+    a._mb_entity_cache.extend([a.people[95]], [])
+    a.looked_at, a.named_at = 0, a.named_at - 2 * tg.DAY
+    assert (await a.get_input_entity("Переименован")).user_id == 1095
+
+
+async def test_reading_asks_who_has_a_username_once_and_a_change_asks_again():
+    a = Fake()
+    tg.ERRAND.set(tg.Errand.READ)
+    assert await a.get_input_entity("@masha") == await a.get_input_entity("@Masha")
+    asked = len(a.sent)
+    assert asked == 1
+    tg.ERRAND.set(tg.Errand.CHANGE)
+    await a.get_input_entity("@masha")
+    assert len(a.sent) > asked
+
+
+class Crowd(Fake):
+    """Telegram with many chats, listed by page and by date as the real one does."""
+
+    def __init__(self, count, log=None):
+        super().__init__(log)
+        self.order = [(i, NOW - timedelta(minutes=i)) for i in range(1, count + 1)]
+        self.busy_now = self.most = self.asked = 0
+        self.meanwhile = lambda: None
+
+    async def __call__(self, r, *a, **k):
+        if not isinstance(r, f.messages.GetDialogsRequest):
+            return await super().__call__(r)
+        self.asked, self.busy_now = self.asked + 1, self.busy_now + 1
+        self.most = max(self.most, self.busy_now)
+        await asyncio.sleep(0.01)
+        rows = [(i, d) for i, d in self.order if not r.offset_date or d < r.offset_date][: r.limit]
+        self.meanwhile()
+        self.busy_now -= 1
+        people = [t.User(i, first_name=f"Гость{i}", access_hash=1) for i, _ in rows]
+        tops = [t.Message(i, t.PeerUser(i), message="а", date=d) for i, d in rows]
+        return t.messages.DialogsSlice(len(self.order), [
+            t.Dialog(m.peer_id, m.id, 0, 0, 0, 0, 0, 0, t.PeerNotifySettings()) for m in tops], tops, [], people)
+
+
+async def test_many_chats_are_listed_side_by_side_and_whole():
+    a = Crowd(1000)
+    await a.learn_names()
+    assert a.most == 1 and a.asked <= 11 and len(a.names) >= 1000
+    a.asked = 0
+    assert [d.id for d in await a.dialogs()] == list(range(1, 1001))
+    assert 1 < a.most <= tg.LANES and a.asked <= 12
+    a.asked = 0
+    assert [d.id for d in await a.dialogs(250)] == list(range(1, 251)) and a.asked <= 3
+
+
+async def test_a_start_knows_from_the_last_one_how_to_list_side_by_side():
+    first = Crowd(1000)
+    await first.learn_names()
+    again = Crowd(1000, first.log)
+    again.order = [(i, NOW + timedelta(minutes=2500 - i)) for i in range(2001, 2151)] + again.order
+    await again.learn_names()
+    assert again.most > 1 and set(range(1, 1001)) | set(range(2001, 2151)) <= set(again.names)
+
+
+async def test_a_chat_that_moved_up_while_the_chats_were_listed_is_not_lost():
+    a = Crowd(1000)
+    await a.learn_names()
+
+    def move():
+        a.meanwhile = lambda: None
+        a.order = [(700, NOW + timedelta(minutes=1)), *(x for x in a.order if x[0] != 700)]
+
+    a.meanwhile = move
+    assert sorted(d.id for d in await a.dialogs()) == list(range(1, 1001))
+
+
+async def test_chats_asked_for_by_name_go_side_by_side(monkeypatch):
+    a = Crowd(1000)
+    await a.learn_names()
+    now, most = 0, 0
+
+    async def asked(peers):
+        nonlocal now, most
+        now, most = now + 1, max(most, now + 1)
+        await asyncio.sleep(0.01)
+        now -= 1
+        return []
+
+    monkeypatch.setattr(a, "_asked", asked)
+    assert not [d async for d in a.confirmed(list(range(1, 1001)), 300)]
+    assert most == tg.LANES
+
+
+async def test_a_list_with_the_service_chat_in_it_still_says_that_there_are_more(monkeypatch):
+    a = Crowd(200)
+    a.order[5] = (server.api.SERVICE_PEER, a.order[5][1])
+    monkeypatch.setattr(server, "local_call", lambda: True)
+    assert server.MANY.keys() <= set(re.findall(r"\w+", await tools(a)("chats", limit=101)))
+    assert not server.MANY.keys() & set(re.findall(r"\w+", await tools(a)("chats", limit=199)))
+
+
+def sick(a, times, trouble=errors.RpcCallFailError):
+    """One page in the middle is refused so many times, and the other ones come."""
+    ask, a.refused, a.after = a.__class__.__call__, 0, 0
+
+    class Sick(a.__class__):
+        async def __call__(self, r, *args, **k):
+            if isinstance(r, f.messages.GetDialogsRequest):
+                self.after += bool(self.refused)
+                if r.offset_date and r.offset_date < NOW - timedelta(minutes=400) and self.refused < times:
+                    self.refused += 1
+                    raise trouble(r)
+            return await ask(self, r, *args, **k)
+
+    a.__class__ = Sick
+
+
+async def test_a_page_of_chats_that_telegram_fails_to_give_is_asked_for_again_and_the_others_are_kept(monkeypatch):
+    monkeypatch.setattr(tg, "RECOVERY", 0, raising=False)
+    a = Crowd(1000)
+    await a.learn_names()
+    a.asked = 0
+    sick(a, 2)
+    assert [d.id for d in await a.dialogs()] == list(range(1, 1001))
+    assert a.refused == 2 and a.asked <= 13
+
+
+@pytest.mark.parametrize("trouble", [errors.RpcCallFailError, lambda r: errors.FloodWaitError(r, 900)])
+async def test_when_telegram_goes_on_failing_the_list_of_chats_stops_asking(monkeypatch, trouble):
+    monkeypatch.setattr(tg, "RECOVERY", 0, raising=False)
+    a = Crowd(3000)
+    await a.learn_names()
+    sick(a, 1000, trouble)
+    with pytest.raises(errors.RPCError):
+        await a.dialogs()
+    asked = a.after
+    await asyncio.sleep(0.1)
+    assert a.after == asked <= 12

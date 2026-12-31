@@ -1,24 +1,33 @@
 <div align="center">
 
-<img src="docs/assets/logo.png" width="88" height="88" alt="Telex">
+<img src="docs/assets/telex-cat-icon.svg" width="88" height="88" alt="Telex">
 
 # Telex
 
-The best Telegram for AI agents.<br>
-Claude, Codex, Gemini or any other can read your chats, find anything and reply for you.
+**You have Telegram. Now your agent has it too.**
 
 [![Latest release](https://img.shields.io/github/v/release/speech115/telex?label=release&color=2aabee)](https://github.com/speech115/telex/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/speech115/telex/ci.yml?branch=main&label=CI&color=2aabee)](https://github.com/speech115/telex/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-1c2936)](LICENSE)
 
-[Install](#install) · [What to ask](#what-to-ask) · [Privacy](#privacy) · [Commands](#commands) · [Help](#when-something-does-not-work) · [По-русски](README.ru.md)
+[Install](#install) · [What to ask](#what-to-ask) · [What it does](#what-it-does) · [Why not a bot](#why-not-a-bot-or-telethon) · [Privacy](#privacy) · [Commands](#commands) · [Help](#when-something-does-not-work) · [По-русски](README.ru.md)
 
 </div>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/telex-hero-dark.jpg">
-  <img alt="A small teletype whose paper ribbon folds into a paper airplane" src="docs/assets/telex-hero-light.jpg" width="100%">
-</picture>
+<img alt="A grinning black cat plays with a paper airplane on a strip of telex tape" src="docs/assets/telex-cat-cover.svg" width="100%">
+
+Your whole life is in there: agreements, invoices, addresses, voice messages, every "I'll send it tomorrow". And your AI knows nothing about it.
+
+**Telex fixes that.** One line in a terminal, one QR code, and Claude, Codex, Gemini or any other agent remembers your chats, finds anything in them and replies when you ask.
+
+> **You:** Who am I keeping waiting?<br>
+> **Agent:** Three people. Masha has been waiting for the bank details since Tuesday, Oleg asks about Friday, Anna sent the contract.
+>
+> **You:** What did Masha and I agree on about the payment?<br>
+> **Agent:** On March 14 you settled on 50% up front.
+>
+> **You:** Prepare a reply.<br>
+> **Agent:** The draft is in your chat. Will you send it, or shall I?
 
 ## Install
 
@@ -48,12 +57,47 @@ To update, run the same line again.
 
 ## What to ask
 
-- Who is waiting for my reply in Telegram?
-- Find what we agreed on about the October invoice
-- Summarize what this channel posted this week
-- Download the videos from today's posts
-- Leave Masha a draft: I'll be there at 7
+- What did I miss over the weekend?
+- Find where Alex sent the address of the cabin. About three years ago
+- What was I promised that never happened?
+- Give me the highlights of these five channels this week
+- Download all the videos from today's posts
+- Wish Lena a happy birthday tomorrow at 9
 - Copy this channel into my private one and keep it fresh
+
+## What it does
+
+### Remembers
+
+- **Everything from the first message.** It downloads your private chats and small private groups by itself.
+- **Even what was deleted.** They erased the message, you still have the text that was saved. It can [keep the files too](docs/settings.md#attachments-that-may-be-deleted).
+- **Without gaps.** `telex history check` compares the archive with Telegram and fetches what is missing.
+
+### Finds
+
+- **In a fraction of a second.** A typical search takes 0.1 seconds in an archive of 4.8 million messages.
+- **The way people write.** Search for "contract" and it finds "contracts" too. It knows the word forms of English and Russian.
+- **In voice messages and pictures.** Connect [a recognizer](docs/settings.md#words-of-voice-messages) and they become searchable as well.
+
+### Acts
+
+- **Writes for you.** Replies, drafts, files, reactions, scheduled messages.
+- **Never sleeps.** A new message can run your command or [wake a chat in ChatGPT](docs/remote.md).
+- **Copies channels.** Posts, edits and comments move into your copy, and new ones follow by themselves.
+- **Does almost anything Telegram can.** No ready command? The agent finds the right method itself.
+
+### Fits in
+
+- **Any agent.** It is both a command and an MCP server, and all your agents share one Telex.
+- **Any computer.** macOS, Linux and Windows.
+- **Several accounts.** Personal and work, side by side.
+- **An open database.** Your own programs can [read it directly](docs/log.md).
+
+## Why not a bot or Telethon
+
+- **A bot** is deaf: it cannot see your past conversations.
+- **Telethon** is an engine: you build the car around it yourself. Telex is built on it.
+- **Telex** is the car. Get in and drive.
 
 ## Privacy
 

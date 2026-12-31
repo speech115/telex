@@ -1,4 +1,5 @@
 import base64
+import functools
 import importlib
 import inspect
 import pkgutil
@@ -92,6 +93,7 @@ ALIASES = {
 }
 
 
+@functools.cache
 def is_read(name: str) -> bool:
     if name in SIDE_EFFECT_READS or WRITE_ARGUMENTS & set(fields(METHODS[name])):
         return False
@@ -111,6 +113,7 @@ def allowed(name: str, *, write: bool) -> type[TLRequest]:
     return cls
 
 
+@functools.cache
 def fields(cls: type) -> dict[str, inspect.Parameter]:
     parameters = inspect.signature(cls.__init__).parameters.items()
     return {k: p for k, p in parameters if k not in ("self", "args", "kwargs")}
