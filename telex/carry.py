@@ -6,6 +6,7 @@ import asyncio
 import copy as copying
 import secrets
 import time
+from typing import Any
 
 from telethon import errors, utils
 from telethon.extensions import BinaryReader
@@ -23,7 +24,7 @@ class Unfit(Exception):
     pass
 
 
-def swapped(value, new: dict[int, object]):
+def swapped(value, new: dict[int, Any]) -> Any:
     if isinstance(value, list | tuple):
         return [swapped(v, new) for v in value]
     if isinstance(value, types.Photo | types.Document):
@@ -59,7 +60,7 @@ class Carrier:
                 return kept
             [there] = await self.client.get_messages(self.copy, ids=[at])
             held = match.things((there.media, there.rich_message)) if there else []
-            if found := next((x for x in held if x.id == kept.id), None):
+            if found := next((x for x in held if x.id == getattr(kept, "id", None)), None):
                 return found
         new = await self.sent_up(message, thing)
         self.ledger.keep_file(thing.id, new)
@@ -70,18 +71,18 @@ class Carrier:
             media, places = await self.media(message, thing)
             try:
                 made = await self.client(functions.messages.UploadMediaRequest(self.copy, media))
-                break
             except (*MISSING, errors.FilePartsInvalidError):
                 self.ledger.forget_pieces(places)
                 if last:
                     raise
-        self.ledger.forget_pieces(places)
-        new = getattr(made, "photo", None) or getattr(made, "document", None)
-        if type(new) is not type(thing):
-            raise Unfit(f"Telegram made {type(made).__name__} of {type(thing).__name__}")
-        return new
+                continue
+            self.ledger.forget_pieces(places)
+            new = getattr(made, "photo", None) or getattr(made, "document", None)
+            if type(new) is not type(thing):
+                raise Unfit(f"Telegram made {type(made).__name__} of {type(thing).__name__}")
+            return new
 
-    async def media(self, message, thing) -> tuple[object, list[str]]:
+    async def media(self, message, thing) -> tuple[Any, list[str]]:
         name = str(thing.id)
         if isinstance(thing, types.Photo):
             size = max(thing.sizes, key=weight)

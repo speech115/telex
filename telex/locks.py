@@ -1,10 +1,10 @@
 """One holder of a file at a time, on every system. The system lets go by itself when the holder dies."""
 
 import os
-from typing import IO
+from typing import IO, Any
 
 
-def hold(file: IO) -> None:
+def hold(file: IO[Any]) -> None:
     """BlockingIOError if somebody else has it."""
     if os.name != "nt":
         import fcntl

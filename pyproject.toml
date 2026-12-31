@@ -12,6 +12,7 @@ dependencies = [
     "mcp>=2.3.0,<3",
     "cryptography<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",  # the last with a wheel for Intel
     "httpx2>=2.10.0,<3",
+    "httpcore2>=2.10.0,<3",
     "pyotp>=2.10.0,<3",
     "segno==1.6.6",
 ]
@@ -37,12 +38,29 @@ line-length = 130
 extend-exclude = ["**/*.md"]
 
 [tool.ruff.lint]
-select = ["E", "W", "F", "I", "UP", "B"]
+select = ["E", "W", "F", "I", "UP", "B", "C901", "PLR0912", "PLR0915", "BLE", "PGH", "RUF100", "SIM", "PIE", "FURB", "PERF"]
 ignore = ["B904", "B905", "E501", "E731"]
 
+# Ceilings, not goals: a function that grows past them is split, and what is there now only goes down.
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
+[tool.ruff.lint.pylint]
+max-branches = 15
+max-statements = 60
+
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["E70", "E741", "B"]
-"tests/guest.py" = ["E402"]
+"tests/**" = ["E70", "E741", "B", "BLE", "SIM"]
+"tests/guest.py" = ["E402", "BLE", "SIM"]
+
+[tool.pyright]
+include = ["telex"]
+strict = ["telex/call.py", "telex/locks.py", "telex/setup_web.py", "telex/watch.py"]
+venvPath = "."
+venv = ".venv"
+pythonVersion = "3.12"
+pythonPlatform = "Linux"
+reportMatchNotExhaustive = "error"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

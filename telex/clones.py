@@ -49,7 +49,7 @@ async def begun(client, path: Path, sole: bool) -> clone.Ledger | None:
         return None
     with contextlib.ExitStack() as unwanted:
         ledger = unwanted.enter_context(contextlib.closing(clone.Ledger(path)))
-        if not ledger.chats:
+        if not ledger.begun:
             return None
         if not await owned(client, ledger, sole):
             raise clone.Stop("this clone belongs to another account" if ledger.owner else ORPHAN)
@@ -80,7 +80,7 @@ def ledgers(state: Path) -> Iterator[clone.Ledger]:
     """Each one is open only until the next is asked for."""
     for path in sorted(state.glob("clone-*.db")):
         with contextlib.closing(clone.Ledger(path)) as ledger:
-            if ledger.chats:
+            if ledger.begun:
                 yield ledger
 
 

@@ -40,7 +40,7 @@ def test_hyyro_lcs_parity_and_tl_fields_zero_to_dict():
             da = [t0 + timedelta(seconds=rng.randint(0, 20)) for _ in range(na)]
             db = [t0 + timedelta(seconds=rng.randint(0, 20)) for _ in range(nb)]
         fits = lambda x, y, a=a, b=b, da=da, db=db: a[x] == b[y] and db[y] >= da[x]
-        got = match.exact(0, na, 0, nb, fits, a=a, b=b, da=da, db=db)
+        got = match.exact(0, na, 0, nb, fits, a, b)
         exp = ref_exact(0, na, 0, nb, fits)
         assert len(got) == len(exp), f"trial {trial}: len {len(got)} != {len(exp)}"
         assert all(fits(x, y) for x, y in got)

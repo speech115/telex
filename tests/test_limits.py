@@ -75,6 +75,8 @@ async def test_only_new_people_count_as_strangers(a):
     f.channels.InviteToChannelRequest(t.InputChannel(500, 4), [t.InputUser(i, i) for i in (1, 2, 3)]),
     f.messages.CreateChatRequest([t.InputUser(i, i) for i in (1, 2, 3)], "а"),
     f.contacts.ImportContactsRequest([t.InputPhoneContact(i, f"+{i}", "", "") for i in (1, 2, 3)]),
+    f.chatlists.JoinChatlistInviteRequest("x", [t.InputPeerChannel(i, i) for i in (1, 2, 3)]),
+    f.chatlists.JoinChatlistUpdatesRequest(t.InputChatlistDialogFilter(2), [t.InputPeerChannel(i, i) for i in (1, 2, 3)]),
 ])  # fmt: skip
 async def test_strangers_cannot_be_gathered_in_other_ways(a, request_):
     with pytest.raises(api.Refused, match="new people"):
@@ -87,6 +89,13 @@ async def test_groups_can_be_joined_only_so_often(a):
     await a(f.messages.ImportChatInviteRequest("x"))
     with pytest.raises(api.Refused):
         await a(f.messages.ImportChatInviteRequest("y"))
+
+
+async def test_a_phone_number_is_looked_up_only_so_often(a):
+    for number in ("71", "+7 1", "72"):
+        await a(f.contacts.ResolvePhoneRequest(number))
+    with pytest.raises(api.Refused, match="new people"):
+        await a(f.contacts.ResolvePhoneRequest("73"))
 
 
 async def test_ones_own_places_are_free(a):
@@ -147,3 +156,6 @@ async def test_every_way_to_send_that_telethon_knows_was_thought_of():
     ways = {name for name in api.METHODS if name.startswith(("messages.send", "messages.forward"))}
     counted = {api.name_of(kind) for kind in limits.SENDS}
     assert ways - counted == fine & ways
+    ways = {name for name in api.METHODS if ".join" in name or name.startswith("contacts.resolvePhone")}
+    fine = {"phone.joinGroupCall", "phone.joinGroupCallPresentation", "smsjobs.join"}  # of a chat that one is in; closed
+    assert ways - {api.name_of(kind) for kind in limits.ENTERS} == fine & ways

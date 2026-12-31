@@ -2,8 +2,9 @@ import difflib
 import hashlib
 import json
 from bisect import bisect_left
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from typing import Any
 
 from telethon.tl import types
 
@@ -12,14 +13,13 @@ from . import instead, proof
 ENOUGH = 20
 EVERYBODYS = (types.DocumentAttributeSticker, types.DocumentAttributeAnimated)
 CELLS = 25_000_000
-_DMASK_BITS_CAP = 32_000_000
 
 
 @dataclass(slots=True)
 class Post:
     id: int
     part: int
-    message: object
+    message: types.Message
     looks: list
 
 
@@ -45,7 +45,7 @@ def measure(photo) -> tuple:
     return max(sizes, key=lambda x: x[0] * x[1], default=())
 
 
-def things(value) -> list:
+def things(value) -> list[Any]:
     if isinstance(value, proof.FILES):
         return [value]
     if isinstance(value, list | tuple):
@@ -103,13 +103,11 @@ def align(waiting: list[Post], copy: list, link: str, recorded: bool) -> Found:
     right = [known(m, looks, link) or ("note", m.id) for m in copy]
     there = set(right)
     left = [next((way for way in post.looks if way in there), ("lost", n)) for n, post in enumerate(waiting)]
-    da = [post.message.date for post in waiting]
-    db = [m.date for m in copy]
 
     def fits(i: int, j: int) -> bool:
-        return left[i] == right[j] and db[j] >= da[i]
+        return left[i] == right[j] and copy[j].date >= waiting[i].message.date
 
-    row = trusted(longest(left, right, fits, da=da, db=db), waiting)
+    row = trusted(longest(left, right, fits), waiting)
     posts, copies = Counter(left), Counter(right)
     once = {i for i, j in row if posts[left[i]] == copies[right[j]] == 1}
     sure, placed = proven(row, once, waiting, right, copy), in_order(row, once, right, copy)
@@ -195,10 +193,10 @@ def changed(post: Post, twin) -> bool:
     return bool(when) and post.message.date <= twin.date <= when
 
 
-def kin(posts: list[Post], copies: list) -> list[tuple[Post, object]]:
+def kin(posts: list[Post], copies: list) -> list[tuple[Post, types.Message]]:
     found = [(post, twin) for post in posts for twin in copies if not post.part and changed(post, twin) and same_file(post, twin)]
-    posts, copies = Counter(post.id for post, _ in found), Counter(twin.id for _, twin in found)
-    return [(post, twin) for post, twin in found if posts[post.id] == copies[twin.id] == 1]
+    of_post, of_twin = Counter(post.id for post, _ in found), Counter(twin.id for _, twin in found)
+    return [(post, twin) for post, twin in found if of_post[post.id] == of_twin[twin.id] == 1]
 
 
 def same_file(post: Post, twin) -> bool:
@@ -206,7 +204,7 @@ def same_file(post: Post, twin) -> bool:
     return own_file(twin, held) and any(held == h for _, h in post.looks[2:])
 
 
-def longest(a: list, b: list, fits, *, da: list | None = None, db: list | None = None) -> list[tuple[int, int]]:
+def longest(a: list, b: list, fits) -> list[tuple[int, int]]:
     found, jobs = [], [(0, len(a), 0, len(b))]
     while jobs:
         i, n, j, m = jobs.pop()
@@ -216,7 +214,7 @@ def longest(a: list, b: list, fits, *, da: list | None = None, db: list | None =
         if i == n or j == m:
             continue
         if (n - i) * (m - j) <= CELLS:
-            found += exact(i, n, j, m, fits, a=a, b=b, da=da, db=db)
+            found += exact(i, n, j, m, fits, a, b)
         elif marks := anchors(a, b, (i, n, j, m), fits):
             for x, y in [*marks, (n, m)]:
                 jobs.append((i, x, j, y))
@@ -228,79 +226,20 @@ def longest(a: list, b: list, fits, *, da: list | None = None, db: list | None =
     return sorted(found)
 
 
-def _exact_dp(i: int, n: int, j: int, m: int, fits) -> list[tuple[int, int]]:
-    best = [[0] * (m - j + 1) for _ in range(n - i + 1)]
-    for x in range(n - i - 1, -1, -1):
-        for y in range(m - j - 1, -1, -1):
-            best[x][y] = 1 + best[x + 1][y + 1] if fits(i + x, j + y) else max(best[x + 1][y], best[x][y + 1])
-    found, x, y = [], 0, 0
-    while x < n - i and y < m - j and best[x][y]:
-        if fits(i + x, j + y):
-            found.append((i + x, j + y))
+def exact(i: int, n: int, j: int, m: int, fits, a: list, b: list) -> list[tuple[int, int]]:
+    """The longest common row, a bit for each post of `b` (Hyyrö 2004)."""
+    places, rows, row = defaultdict(list), {}, (1 << m - j) - 1
+    for y in range(j, m):
+        places[b[y]].append(y)
+    for x in range(n - 1, i - 1, -1):
+        both = row & sum(1 << m - 1 - y for y in places.get(a[x], ()) if fits(x, y))
+        rows[x] = row = ((row + both) | (row - both)) & (1 << m - j) - 1
+    found, x, y = [], i, j
+    while x < n and y < m:
+        if fits(x, y):
+            found.append((x, y))
             x, y = x + 1, y + 1
-        elif best[x][y + 1] == best[x][y]:
-            y += 1
-        else:
-            x += 1
-    return found
-
-
-def exact(i: int, n: int, j: int, m: int, fits, *, a=None, b=None, da=None, db=None) -> list[tuple[int, int]]:
-    h, w = n - i, m - j
-    if h <= 0 or w <= 0:
-        return []
-    if a is None or b is None:
-        return _exact_dp(i, n, j, m, fits)
-    # Build reversed bitmasks: bit (w - 1 - y) corresponds to b[j + y] so forward traceback matches DP tie-breaking.
-    pos_mask: dict = {}
-    for y in range(w):
-        key = b[j + y]
-        pos_mask[key] = pos_mask.get(key, 0) | (1 << (w - 1 - y))
-
-    use_dates = da is not None and db is not None
-    mono = True
-    d_dates: list = []
-    d_masks: list[int] = []
-    if use_dates:
-        mono = all(db[k] <= db[k + 1] for k in range(j, m - 1))
-        if not mono:
-            by_date: dict = {}
-            for y in range(w):
-                d = db[j + y]
-                by_date[d] = by_date.get(d, 0) | (1 << (w - 1 - y))
-            if len(by_date) * w > _DMASK_BITS_CAP:
-                return _exact_dp(i, n, j, m, fits)
-            d_dates = sorted(by_date)
-            suffix = 0
-            d_masks = [0] * len(d_dates)
-            for idx in range(len(d_dates) - 1, -1, -1):
-                suffix |= by_date[d_dates[idx]]
-                d_masks[idx] = suffix
-
-    full = (1 << w) - 1
-    v = full
-    rows = [0] * h
-    for x in range(h - 1, -1, -1):
-        mask = pos_mask.get(a[i + x], 0)
-        if mask and use_dates:
-            dx = da[i + x]
-            if mono:
-                cut = bisect_left(db, dx, j, m) - j
-                mask &= (1 << (w - cut)) - 1 if cut < w else 0
-            else:
-                idx = bisect_left(d_dates, dx)
-                mask &= d_masks[idx] if idx < len(d_dates) else 0
-        if mask:
-            u = v & mask
-            v = ((v + u) | (v - u)) & full
-        rows[x] = v
-
-    found, x, y = [], 0, 0
-    while x < h and y < w:
-        if fits(i + x, j + y):
-            found.append((i + x, j + y))
-            x, y = x + 1, y + 1
-        elif (rows[x] >> (w - 1 - y)) & 1:
+        elif rows[x] >> (m - 1 - y) & 1:
             y += 1
         else:
             x += 1

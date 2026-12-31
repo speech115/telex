@@ -154,6 +154,66 @@ async def test_a_named_change_happens_once_even_when_its_answer_was_read(door, m
     assert "needs a key" in capsys.readouterr().err
 
 
+async def test_a_named_change_ignores_plain_position_and_working_directory(door, monkeypatch, capsys, tmp_path):
+    account, _ = door
+    other = tmp_path / "other"
+    other.mkdir()
+    assert await run(monkeypatch, *SEND, "--once=k1") == 0
+    marked = capsys.readouterr().out
+    assert await run(monkeypatch, "--plain", "--once=k1", *SEND) == 0
+    plain = capsys.readouterr().out
+    assert len(account.done) == 1
+    assert plain == local.bare(marked)
+
+    assert await run(monkeypatch, "--plain", *SEND, "--once=k2") == 0
+    plain_first = capsys.readouterr().out
+    monkeypatch.chdir(other)
+    assert await run(monkeypatch, "--once=k2", *SEND) == 0
+    marked_second = capsys.readouterr().out
+    assert len(account.done) == 2
+    assert plain_first == local.bare(marked_second)
+
+
+async def test_a_named_send_of_a_file_is_the_same_while_its_path_is(door, monkeypatch, capsys, tmp_path):
+    account, _ = door
+    sent = []
+
+    async def takes(peer, file, **_):
+        sent.append(file)
+        return message(77, 101, "")
+    monkeypatch.setattr(account, "send_file", takes)
+    for name in "ab":
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "note.txt").write_text(f"from {name}")
+    words = "send", "chat=@masha", "files=note.txt", "--once=f"
+    monkeypatch.chdir(tmp_path / "a")
+    assert await run(monkeypatch, *words) == 0 and len(sent) == 1
+    (tmp_path / "a/note.txt").unlink()
+    if os.name != "nt":  # a link that now leads to another file
+        (tmp_path / "a/note.txt").symlink_to(tmp_path / "b/note.txt")
+    assert await run(monkeypatch, *words) == 0 and len(sent) == 1
+    monkeypatch.chdir(tmp_path / "b")
+    assert await run(monkeypatch, "send", "chat=@masha", f"files={tmp_path / 'a/note.txt'}", "--once=f") == 0 and len(sent) == 1
+    assert await run(monkeypatch, *words) == 0 and len(sent) == 2
+
+
+async def test_a_file_of_a_user_who_does_not_exist_is_an_answer(door, monkeypatch, capsys):
+    assert await run(monkeypatch, "send", "chat=@masha", "files=~nobody-here/x") == 1
+    assert "cannot read" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("place", [0, 1, 2])
+async def test_a_named_script_happens_once_wherever_its_name_stands(door, monkeypatch, capsys, place):
+    account, _ = door
+    words = ["run", '{"tool": "send", "args": {"chat": "@masha", "text": "раз"}}']
+    words.insert(place, "--once=s")
+    assert [await run(monkeypatch, *words) for _ in range(2)] == [0, 0] and len(account.done) == 1
+
+
+async def test_a_script_that_failed_says_so_wherever_its_name_stands(door, monkeypatch, capsys):
+    assert await run(monkeypatch, "--plain", "run", '{"tool": "nothing"}') == 1
+
+
 @UNIX
 async def test_a_change_that_was_done_stays_done_when_the_service_leaves_before_the_receipt(socket_dir, monkeypatch, capsys):
     monkeypatch.setattr(call, "STATE", str(socket_dir))

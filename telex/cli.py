@@ -170,6 +170,14 @@ def remote(url: str) -> None:
     print(f"Scan this with an authenticator app. Then run `telex start` and give your AI app this address: {url.rstrip('/')}/mcp")
 
 
+def start() -> None:
+    from . import service, setup
+
+    if not setup.config().get("accounts"):
+        raise SystemExit("connect an account first: telex setup")
+    service.start()
+
+
 def main() -> None:
     match sys.argv[1:]:
         case [_, "--help" | "-h"]:
@@ -187,11 +195,7 @@ def main() -> None:
 
             setup.setup(*names, in_terminal="--terminal" in rest)
         case ["start"]:
-            from . import service, setup
-
-            if not setup.config().get("accounts"):
-                raise SystemExit("connect an account first: telex setup")
-            service.start()
+            start()
         case ["stop"]:
             from . import service
 

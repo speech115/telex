@@ -29,6 +29,7 @@ import httpx2 as httpx
 from mcp.server.auth.middleware.bearer_auth import BearerAuthBackend, RequireAuthMiddleware
 from mcp.server.auth.provider import (
     AccessToken,
+    AuthorizationParams,
     AuthorizeError,
     ProviderTokenVerifier,
     RegistrationError,
@@ -253,9 +254,9 @@ class Flow(setup.Flow):
             log.exception("a login did not end well")
             self.end("failed")
 
-    async def use_phone(self, form: dict) -> None:
+    async def use_phone(self, _) -> None:
         self.only_invited()
-        await super().use_phone(form)
+        await super().use_phone(_)
 
     def only_invited(self) -> None:
         """A stranger could have Telegram send codes to anybody's phone."""
@@ -274,7 +275,7 @@ class Flow(setup.Flow):
                     await closed(self.client)
         await super().close()
 
-    def end(self, step: str) -> None:
+    def end(self, step: setup.Step) -> None:
         if step == "cancelled":
             self.next = construct_redirect_uri(str(self.login.params.redirect_uri), error="access_denied",
                                                state=self.login.params.state)  # fmt: skip
@@ -291,7 +292,7 @@ class Login:
 
     client: str
     app: str
-    params: object
+    params: AuthorizationParams
     until: float = field(default_factory=lambda: time.monotonic() + LOGIN)
     asked: float = field(default_factory=time.monotonic)
     browser: str = ""
@@ -305,6 +306,7 @@ class Login:
 class House(auth.Door):
     def __init__(self, url: str, state: Path):
         super().__init__(url, state)
+        self.hostname = urlsplit(url).hostname or ""
         self.people_at, self.logins, self.invites = state / "people", state / "logins", state / "invites"
         for folder in (self.people_at, self.logins, self.invites):
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -378,7 +380,7 @@ class House(auth.Door):
         if parts.scheme == "https" and parts.netloc == GOOGLE and GEMINI.fullmatch(parts.path):
             return "Gemini"
         if parts.scheme == "https" and parts.hostname in setup.config().get("apps", []):
-            return parts.hostname
+            return parts.hostname or ""
         return "localhost" if parts.scheme == "http" and parts.netloc.rsplit(":", 1)[0] in HERE else ""
 
     async def authorize(self, client, params) -> str:
@@ -392,7 +394,7 @@ class House(auth.Door):
         self.pending[request] = Login(client.client_id, app, params)
         return f"{self.url}/login/{request}/"
 
-    def issue(self, client_id, scopes, resource, subject):
+    def issue(self, client_id, scopes, resource, subject=""):
         if subject not in self.people:
             raise TokenError("invalid_grant", "this person has left")
         token = super().issue(client_id, scopes, resource, subject)
@@ -581,36 +583,45 @@ class House(auth.Door):
             login.browser = cookie = secrets.token_urlsafe(24)
         if not login.browser or not hmac.compare_digest(cookie.encode(), login.browser.encode()):
             return self.expired(route)
-        login.asked, status = time.monotonic(), 200
-        if login.flow is None and login.person is None and route == "" and (person := self.known(request)):
-            login.person = person if await person.ended() == "" else None
+        login.asked = time.monotonic()
         if login.flow is None and login.person is None and route == "":
-            await self.welcome(request, login, request.cookies.get("invite", ""))
-        if request.method == "POST":
-            if request.headers.get("origin") != self.url or not request.headers.get("content-type", "").startswith("application/json"):
-                return Response(status_code=403)
-            form = await body_of(request)
-            if form is None or not route:
-                return Response(status_code=400)
-            if login.person and not login.next and route in ("allow", "forget"):
-                return await self.answered(request, login, route)
-            if login.flow:
-                status = setup_web.OUTCOME_STATUS[await login.flow.act(route, form)]
-            elif route == "invite" and not login.person and self.invitation(code := str(form.get("invite") or "").strip().rstrip("/").rpartition("/")[2]):
-                await self.begin(login, code)
+            if (person := self.known(request)) and await person.ended() == "":
+                login.person = person
             else:
-                return JSONResponse(self.view(login) | {"error": {"code": "invite"}}, 400, headers=CLOSED)
-        elif route == "":
-            html, csp = setup_web.page(self.view(login), request.headers.get("accept-language"))
-            answer = HTMLResponse(html, headers=CLOSED | {"Content-Security-Policy": csp})
-            answer.set_cookie("telex", login.browser, path=f"/login/{id}/", httponly=True, samesite="lax",
-                              secure=self.url.startswith("https://"))  # fmt: skip
-            return answer
-        elif route != "state":
+                await self.welcome(request, login, request.cookies.get("invite", ""))
+        if request.method == "POST":
+            return await self.posted(request, login, route)
+        if route == "state":
+            return self.stands(login)
+        if route:
             return Response(status_code=405)
+        html, csp = setup_web.page(self.view(login), request.headers.get("accept-language"))
+        answer = HTMLResponse(html, headers=CLOSED | {"Content-Security-Policy": csp})
+        answer.set_cookie("telex", login.browser, path=f"/login/{id}/", httponly=True, samesite="lax",
+                          secure=self.url.startswith("https://"))  # fmt: skip
+        return answer
+
+    async def posted(self, request: Request, login: Login, route: str) -> Response:
+        if request.headers.get("origin") != self.url or not request.headers.get("content-type", "").startswith("application/json"):
+            return Response(status_code=403)
+        form = await body_of(request)
+        if form is None or not route:
+            return Response(status_code=400)
+        if login.person and not login.next and route in ("allow", "forget"):
+            return await self.answered(request, login, route)
+        if login.flow:
+            return self.stands(login, setup_web.OUTCOMES[await login.flow.act(route, form)])
+        code = str(form.get("invite") or "").strip().rstrip("/").rpartition("/")[2]
+        if route != "invite" or login.person or not self.invitation(code):
+            return JSONResponse(self.view(login) | {"error": {"code": "invite"}}, 400, headers=CLOSED)
+        await self.begin(login, code)
+        answer = self.stands(login)
+        self.remember(answer, code)
+        return answer
+
+    def stands(self, login: Login, status: int = 200) -> Response:
+        """How far the login is. The browser that ends it is known from then on."""
         answer = JSONResponse(self.view(login), status, headers=CLOSED)
-        if route == "invite" and login.flow:
-            self.remember(answer, login.invite)
         if login.flow and login.flow.step == "done" and not login.next and (person := self.people.get(str(login.flow.user.id))):
             login.next = login.flow.next
             self.know(answer, person)
@@ -629,7 +640,7 @@ class House(auth.Door):
     async def answered(self, request: Request, login: Login, route: str) -> Response:
         """The next app of somebody who logged in from this browser before: one press, and no QR code."""
         person = self.known(request)
-        if route == "allow" and person is login.person:
+        if route == "allow" and person and person is login.person:
             login.next = self.let_in(login.client, login.params, person.id)
             return JSONResponse(self.view(login), headers=CLOSED)
         login.person = None
@@ -651,7 +662,7 @@ class House(auth.Door):
         return about | {"step": "crowded" if self.public else "invite"}
 
     def about(self, login: Login) -> dict:
-        return {"host": urlsplit(self.url).hostname, "app": login.app, "public": self.public, "invited": bool(login.invite)}
+        return {"host": self.hostname, "app": login.app, "public": self.public, "invited": bool(login.invite)}
 
     async def begin(self, login: Login, code: str) -> None:
         """Nothing is asked of Telegram before somebody shows an invitation, unless this host is public."""
@@ -703,7 +714,7 @@ class House(auth.Door):
             first = "" if self.public else ("- This server lets in only invited people. Ask the user for their invitation link and open it in their own\n"
                                             "  browser first; without it the login page asks for the link.\n")  # fmt: skip
         text = text.replace("{{invited}}", first).replace("{{address}}", f"{self.url}/mcp")
-        text = text.replace("{{host}}", urlsplit(self.url).hostname)
+        text = text.replace("{{host}}", self.hostname)
         return Response(text, media_type="text/markdown", headers=CLOSED | {"Vary": "Accept"})
 
     async def words(self, request: Request) -> Response:
@@ -758,15 +769,14 @@ def invitation(folder: Path, code: str) -> dict | None:
 
 TO = {"en": {"to_help": "Help", "to_privacy": "Privacy", "to_terms": "Terms", "to_other": "Русский"},
       "ru": {"to_help": "Помощь", "to_privacy": "Конфиденциальность", "to_terms": "Условия", "to_other": "English"}}  # fmt: skip
-CLOSED = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
-          "X-Frame-Options": "DENY"}  # fmt: skip
+CLOSED = setup_web.HEADERS
 
 
 async def body_of(request: Request) -> dict | None:
     body = b""
     async for part in request.stream():
         body += part
-        if len(body) > setup_web.MAX_BODY:
+        if len(body) > setup_web.MOST_BYTES:
             return None
     try:
         form = json.loads(body or b"{}")
@@ -840,7 +850,7 @@ def app_of(house: House) -> Starlette:
             *(Route(f"/{name}", house.words, methods=["GET"]) for name in ("help", "privacy", "terms")),
         ],
         middleware=[
-            Middleware(TrustedHostMiddleware, allowed_hosts=[urlsplit(house.url).hostname]),
+            Middleware(TrustedHostMiddleware, allowed_hosts=[house.hostname]),
             Middleware(AuthenticationMiddleware, backend=BearerAuthBackend(ProviderTokenVerifier(house))),
         ],
         lifespan=lifespan,

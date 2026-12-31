@@ -1,6 +1,7 @@
 import functools
 import json
 import re
+import sqlite3
 import time
 from typing import NamedTuple
 
@@ -80,7 +81,16 @@ def tag(sign: str, what) -> str:
 
 
 class Memory:
+    """What the log of `tg.Log` knows about its rows, apart from how they are written."""
+
     clock = 0
+    db: sqlite3.Connection
+
+    def put(self, rows: list[dict], *, asked: bool = False, live: bool = False) -> None:
+        raise NotImplementedError
+
+    def found_out(self, key: tuple[int, int]) -> None:
+        raise NotImplementedError
 
     def prepare(self, norm) -> None:
         self.norm = norm

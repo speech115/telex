@@ -187,9 +187,9 @@ async def test_waiting_and_pinned_follow_events():
     assert MASHA.last_name in await ask("chats", unanswered=True)
     a.latest[5] = a.latest[MASHA.id]
     peer = t.DialogPeer(t.PeerUser(5))
-    await a._pin(t.UpdateDialogPinned(peer, pinned=True))
+    await a._pinned(t.UpdateDialogPinned(peer, pinned=True))
     assert max(a.latest, key=a._when) == 5
-    await a._pin(t.UpdateDialogPinned(peer, pinned=False))
+    await a._pinned(t.UpdateDialogPinned(peer, pinned=False))
     assert not a.pinned
 
 

@@ -15,9 +15,10 @@ import sqlite3
 import sys
 import time
 from collections import Counter
+from collections.abc import Iterable, Set
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, Literal, NamedTuple, get_args
 
 from telethon import errors, utils
 from telethon.tl import functions, types
@@ -43,7 +44,8 @@ THIS_MESSAGE_REFUSED = re.compile("BROADCAST_PUBLIC_VOTERS|TODO|STORY|GIVEAWAY|I
 MOST_REFUSED_IN_A_ROW = 3
 FEWEST = 3
 LONGEST_NAMED_CAPTION, LONGEST_NAMED_TEXT = 900, 3900
-WAYS = ("forward", "anew", "carried", "bare", "words", "plain words")
+type Way = Literal["forward", "anew", "carried", "bare", "words", "plain words"]
+WAYS: tuple[Way, ...] = get_args(Way.__value__)
 EDITABLE = {"message", "entities", "media", "invert_media"}
 LEDGER = """
 CREATE TABLE IF NOT EXISTS clone(source INTEGER, copy INTEGER, base INTEGER);
@@ -64,7 +66,7 @@ def refusal(e: errors.RPCError) -> str:
     return str(e.message) if name in ("BadRequest", "RPC", "Forbidden") else re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).upper()
 
 
-def fault(e: Exception) -> str:
+def fault(e: Unfit | errors.RPCError) -> str:
     if isinstance(e, Unfit):
         return str(e)
     if not THIS_MESSAGE_REFUSED.match(word := refusal(e)):
@@ -87,7 +89,7 @@ class Full(Exception):
 @dataclass
 class Unit:
     messages: list
-    way: str = "forward"
+    way: Way = "forward"
     reply: types.InputReplyToMessage | None = None
     losses: dict[str, str] = field(default_factory=dict)
     spared: bool = False
@@ -132,9 +134,12 @@ class Ledger:
         self.db.close()
 
     @property
-    def chats(self) -> Chats | None:
-        row = self.db.execute("SELECT source, copy, base FROM clone").fetchone()
-        return row and Chats(*row)
+    def begun(self) -> bool:
+        return self.db.execute("SELECT 1 FROM clone").fetchone() is not None
+
+    @property
+    def chats(self) -> Chats:
+        return Chats(*self.db.execute("SELECT source, copy, base FROM clone").fetchone())
 
     def begin(self, source: int, copy: int, base: int) -> None:
         with self.db:
@@ -182,7 +187,7 @@ class Ledger:
     def arrived(self, rows: dict[int, int], losses: dict[str, str]) -> None:
         self.learn({i: ([copy], losses) for i, copy in rows.items()})
 
-    def learn(self, rows: dict[int, tuple[list[int], dict[str, str]]], lost: list[int] = ()) -> None:
+    def learn(self, rows: dict[int, tuple[list[int], dict[str, str]]], lost: Iterable[int] = ()) -> None:
         with self.db:
             self.db.executemany("DELETE FROM sent WHERE id=?", [(i,) for i in rows])
             self.db.executemany("INSERT OR REPLACE INTO ledger(id, copy, losses) VALUES(?,?,?)",
@@ -270,16 +275,21 @@ def mark(message, *, renditions: bool = False) -> str:
     return hashlib.sha256(json.dumps(seen, default=str, sort_keys=True).encode()).hexdigest()
 
 
+def handle(thing) -> Any:
+    """How Telegram is told of a photo or a file that it has."""
+    return utils.get_input_photo(thing) if isinstance(thing, types.Photo | types.PhotoEmpty) else utils.get_input_document(thing)
+
+
 def by_reference(media):
     match media:
         case types.MessageMediaPhoto(photo=types.Photo() as p) if not media.ttl_seconds:
-            moving = isinstance(media.video, types.Document) and utils.get_input_document(media.video)
-            return types.InputMediaPhoto(utils.get_input_photo(p), spoiler=media.spoiler, live_photo=media.live_photo,
+            moving = isinstance(media.video, types.Document) and handle(media.video)
+            return types.InputMediaPhoto(handle(p), spoiler=media.spoiler, live_photo=media.live_photo,
                                          video=moving or None)  # fmt: skip
         case types.MessageMediaDocument(document=types.Document() as d) if not media.ttl_seconds:
-            cover = media.video_cover and utils.get_input_photo(media.video_cover)
+            cover = media.video_cover and handle(media.video_cover)
             return types.InputMediaDocument(
-                utils.get_input_document(d), spoiler=media.spoiler, video_cover=cover,
+                handle(d), spoiler=media.spoiler, video_cover=cover,
                 video_timestamp=media.video_timestamp,
             )  # fmt: skip
         case types.MessageMediaWebPage(webpage=types.WebPage() as page):
@@ -287,14 +297,18 @@ def by_reference(media):
                 page.url, force_large_media=media.force_large_media,
                 force_small_media=media.force_small_media, optional=True,
             )  # fmt: skip
+        case _:
+            return None
 
 
-def again(message):
+def again(message) -> Any:
     media = message.media
     if message.rich_message or getattr(media, "ttl_seconds", None):
         raise TypeError("rich or disappearing message")
-    if media is None or (found := by_reference(media)):
-        return media and found
+    if media is None:
+        return None
+    if found := by_reference(media):
+        return found
     match media:
         case types.MessageMediaWebPage():
             return None
@@ -312,7 +326,7 @@ def again(message):
         case types.MessageMediaPoll(poll=poll, results=results):
             right = {r.option for r in results.results or [] if r.correct}
             if right or not poll.quiz:
-                numbers = [n for n, a in enumerate(poll.answers) if a.option in right]
+                numbers = [n for n, a in enumerate(poll.answers) if getattr(a, "option", None) in right]
                 poll = copying.copy(poll)
                 poll.answers = [types.InputPollAnswer(a.text, by_reference(a.media)) if a.media else a for a in poll.answers]
                 return types.InputMediaPoll(
@@ -320,6 +334,8 @@ def again(message):
                     solution_entities=results.solution_entities, attached_media=by_reference(media.attached_media),
                     solution_media=by_reference(results.solution_media),
                 )  # fmt: skip
+        case _:
+            pass
     raise TypeError(type(media).__name__)
 
 
@@ -403,10 +419,10 @@ def units(messages: list, apart: frozenset = frozenset()) -> list[list]:
 
 @dataclass
 class Work:
-    client: object
+    client: Any
     ledger: Ledger
-    here: object
-    there: object
+    here: Any
+    there: Any
     source: dict = field(default_factory=dict)
     raw: dict = field(default_factory=dict)
     posts: Posts | None = None
@@ -415,10 +431,11 @@ class Work:
     repeats: dict[int, int] = field(default_factory=dict)
     guarded: bool = False
     unsure: set[int] = field(default_factory=set)
-    tail: dict[int, object] = field(default_factory=dict)
+    tail: dict[int, Any] = field(default_factory=dict)
     limits: instead.Room | None = None
-    read: dict[int, tuple[float, object]] = field(default_factory=dict)
+    read: dict[int, tuple[float, Any]] = field(default_factory=dict)
     quota: Quota = field(default_factory=Quota)
+    trouble: Exception | None = None
 
     @property
     def link(self) -> str:
@@ -446,7 +463,7 @@ async def makeable(work: Work, message) -> bool:
     return not isinstance(message.media, types.MessageMediaToDo) or (await work.room()).premium
 
 
-async def possible(work: Work, messages: list, way: str) -> bool:
+async def possible(work: Work, messages: list, way: Way) -> bool:
     files = any(match.things([m.media, m.rich_message]) for m in messages)
     guarded, one = any(map(work.guards, messages)), len(messages) == 1
     if way == "forward":
@@ -460,7 +477,7 @@ async def possible(work: Work, messages: list, way: str) -> bool:
     return files if way == "carried" else not (guarded and files)
 
 
-async def next_way(work: Work, messages: list, after: str = "") -> str | None:
+async def next_way(work: Work, messages: list, after: Way | None = None) -> Way | None:
     for way in WAYS[WAYS.index(after) + 1 if after else 0 :]:
         if await possible(work, messages, way):
             return way
@@ -471,7 +488,7 @@ def emoji(message) -> bool:
     return any(isinstance(e, types.MessageEntityCustomEmoji) for e in message.entities or [])
 
 
-async def changes(work: Work, messages: list, way: str, why: str) -> dict[str, str]:
+async def changes(work: Work, messages: list, way: Way, why: str) -> dict[str, str]:
     found, media = {}, [m.media for m in messages]
     if way.endswith("words"):
         why = why or "this channel forbids forwards, and nothing else can carry it"
@@ -495,7 +512,21 @@ async def changes(work: Work, messages: list, way: str, why: str) -> dict[str, s
     return found
 
 
-async def plan(work: Work, messages: list, pairs: dict[int, int], way: str = "", why: str = "") -> Unit:
+def unsigned(messages: list, named: bool) -> dict[str, str]:
+    """What tells who wrote it, and gets lost when it is sent anew. `named`: a name should stand above the words."""
+    first, found = messages[0], {}
+    if first.fwd_from:
+        found["fwd_from"] = "a message sent anew cannot name its first author"
+    if any(m.reply_markup for m in messages):
+        found["reply_markup"] = "only bots can send buttons"
+    if any(m.via_bot_id for m in messages):
+        found["via_bot_id"] = "only the bot can sign"
+    if named and isinstance(first.from_id, types.PeerUser) and not hasattr(first, "named"):
+        found["from_id"] = "there is no room for the author's name"
+    return found
+
+
+async def plan(work: Work, messages: list, pairs: dict[int, int], way: Way | None = None, why: str = "") -> Unit:
     way = way or await next_way(work, messages) or "words"
     unit, first, talk = Unit(messages, way), messages[0], work.voices
     if any(m.post_author for m in messages):
@@ -513,25 +544,17 @@ async def plan(work: Work, messages: list, pairs: dict[int, int], way: str = "",
             unit.losses["fwd_from"] = NAMED
         return unit
     if first.reply_to:
-        anew = way if unit.resend else await next_way(work, messages, "forward")
+        anew = way if unit.resend else await next_way(work, messages, "forward") or "plain words"
         try:
             unit.reply, unit.way = await answer(work.client, first.reply_to, pairs), anew
         except LookupError as e:
             unit.losses["reply_to"] = e.args[0]
             if talk:
                 unit.way = anew
-                if root := pairs.get(getattr(first.reply_to, "reply_to_top_id", None)):
+                if root := pairs.get(getattr(first.reply_to, "reply_to_top_id", None) or 0):
                     unit.reply = types.InputReplyToMessage(root)
     if unit.resend:
-        if first.fwd_from:
-            unit.losses["fwd_from"] = "a message sent anew cannot name its first author"
-        if any(m.reply_markup for m in messages):
-            unit.losses["reply_markup"] = "only bots can send buttons"
-        if any(m.via_bot_id for m in messages):
-            unit.losses["via_bot_id"] = "only the bot can sign"
-        if talk and isinstance(first.from_id, types.PeerUser) and not hasattr(first, "named") and not unit.way.endswith("words"):
-            unit.losses["from_id"] = "there is no room for the author's name"
-        unit.losses |= await changes(work, messages, unit.way, why)
+        unit.losses |= unsigned(messages, talk and not unit.way.endswith("words")) | await changes(work, messages, unit.way, why)
     elif talk and not first.fwd_from:
         unit.losses["fwd_from"] = NAMED
     return unit
@@ -568,8 +591,8 @@ async def request(work: Work, batch: list[Unit], messages: list, randoms: list[i
     if posts and posts.speaks and getattr(first.from_id, "channel_id", None) == posts.source:
         common["send_as"] = await client.get_input_entity(types.PeerChannel(posts.copy))
     if article := first.rich_message:
-        handles = [utils.get_input_photo(p) for p in article.photos], [utils.get_input_document(d) for d in article.documents]
-        rich = types.InputRichMessage(article.blocks, rtl=article.rtl, noautolink=True, photos=handles[0], documents=handles[1])
+        rich = types.InputRichMessage(article.blocks, rtl=article.rtl, noautolink=True,
+                                      photos=[*map(handle, article.photos)], documents=[*map(handle, article.documents)])  # fmt: skip
         return functions.messages.SendMessageRequest(work.there, first.message, random_id=randoms[0], rich_message=rich, **common)
     common["invert_media"] = first.invert_media
     marks = [await written(client, m.entities) for m in messages]
@@ -629,7 +652,7 @@ async def written(client, entities) -> list:
     for e in entities or []:
         if isinstance(e, types.MessageEntityMentionName):
             try:
-                user = utils.get_input_user(await client.get_input_entity(e.user_id))
+                user: Any = utils.get_input_user(await client.get_input_entity(e.user_id))
             except (ValueError, errors.RPCError):
                 continue
             e = types.InputMessageEntityMentionName(e.offset, e.length, user)
@@ -725,7 +748,7 @@ async def add_parts(work: Work, rest: dict[int, list]) -> None:
 
 def unfinished(work: Work) -> list[int]:
     pairs, losses = work.ledger.pairs(), work.ledger.losses()
-    if not pairs or not (last := work.source.get(max(pairs, key=pairs.get))):
+    if not pairs or not (last := work.source.get(max(pairs, key=pairs.__getitem__))):
         return []
     return [i for i, m in work.source.items() if m and i in pairs and "split" in losses.get(i, {})
             and (i == last.id or last.grouped_id and m.grouped_id == last.grouped_id)]  # fmt: skip
@@ -803,7 +826,7 @@ async def recall(work: Work) -> None:
 
 
 async def taken(
-    work: Work, found: dict[int, list[int]], guessed: set[int] = frozenset(), *, known: dict[int, int] | None = None
+    work: Work, found: dict[int, list[int]], guessed: Set[int] = frozenset(), *, known: dict[int, int] | None = None
 ) -> dict[int, tuple]:
     pairs = (work.pairs if known is None else known) | {i: first for i, [first, *_] in found.items()}
     rows = {}
@@ -938,13 +961,11 @@ async def catch_up(client, ledger: Ledger) -> bool:
     return True
 
 
-async def copy_new(work: Work, limit: int | None = None) -> None:
-    client, ledger, posts = work.client, work.ledger, work.posts
-    await recall(work)
-    await finish(work)
-    pairs, skipped, source = ledger.pairs(), ledger.left_out(), work.source
-    fresh, edge = [], posts.edge(work.repeats) if posts else float("inf")
-    for i in sorted(set(source) - set(pairs) - set(skipped)):
+def fresh(work: Work) -> list:
+    """What is not copied yet, in order; what can never be copied is noted as left out."""
+    ledger, posts, source, found = work.ledger, work.posts, work.source, []
+    edge = posts.edge(work.repeats) if posts else float("inf")
+    for i in sorted(set(source) - set(ledger.pairs()) - set(ledger.left_out())):
         if i >= edge:
             break
         if isinstance(source[i], types.MessageService):
@@ -954,8 +975,15 @@ async def copy_new(work: Work, limit: int | None = None) -> None:
         elif source[i] and getattr(source[i].media, "ttl_seconds", None):
             ledger.leave_out(i, f"post {i}: its author made it to disappear")
         elif source[i]:
-            fresh.append(source[i])
-    waiting = units(fresh, frozenset(source[i].grouped_id for i in pairs if source.get(i)))[:limit]
+            found.append(source[i])
+    return found
+
+
+async def copy_new(work: Work, limit: int | None = None) -> None:
+    client, ledger, source = work.client, work.ledger, work.source
+    await recall(work)
+    await finish(work)
+    waiting = units(fresh(work), frozenset(source[i].grouped_id for i in ledger.pairs() if source.get(i)))[:limit]
     alone, refused = 0, []
     while waiting:
         unit, room = await plan(work, waiting.pop(0), work.pairs), work.quota
@@ -992,6 +1020,7 @@ async def copy_new(work: Work, limit: int | None = None) -> None:
         if bad:
             refused.append(bad)
             if len(refused) > MOST_REFUSED_IN_A_ROW:
+                assert work.trouble
                 raise work.trouble
         else:
             leave_out(ledger, refused)
@@ -1007,7 +1036,7 @@ def leave_out(ledger: Ledger, refused: list[dict[int, str]]) -> None:
 
 def mirrored(repeats: dict[int, int], copy: dict, posts: Posts) -> dict[int, int]:
     there = lookup.repeated(copy, posts.copy)
-    twins = {i: there.get(posts.pairs.get(post)) for post, i in repeats.items()}
+    twins = {i: there.get(posts.pairs.get(post, 0)) for post, i in repeats.items()}
     return {i: twin for i, twin in twins.items() if twin}
 
 
@@ -1151,7 +1180,8 @@ def recast(message, new: dict[int, int]):
         x.id = new.get(x.id, x.id)
         if isinstance(x, types.Photo):
             size = match.measure(x)
-            x.sizes, x.has_stickers = [types.PhotoSize("", *size, 0)] if size else [], None
+            sizes: list[types.TypePhotoSize] = [types.PhotoSize("", size[0], size[1], 0)] if size else []
+            x.sizes, x.has_stickers = sizes, None
         else:
             x.attributes = [a for a in x.attributes if not isinstance(a, types.DocumentAttributeHasStickers)]
     message.media, message.rich_message = carry.swapped(message.media, files), carry.swapped(message.rich_message, files)

@@ -58,12 +58,7 @@ async def look(lane, command: list[str], *, history: bool) -> int:
     async def words(version, path) -> None:
         try:
             async with program:
-                work = asyncio.ensure_future(asyncio.to_thread(_sha256, path))
-                try:
-                    name = await asyncio.shield(work)
-                except asyncio.CancelledError:  # the thread goes on, and Windows does not delete a file that is open
-                    await asyncio.wait({work})
-                    raise
+                name = await tg.to_the_end(_sha256, path)  # Windows does not delete a file that is open
                 log.pictured(version, name, None if log.known_picture(name) else await recognise(command, path))
         finally:
             path.unlink(missing_ok=True)

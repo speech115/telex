@@ -120,8 +120,8 @@ def test_files_inside_a_long_message_are_listed():
 
 
 def test_a_long_message_keeps_its_shape():
-    line = lambda s: t.TextPlain(s)  # noqa: E731
-    cell = lambda s: t.PageTableCell(text=line(s))  # noqa: E731
+    line = lambda s: t.TextPlain(s)
+    cell = lambda s: t.PageTableCell(text=line(s))
     made = view.words([
         t.PageBlockList([t.PageListItemText(line("раз")), t.PageListItemText(line("два"))]),
         t.PageBlockTable(t.TextEmpty(), [t.PageTableRow([cell("а"), cell("б")])]),

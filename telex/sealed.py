@@ -38,8 +38,8 @@ class Sealed(SQLiteSession):
             except InvalidTag:
                 raise WrongKey(f"{self.filename} was encrypted with another key") from None
 
-    def set_dc(self, *where) -> None:
-        super().set_dc(*where)  # reads the key from the file again
+    def set_dc(self, dc_id, server_address, port) -> None:
+        super().set_dc(dc_id, server_address, port)  # reads the key from the file again
         self._open()
 
     def _update_session_table(self) -> None:

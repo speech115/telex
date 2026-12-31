@@ -15,62 +15,25 @@ import functools
 import json
 import re
 import secrets
+import socket
 import time
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
 from importlib import resources
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
+
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, Response
+from starlette.types import Receive, Scope, Send
 
 if TYPE_CHECKING:
-    from .setup import Flow
+    from .setup import Flow, Outcome
 
 LOOPBACK = "127.0.0.1"
-MAX_HEAD = 16 * 1024
-MAX_BODY = 16 * 1024
-READ_TIMEOUT_S = 10.0
-CLOSE_TIMEOUT_S = 2.0
-_REASONS = {
-    200: "OK",
-    400: "Bad Request",
-    403: "Forbidden",
-    404: "Not Found",
-    405: "Method Not Allowed",
-    409: "Conflict",
-    413: "Content Too Large",
-    415: "Unsupported Media Type",
-    500: "Internal Server Error",
-}
-OUTCOME_STATUS = {
-    "ok": 200,
-    "invalid": 400,
-    "conflict": 409,
-    "unknown": 404,
-    "failed": 500,
-}
-_PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
-
-
-@dataclass(frozen=True)
-class Request:
-    method: str
-    path: str
-    headers: dict[str, str]
-    body: bytes
-
-
-@dataclass(frozen=True)
-class Response:
-    status: int
-    body: bytes = b""
-    content_type: str = "text/plain; charset=utf-8"
-    csp: str | None = None
-    final: bool = False
-
-
-class _BadRequest(Exception):
-    def __init__(self, status: int):
-        super().__init__(status)
-        self.status = status
+MOST_BYTES = 16 * 1024
+OUTCOMES: dict[Outcome, int] = {"ok": 200, "invalid": 400, "conflict": 409, "unknown": 404, "failed": 500}
+PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
+HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY"}
 
 
 @functools.cache
@@ -82,7 +45,7 @@ def choose_language(accept_language: str | None) -> str:
     """Russian if the browser puts it first, English otherwise."""
     if not accept_language:
         return "en"
-    ranked = []
+    ranked: list[tuple[float, int, str]] = []
     for index, part in enumerate(accept_language.split(",")):
         tag, _, params = part.strip().partition(";")
         weight = re.search(r"q=([0-9.]+)", params)
@@ -97,7 +60,7 @@ def choose_language(accept_language: str | None) -> str:
     return "ru" if min(ranked)[2].startswith("ru") else "en"
 
 
-def page(view: dict, accept_language: str | None) -> tuple[str, str]:
+def page(view: dict[str, Any], accept_language: str | None) -> tuple[str, str]:
     """The login page that shows `view`, and the Content-Security-Policy to send with it."""
     nonce = secrets.token_urlsafe(16)
     values = {
@@ -105,20 +68,19 @@ def page(view: dict, accept_language: str | None) -> tuple[str, str]:
         "lang": choose_language(accept_language),
         "state": json.dumps(view, ensure_ascii=False).replace("<", "\\u003c"),
     }
-    html = _PLACEHOLDER.sub(lambda match: values[match.group(1)], _template())
     csp = (
         f"default-src 'none'; script-src 'nonce-{nonce}'; "
         f"style-src 'nonce-{nonce}'; img-src data:; connect-src 'self'; "
         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     )
-    return html, csp
+    return PLACEHOLDER.sub(lambda match: values[match[1]], _template()), csp
 
 
 @dataclass
 class Site:
     flow: Flow
     token: str
-    port: int = 0
+    port: int
     asked: float = field(default_factory=time.monotonic)
     final_delivered: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -130,152 +92,63 @@ class Site:
     def url(self) -> str:
         return f"{self.origin}/{self.token}/"
 
-    async def respond(self, request: Request, peer: str | None) -> Response:
-        if peer != LOOPBACK or request.headers.get("host") != f"{LOOPBACK}:{self.port}":
-            return Response(403)
-        route = self._route(request.path)
-        if route is None:
-            return Response(403)
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        response = await self.respond(Request(scope, receive))
+        response.headers.update(HEADERS)
+        final = self.flow.is_final() and isinstance(response, HTMLResponse | JSONResponse)
+        await response(scope, receive, send)
+        if final:
+            self.final_delivered.set()
+
+    async def respond(self, request: Request) -> Response:
+        token, slash, route = request.url.path.removeprefix("/").partition("/")
+        if (request.client is None or request.client.host != LOOPBACK or request.headers.get("host") != f"{LOOPBACK}:{self.port}"
+                or not slash or not secrets.compare_digest(token.encode(), self.token.encode())):  # fmt: skip
+            return Response(status_code=403)
         self.asked = time.monotonic()
-        if route in ("", "state"):
-            if request.method != "GET":
-                return Response(405)
-            return self._page(request) if route == "" else self._state(200)
-        if request.method != "POST":
-            return Response(405)
-        origin = request.headers.get("origin")
-        if origin is not None and origin != self.origin:
-            return Response(403)
+        if request.method != ("GET" if route in ("", "state") else "POST"):
+            return Response(status_code=405)
+        if route == "":
+            return self._page(request)
+        if route == "state":
+            return JSONResponse(self.flow.view())
+        if request.headers.get("origin", self.origin) != self.origin:
+            return Response(status_code=403)
         if not request.headers.get("content-type", "").startswith("application/json"):
-            return Response(415)
+            return Response(status_code=415)
+        body = b""
+        async for part in request.stream():
+            body += part
+            if len(body) > MOST_BYTES:
+                return Response(status_code=413)
         try:
-            form = json.loads(request.body or b"{}")
+            form = json.loads(body or b"{}")
         except ValueError:
-            return Response(400)
+            form = None
         if not isinstance(form, dict):
-            return Response(400)
-        outcome = await self.flow.act(route, form)
-        return self._state(OUTCOME_STATUS[outcome])
-
-    def _route(self, path: str) -> str | None:
-        token, slash, route = path.removeprefix("/").partition("/")
-        expected = self.token.encode("latin-1")
-        if not slash or not secrets.compare_digest(token.encode("latin-1"), expected):
-            return None
-        return route
-
-    def _state(self, status: int) -> Response:
-        body = json.dumps(self.flow.view(), ensure_ascii=False).encode("utf-8")
-        return Response(
-            status,
-            body,
-            "application/json; charset=utf-8",
-            final=self.flow.is_final(),
-        )
+            return Response(status_code=400)
+        outcome = await self.flow.act(route, cast("dict[str, Any]", form))
+        return JSONResponse(self.flow.view(), OUTCOMES[outcome])
 
     def _page(self, request: Request) -> Response:
         html, csp = page(self.flow.view(), request.headers.get("accept-language"))
-        return Response(
-            200,
-            html.encode("utf-8"),
-            "text/html; charset=utf-8",
-            csp=csp,
-            final=self.flow.is_final(),
-        )
-
-
-async def _read_request(reader: asyncio.StreamReader) -> Request:
-    try:
-        head = await reader.readuntil(b"\r\n\r\n")
-    except (asyncio.LimitOverrunError, asyncio.IncompleteReadError) as exc:
-        raise _BadRequest(400) from exc
-    lines = head.decode("latin-1").split("\r\n")
-    parts = lines[0].split(" ")
-    if len(parts) != 3:
-        raise _BadRequest(400)
-    method, target, _version = parts
-    headers: dict[str, str] = {}
-    for line in lines[1:]:
-        if not line:
-            continue
-        name, colon, value = line.partition(":")
-        if not colon:
-            raise _BadRequest(400)
-        headers[name.strip().lower()] = value.strip()
-    length = headers.get("content-length", "0")
-    if not length.isdigit():
-        raise _BadRequest(400)
-    if int(length) > MAX_BODY:
-        raise _BadRequest(413)
-    try:
-        body = await reader.readexactly(int(length))
-    except asyncio.IncompleteReadError as exc:
-        raise _BadRequest(400) from exc
-    return Request(method, target.partition("?")[0], headers, body)
-
-
-def _encode(response: Response) -> bytes:
-    lines = [
-        f"HTTP/1.1 {response.status} {_REASONS[response.status]}",
-        f"Content-Type: {response.content_type}",
-        f"Content-Length: {len(response.body)}",
-        "Cache-Control: no-store",
-        "Referrer-Policy: no-referrer",
-        "X-Content-Type-Options: nosniff",
-        "X-Frame-Options: DENY",
-        "Connection: close",
-    ]
-    if response.csp is not None:
-        lines.append(f"Content-Security-Policy: {response.csp}")
-    return ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + response.body
-
-
-async def _exchange(
-    site: Site, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-) -> None:
-    peer = writer.get_extra_info("peername")
-    try:
-        request = await asyncio.wait_for(_read_request(reader), READ_TIMEOUT_S)
-    except _BadRequest as exc:
-        response = Response(exc.status)
-    except (TimeoutError, ConnectionError):
-        return
-    else:
-        response = await site.respond(request, peer[0] if peer else None)
-    writer.write(_encode(response))
-    try:
-        await writer.drain()
-    except ConnectionError:
-        return
-    if response.final:
-        site.final_delivered.set()
+        return HTMLResponse(html, headers={"Content-Security-Policy": csp})
 
 
 @contextlib.asynccontextmanager
 async def serve(flow: Flow) -> AsyncGenerator[Site]:
-    """Serve `flow` on a free loopback port until the block exits.
+    """Serve `flow` on a free loopback port until the block exits."""
+    import uvicorn
 
-    Idle keep-alive sockets a browser opens ahead of time are closed here:
-    `wait_closed` would otherwise wait on them.
-    """
-    site = Site(flow, secrets.token_urlsafe(24))
-    writers: set[asyncio.StreamWriter] = set()
-
-    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        writers.add(writer)
+    with socket.create_server((LOOPBACK, 0)) as door:
+        site = Site(flow, secrets.token_urlsafe(24), door.getsockname()[1])
+        web = uvicorn.Server(uvicorn.Config(
+            site, http="h11", ws="none", lifespan="off", log_config=None, access_log=False, server_header=False,
+            h11_max_incomplete_event_size=MOST_BYTES, timeout_graceful_shutdown=2,
+        ))  # fmt: skip
+        serving = asyncio.create_task(web.serve([door]))
         try:
-            await _exchange(site, reader, writer)
+            yield site
         finally:
-            writers.discard(writer)
-            writer.close()
-
-    server = await asyncio.start_server(handle, LOOPBACK, 0, limit=MAX_HEAD)
-    site.port = server.sockets[0].getsockname()[1]
-    try:
-        yield site
-    finally:
-        server.close()
-        for writer in list(writers):
-            writer.close()
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(server.wait_closed(), CLOSE_TIMEOUT_S)
+            web.should_exit = True
+            await serving

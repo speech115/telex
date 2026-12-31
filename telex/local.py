@@ -43,8 +43,8 @@ def note(state: Path, tool: str, started: float, error: str, trail: list) -> Non
 
 
 def kind(e: BaseException) -> str:
-    while isinstance(e, ToolError) and (e.__cause__ or e.__context__):
-        e = e.__cause__ or e.__context__
+    while isinstance(e, ToolError) and (cause := e.__cause__ or e.__context__):
+        e = cause
     return type(e).__name__
 
 
@@ -96,6 +96,10 @@ def summary(notes: list[str], days: int = 7) -> dict:
     return result
 
 
+def attached(folder: Path, files: str) -> list[Path]:
+    return [folder / os.path.expanduser(p) for p in files.split(",")]
+
+
 def meaning(words: list[str], folder: Path) -> tuple[str, dict, str]:
     tool, *rest = words
     action = rest.pop(0) if tool == "act" and rest and "=" not in rest[0] else ""
@@ -109,7 +113,7 @@ def meaning(words: list[str], folder: Path) -> tuple[str, dict, str]:
         args[key] = value
     to = args.pop("to", "") if tool == "file" else ""
     if tool == "send" and args.get("files", "[")[:1] != "[":
-        args["files"] = [folder / Path(p).expanduser() for p in args["files"].split(",")]
+        args["files"] = attached(folder, args["files"])
     if action:
         account = {"account": args.pop("account")} if "account" in args else {}
         args = {"action": action, "args": {k: v if k in WORDS else value_of(v) for k, v in args.items()}} | account
@@ -143,8 +147,7 @@ def lent(args: dict):
     paths, there = args.get("files"), []
     try:
         if isinstance(paths, list):
-            for path in paths:
-                there.append(upload(path))
+            there.extend(map(upload, paths))
             args = args | {"files": there}
         yield args
     finally:
@@ -217,6 +220,14 @@ def without_marks(words: list[str]) -> list[str]:
     return [w for w in words if w != "--plain" and not w.startswith(NAMED)]
 
 
+def same_call(folder: Path, words: list[str]) -> tuple:
+    """What makes two commands one change. The folder matters only to paths, and what lies there may change in between."""
+    names, core = {w for w in words if w.startswith(NAMED)}, without_marks(words)
+    if core[:1] == ["send"]:
+        core = [("files", *attached(folder, w[6:])) if w.startswith("files=") and w[6:7] != "[" else w for w in core]
+    return frozenset(names), *core
+
+
 async def answer(server: Server, app, words: list[str], folder: Path) -> bytes:
     plain = "--plain" in words
     if NAMED in words:
@@ -240,6 +251,8 @@ async def answer(server: Server, app, words: list[str], folder: Path) -> bytes:
         case ["history", "check", *ids] if all(re.fullmatch(r"-?\d+", i) for i in ids):
             asked = {a: await lane.check(set(map(int, ids))) for a, lane in app.lanes.items() if lane.rules}
             return f"{json.dumps(asked, ensure_ascii=False)}\n".encode()
+        case _:
+            pass
     tool, args, to = meaning(words, folder)
     if to or (tool == "file" and "," in args.get("message_id", "")):
         return await saved(server, app, args, to, folder)
@@ -312,12 +325,12 @@ async def status(state: Path, app) -> dict:
 
 async def listen(server: Server, app) -> asyncio.Server:
     joint, password = Joint(), secrets.token_urlsafe(32) if WINDOWS else ""
-    changes = {t.name for t in await server.list_tools() if not t.annotations.read_only_hint}
+    changes = {t.name for t in await server.list_tools() if not (t.annotations and t.annotations.read_only_hint)}
 
     async def work(folder: str, words: list[str]) -> tuple[int, bytes]:
         try:
             reply = await answer(server, app, words, Path(folder))
-            return int(words[:1] == ["run"] and b'\n{"error": ' in b"\n" + reply), reply
+            return int(without_marks(words)[:1] == ["run"] and b'\n{"error": ' in b"\n" + reply), reply
         except Exception as e:  # noqa: BLE001
             return 5 if kind(e) in WAIT else 1, f"{e or kind(e)}\n".encode()
 
@@ -327,7 +340,7 @@ async def listen(server: Server, app) -> asyncio.Server:
         if password and not secrets.compare_digest(said.pop(0).encode(), password.encode()):
             writer.close()
             return
-        folder, *words = key = tuple(said)
+        folder, *words = said
         if words == ["--leave"]:
             writer.close()
             app.leave()
@@ -336,14 +349,21 @@ async def listen(server: Server, app) -> asyncio.Server:
             joint.receipted(words[-1])
             writer.close()
             return
+        plain = "--plain" in words
         named = any(w.startswith(NAMED) for w in words)
-        first = next(iter(without_marks(words)), "")
+        first, *rest = without_marks(words) or [""]
         script = first == "run"
-        change = first in changes or (script and any(re.search(rf'"tool"\s*:\s*"{x}"', words[-1]) for x in changes))
+        change = first in changes or (script and any(re.search(rf'"tool"\s*:\s*"{x}"', "".join(rest)) for x in changes))
         memory = NAMED_MEMORY if named else MEMORY
-        task = joint.join(key, lambda: work(folder, words), memory) if change else asyncio.create_task(work(folder, words))
+        if change:
+            shared = [w for w in words if w != "--plain"]
+            task = joint.join(same_call(Path(folder), words), lambda: work(folder, shared), memory)
+        else:
+            task = asyncio.create_task(work(folder, words))
         done, _ = await asyncio.wait({task}, timeout=PATIENCE if change and not script else None)
         code, reply = task.result() if done else (1, STILL)
+        if change and plain and done:
+            reply = bare(reply.decode("utf-8", "replace")).encode()
         receipt = f" {task.get_name()}" if change and done and (code or not named) else ""
         with contextlib.suppress(ConnectionError):
             writer.write(f"{code}{receipt}\n".encode() + reply)

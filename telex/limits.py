@@ -4,6 +4,7 @@ Everybody there shares one app of Telegram, and Telegram may close it for what o
 strangers, so these are counted apart: writing first, inviting, calling, joining, and looking up phone numbers.
 A copy of a channel (clones.py) goes through a client of its own and is not counted."""
 
+import re
 import sqlite3
 import time
 
@@ -16,6 +17,12 @@ from . import api
 DAY = 24 * 60 * 60
 MESSAGES, STRANGERS = 100, 5
 
+
+
+def digits(phone: str) -> str:
+    return "+" + re.sub(r"\D", "", phone)
+
+
 SENDS = {
     f.messages.SendMessageRequest: lambda r: (r.peer, 1),
     f.messages.SendMediaRequest: lambda r: (r.peer, 1),
@@ -24,6 +31,7 @@ SENDS = {
     f.messages.SendQuickReplyMessagesRequest: lambda r: (r.peer, len(r.id)),
     f.messages.SendScreenshotNotificationRequest: lambda r: (r.peer, 1),
     f.messages.ForwardMessagesRequest: lambda r: (r.to_peer, len(r.id)),
+    f.messages.StartBotRequest: lambda r: (r.peer, 1),
 }
 MEETS = {
     f.messages.AddChatUserRequest: lambda r: [r.user_id],
@@ -37,7 +45,10 @@ MEETS = {
 ENTERS = {
     f.channels.JoinChannelRequest: lambda r: [str(utils.get_peer_id(r.channel))],
     f.messages.ImportChatInviteRequest: lambda r: [r.hash],
-    f.contacts.ImportContactsRequest: lambda r: [c.phone for c in r.contacts],
+    f.chatlists.JoinChatlistInviteRequest: lambda r: [str(utils.get_peer_id(p)) for p in r.peers],
+    f.chatlists.JoinChatlistUpdatesRequest: lambda r: [str(utils.get_peer_id(p)) for p in r.peers],
+    f.contacts.ImportContactsRequest: lambda r: [digits(c.phone) for c in r.contacts],
+    f.contacts.ResolvePhoneRequest: lambda r: [digits(r.phone)],
 }
 COUNTED = (*SENDS, *MEETS, *ENTERS)
 
@@ -87,7 +98,7 @@ class Daily:
                 more = sum(n for kind, _, n in wanted if kind == what)
                 if more and used + more > most:
                     raise api.Refused(self.said(what, used, most, first))
-            return [self.db.execute("INSERT INTO spent(at, what, who, n) VALUES(?,?,?,?)", (now, *row)).lastrowid for row in wanted]
+            return [self.db.execute("INSERT INTO spent(at, what, who, n) VALUES(?,?,?,?)", (now, *row)).lastrowid or 0 for row in wanted]
 
     @staticmethod
     def said(what: str, used: int, most: int, first: int | None) -> str:

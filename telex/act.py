@@ -165,9 +165,9 @@ async def archive(a, chat, on: bool = True):
 
 async def join(a, link: str):
     """a public @name, or an invite link"""
-    private = utils.parse_username(link)
-    if private[1]:
-        got = await a(f.messages.ImportChatInviteRequest(private[0]))
+    name, invited = utils.parse_username(link)
+    if name and invited:
+        got = await a(f.messages.ImportChatInviteRequest(name))
     else:
         got = await a(f.channels.JoinChannelRequest(await a.get_input_entity(link)))
     return chats_in(a, got)
@@ -182,7 +182,7 @@ async def leave(a, chat):
         await a(f.messages.DeleteChatUserRequest(chat.chat_id, t.InputUserSelf()))
 
 
-async def create(a, title: str, kind: str = "channel", about: str = "", users: list = ()):
+async def create(a, title: str, kind: str = "channel", about: str = "", users: list = ()):  # pyright: ignore[reportArgumentType]
     """kind: channel, supergroup or group"""
     who = [await a.get_input_entity(u) for u in users]
     if kind == "group":
@@ -204,14 +204,14 @@ async def create(a, title: str, kind: str = "channel", about: str = "", users: l
 
 async def rename(a, chat, title: str = "", about: str | None = None, photo: dict | None = None):
     """what is left out stays; photo: a file as in `send`"""
-    new = photo and t.InputChatUploadedPhoto(file=await a.uploaded(photo))
+    new = t.InputChatUploadedPhoto(file=await a.uploaded(photo)) if photo else None
     if title and is_channel(chat):
         await a(f.channels.EditTitleRequest(chat, title))
     elif title:
         await a(f.messages.EditChatTitleRequest(chat.chat_id, title))
     if about is not None:
         await a(f.messages.EditChatAboutRequest(chat, about))
-    if photo:
+    if new:
         await a(f.channels.EditPhotoRequest(chat, new) if is_channel(chat)
                 else f.messages.EditChatPhotoRequest(chat.chat_id, new))  # fmt: skip
 
@@ -340,7 +340,7 @@ async def about(a, chat, what: str, query: str, message_id: int, limit: int) -> 
     if what != "info":
         raise api.Refused("what is info, members, admins, requests, invites or read_by")
     if isinstance(chat, t.InputPeerUser | t.InputPeerSelf):
-        r = await a(f.users.GetFullUserRequest(chat))
+        r = await a(f.users.GetFullUserRequest(chat))  # pyright: ignore[reportArgumentType] - Telethon turns it into an InputUser
         full, near = r.full_user, r.users[0]
     elif is_channel(chat):
         r = await a(f.channels.GetFullChannelRequest(chat))
