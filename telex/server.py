@@ -36,7 +36,25 @@ from telethon import errors
 from telethon.tl.types import InputPeerSelf
 
 from . import act as acts
-from . import api, attachments, call, clones, drafts, events, groups, history, local, news, pictures, story, tg, view, voice
+from . import (
+    api,
+    attachments,
+    call,
+    clones,
+    drafts,
+    events,
+    groups,
+    history,
+    limits,
+    local,
+    news,
+    pictures,
+    sealed,
+    story,
+    tg,
+    view,
+    voice,
+)
 from . import batch as several
 from .memory import OR
 
@@ -1312,7 +1330,7 @@ def load(only: str | None = None) -> tuple[dict, list[tg.Account]]:
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     config = tomllib.loads(CONFIG.read_text())
     return config, [
-        tg.Account(alias, str(STATE / alias), config["api_id"], config["api_hash"],
+        tg.Account(alias, sealed.at(STATE / alias), config["api_id"], config["api_hash"],
                    tg.Log(STATE / f"{alias}.db"))
         for alias in config["accounts"] if only in (None, alias)
     ]  # fmt: skip
@@ -1432,6 +1450,8 @@ def behind_a_host(app: Telex, config: dict) -> None:
     url = re.match(r"https?://[^/]+", config["behind"])[0]
     guest = host.Guest(STATE)
     app.room = ROOM
+    for a in app.accounts:
+        a.daily = limits.Daily(a.log.db, config.get("most_messages", limits.MESSAGES), config.get("most_strangers", limits.STRANGERS))
     public = config.get("public", False)
     wakers = [] if public else [events.Events(app.accounts, guest, STATE, event)]  # strangers cannot make this server call others
     server = local.Server(

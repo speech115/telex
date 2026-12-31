@@ -5,7 +5,7 @@ phone, and has a Telex of their own there. The next app they connect from the sa
 
 You keep other people's logins and messages. Everyone's Telex is a separate process with a separate folder, and apps reach
 only the Telegram of the person who let them in. But whoever runs the server is able to open those folders, and the page says
-so. Use a machine for this alone, with an encrypted disk: Telex does not encrypt its files.
+so. Use a machine for this alone, with an encrypted disk: Telex encrypts the key of each login, but not the messages.
 
 ## Set it up
 
@@ -26,6 +26,10 @@ It needs Linux or macOS, about 150 MB of memory and 2 GB of disk for each person
    telex host https://telex.example.com
    telex host invite Anna            # prints a personal link for her
    ```
+
+   The first `telex host serve` makes the key that opens everybody's login, `~/.config/telex-host.key` (`key_file` in
+   `telex.toml` puts it elsewhere). Keep a copy apart from the backups of `~/.local/state/telex`: together they open every account,
+   and without the key everybody has to log in again.
 
 4. Point the address at `http://127.0.0.1:8766`, with Caddy or a Cloudflare Tunnel, and keep the host running. For systemd,
    in `~/.config/systemd/user/telex-host.service`:
@@ -48,8 +52,16 @@ It needs Linux or macOS, about 150 MB of memory and 2 GB of disk for each person
 
    Then `systemctl --user enable --now telex-host` and `loginctl enable-linger`.
 
-Send each person their own link. It has a button for each app, and lets in the first Telegram account that comes
+Send each person their own link. It has a button for each app and words to paste to an agent such as Claude Code or Codex, which
+then connects itself. A program that opens the link gets these instructions as text. The link lets in the first Telegram account that comes
 with it; nobody can begin a login without one.
+
+## What each person may send
+
+Everybody shares one app of Telegram, so one person who sends spam can end it for all. In 24 hours one person may send 100
+messages, and approach 5 people or groups where nobody wrote before: a first message, an invitation, a call, joining, looking
+up a phone number. Posts in channels, notes to oneself and clones of channels are not counted. Beyond that the assistant gets a
+refusal before anything reaches Telegram. `most_messages` and `most_strangers` in `telex.toml` change this after a restart of the host.
 
 ## Afterwards
 
@@ -85,6 +97,8 @@ More settings, all above any section of `telex.toml`:
 
 ```toml
 most_people = 20
+most_messages = 100     # that one person may send in 24 hours
+most_strangers = 5      # new people and groups that one person may approach in 24 hours
 most_mb = 1500          # the past of one person is read until their file is this big; new messages still come
 apps = ["example.com"]  # more apps that may ask to be let in; ChatGPT, Claude, Gemini and programs on one's own computer may already
 port = 8766

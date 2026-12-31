@@ -37,7 +37,7 @@ nav a:last-child { margin-left: auto; }
   <li>“Draft an answer to Anna in Telegram, but do not send it.”</li>
 </ul>
 <h2>What it can do</h2>
-<p>Read: list chats, read and search messages, open attachments, look up a chat or a person, see drafts. Change: send a message, save a draft, edit a message you sent, react, mark a chat as read. It cannot delete messages, leave or manage groups, or change your account. Your assistant decides whether to ask you before a change; look at its settings.</p>
+<p>Read: list chats, read and search messages, open attachments, look up a chat or a person, see drafts. Change: send a message, save a draft, edit a message you sent, react, mark a chat as read. It cannot delete messages, leave or manage groups, or change your account. To keep spam out, in 24 hours each person may send {{messages}} messages and write first to {{strangers}} new people or groups. Your assistant decides whether to ask you before a change; look at its settings.</p>
 <h2>Disconnect</h2>
 <p>In Telegram open <b>Settings → Devices</b> and end the session <b>Telex</b>. Access ends at once, and the server deletes your data within minutes. Removing Telex from the assistant alone does not end that session.</p>
 <h2>If something does not work</h2>
@@ -66,7 +66,7 @@ nav a:last-child { margin-left: auto; }
   <li>«Подготовь черновик ответа Анне в Telegram, но не отправляй».</li>
 </ul>
 <h2>Что умеет Telex</h2>
-<p>Читать: показывать чаты, читать и искать сообщения, открывать вложения, находить сведения о чате или человеке, видеть черновики. Менять: отправлять сообщения, сохранять черновики, исправлять ваши сообщения, ставить реакции, отмечать чат прочитанным. Удалять сообщения, выходить из групп, управлять ими и менять ваш аккаунт Telex не может. Спрашивать ли вас перед изменением, решает сам помощник: посмотрите его настройки.</p>
+<p>Читать: показывать чаты, читать и искать сообщения, открывать вложения, находить сведения о чате или человеке, видеть черновики. Менять: отправлять сообщения, сохранять черновики, исправлять ваши сообщения, ставить реакции, отмечать чат прочитанным. Удалять сообщения, выходить из групп, управлять ими и менять ваш аккаунт Telex не может. Чтобы не было спама, за 24 часа каждый может отправить не больше {{messages}} сообщений и первым написать не больше чем в {{strangers}} новых чатов. Спрашивать ли вас перед изменением, решает сам помощник: посмотрите его настройки.</p>
 <h2>Как отключить</h2>
 <p>В Telegram откройте <b>Настройки → Устройства</b> и завершите сеанс <b>Telex</b>. Доступ прекратится сразу, а сервер за несколько минут удалит ваши данные. Если убрать Telex только в помощнике, сеанс останется.</p>
 <h2>Если не работает</h2>
@@ -82,7 +82,7 @@ nav a:last-child { margin-left: auto; }
 <p>This server is run by {{operator}}. Contact: {{contact}}</p>
 <h2>What is kept</h2>
 <ul>
-  <li><b>Your Telegram login.</b> It lets Telex act in your account until you end it. Your cloud password is passed to Telegram for the check and is not kept.</li>
+  <li><b>Your Telegram login.</b> It lets Telex act in your account until you end it. Its key is encrypted in the file; the server needs that key to work, so its operator is able to open it. Your cloud password is passed to Telegram for the check and is not kept.</li>
   <li><b>Your name and Telegram number id</b>, and the names of your chats.</li>
   <li><b>Messages</b> that arrive or are sent while Telex is connected, and older ones that your assistant reads or finds. If such a message is later edited or deleted in Telegram, the kept copy stays until you disconnect. Telex does not copy the rest of your history.</li>
   <li><b>A record of changes</b> made through Telex, including the text it sent.</li>
@@ -109,7 +109,7 @@ nav a:last-child { margin-left: auto; }
 <p>Этим сервером управляет {{operator}}. Связаться: {{contact}}</p>
 <h2>Что хранится</h2>
 <ul>
-  <li><b>Вход в ваш Telegram.</b> С ним Telex работает в вашем аккаунте, пока вы его не отключите. Облачный пароль передаётся Telegram для проверки и не сохраняется.</li>
+  <li><b>Вход в ваш Telegram.</b> С ним Telex работает в вашем аккаунте, пока вы его не отключите. Его ключ в файле зашифрован, но серверу он нужен для работы, поэтому владелец сервера может его открыть. Облачный пароль передаётся Telegram для проверки и не сохраняется.</li>
   <li><b>Ваше имя и числовой id в Telegram</b>, названия ваших чатов.</li>
   <li><b>Сообщения</b>, которые приходят или отправляются, пока Telex подключён, и более старые, которые прочитал или нашёл ваш помощник. Если такое сообщение потом исправят или удалят в Telegram, сохранённая копия останется, пока вы не отключитесь. Остальную историю Telex не копирует.</li>
   <li><b>Журнал изменений</b>, сделанных через Telex, вместе с отправленным текстом.</li>

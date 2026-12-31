@@ -1,6 +1,5 @@
 """One person's Telex in a process of its own, as `telex host` starts it, with a Telegram that is not there."""
 
-import json
 import os
 import sys
 from pathlib import Path
@@ -18,11 +17,11 @@ STATE = Path(os.environ["TELEX_STATE"])
 
 
 class Guest(conftest.Fake):
-    """Whose Telegram it is stands in the session; the file `revoked` means that they ended it on the phone."""
+    """Whose Telegram it is stands in the key of the session, which only the key of the host opens; the file `revoked` means that they ended it on the phone."""
 
     def __init__(self, alias, session, api_id, api_hash, log):
         super().__init__(log)
-        self.whose = json.loads(Path(f"{session}.session").read_text())["id"]
+        self.whose = int.from_bytes(session.auth_key.key[:8])
         conftest.HISTORY[101] = [conftest.message(1, 101, f"секрет {self.whose}")]
 
     async def connect(self): ...
@@ -47,6 +46,7 @@ class Guest(conftest.Fake):
     async def __call__(self, request, *args, **more):
         if isinstance(request, f.users.GetUsersRequest) and (STATE / "revoked").exists():
             raise errors.AuthKeyUnregisteredError(request)
+        await self.daily.take(self, request)  # the real one does it in `_call`, which is below what is played here
         return await super().__call__(request, *args, **more)
 
 

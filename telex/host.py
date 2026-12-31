@@ -47,7 +47,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Route
 from telethon import errors, functions
 
-from . import auth, locks, server, setup, setup_web
+from . import auth, limits, locks, sealed, server, setup, setup_web
 
 APPS = {"chatgpt.com": "ChatGPT", "claude.ai": "Claude", "claude.com": "Claude"}
 GOOGLE = "oauth-redirect.googleusercontent.com"  # any project of anybody at Google has a path here; this is Gemini's own
@@ -55,6 +55,7 @@ GEMINI = re.compile(r"/[ra]/user_bound_custom-mcp-[\w.~-]+", re.ASCII)
 HERE = {"localhost", "127.0.0.1", "[::1]"}
 MOST = 20
 MOST_MB = 1500
+DAILY = {"most_messages": limits.MESSAGES, "most_strangers": limits.STRANGERS}  # of one person, in 24 hours
 MOST_WAITING = 400  # logins that no invited person has opened yet
 MOST_PAGES = 3  # of one invitation at a time
 MOST_STRANGERS = 100  # login pages of a public host that are open at a time, all visitors together
@@ -128,7 +129,8 @@ class Person:
         while True:
             began = time.monotonic()
             env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "LC_ALL", "TZ") if k in os.environ}
-            env |= {"TELEX_STATE": str(self.state), "TELEX_CONFIG": str(self.folder / "telex.toml"), "TELEX_HOST": str(os.getpid())}
+            env |= {"TELEX_STATE": str(self.state), "TELEX_CONFIG": str(self.folder / "telex.toml"), "TELEX_HOST": str(os.getpid()),
+                    sealed.ENV: sealed.KEY.hex()}
             try:
                 with (self.state / "service.log").open("wb") as out:
                     self.process = await asyncio.create_subprocess_exec(
@@ -177,7 +179,11 @@ class Person:
         if not (path := self.state / "main.session").exists():
             return True
         config = setup.config()
-        client = setup.client(path, (config["api_id"], config["api_hash"]))
+        try:
+            client = setup.client(path, (config["api_id"], config["api_hash"]))
+        except sealed.WrongKey:
+            log.warning("%s: nobody can open this login any more; it stays in their Telegram until they end it", self.id)
+            return True
         try:
             async with asyncio.timeout(20):
                 await client.connect()
@@ -472,6 +478,7 @@ class House(auth.Door):
         config = setup.config()
         lines = [f"api_id = {json.dumps(config['api_id'])}", f"api_hash = {json.dumps(config['api_hash'])}", 'accounts = ["main"]',
                  f"behind = {json.dumps(f'{self.url}/p/{person.about['slug']}')}"]  # fmt: skip
+        lines += [f"{name} = {int(config.get(name, most))}" for name, most in DAILY.items()]
         if self.public:
             lines += ["public = true", "history = false"]  # the past of strangers stays in Telegram
         else:
@@ -669,16 +676,28 @@ class House(auth.Door):
         if code and not self.invitation(code):
             return HTMLResponse(auth.PAGE.format("This invitation is not valid any more.<br>Это приглашение больше не действует."), 404,
                                 headers=CLOSED)  # fmt: skip
+        accept, here = request.headers.get("accept", ""), f"{self.url}/i/{code}" if code else self.url
+        if "text/markdown" in accept or "text/html" not in accept:
+            return self.for_agents(here if code else "")
         nonce = secrets.token_urlsafe(16)
         lang = setup_web.choose_language(request.headers.get("accept-language"))
         text = (Path(__file__).parent / "host_page.html").read_text("utf-8").replace("{{lang}}", lang).replace("{{kind}}", "public" if self.public else "invited")
         csp = f"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; base-uri 'none'; frame-ancestors 'none'"
-        text = text.replace("{{nonce}}", nonce).replace("{{address}}", f"{self.url}/mcp")
+        text = text.replace("{{nonce}}", nonce).replace("{{address}}", f"{self.url}/mcp").replace("{{here}}", here)
         text = text.replace("{{quoted}}", quote(f"{self.url}/mcp", safe=""))
         answer = HTMLResponse(text, headers=CLOSED | {"Content-Security-Policy": csp})
         if code:
             self.remember(answer, code)
         return answer
+
+    def for_agents(self, invitation: str) -> Response:
+        """The same page for a program: a browser always asks for HTML."""
+        text = (Path(__file__).parent / "host_agent.md").read_text("utf-8")
+        first = (f"- Open {invitation} in the user's own browser (`open`, `xdg-open` or `start`). It remembers the invitation, which the\n"
+                 "  login needs. The link is personal: give it to nobody.\n")  # fmt: skip
+        text = text.replace("{{invited}}", first if invitation else "").replace("{{address}}", f"{self.url}/mcp")
+        text = text.replace("{{host}}", urlsplit(self.url).hostname)
+        return Response(text, media_type="text/markdown", headers=CLOSED | {"Vary": "Accept"})
 
     async def words(self, request: Request) -> Response:
         """The pages that a directory asks for: help, privacy and terms."""
@@ -692,7 +711,9 @@ class House(auth.Door):
         body = dict(zip(parts[::2], parts[1::2], strict=True))[f"{name} {lang}"]
         nonce = secrets.token_urlsafe(16)
         known = {"nonce": nonce, "lang": lang, "other": "en" if lang == "ru" else "ru", "page": name, "address": f"{self.url}/mcp",
-                 "operator": config["operator"], "contact": config["contact"]} | TO[lang]  # fmt: skip
+                 "operator": config["operator"], "contact": config["contact"],
+                 "messages": str(config.get("most_messages", limits.MESSAGES)),
+                 "strangers": str(config.get("most_strangers", limits.STRANGERS))} | TO[lang]  # fmt: skip
         text = re.sub(r"\{\{(\w+)\}\}", lambda m: html.escape(known[m[1]]), head.replace("{{body}}", body))
         csp = f"default-src 'none'; style-src 'nonce-{nonce}'; base-uri 'none'; frame-ancestors 'none'"
         return HTMLResponse(text, headers={**CLOSED, "Cache-Control": "public, max-age=300", "Content-Security-Policy": csp})
@@ -836,9 +857,25 @@ def serve() -> None:
             locks.hold(lock)
         except BlockingIOError:
             raise SystemExit("`telex host serve` runs already") from None
+        sealed.KEY = key_of_house(server.STATE)
         house = House(config["host_url"], server.STATE)
         uvicorn.run(app_of(house), host="127.0.0.1", port=config.get("port", 8766), access_log=False,
                     timeout_graceful_shutdown=20)  # fmt: skip
+
+
+def key_of_house(state: Path) -> bytes:
+    """Kept apart from the logins it opens. Made once: a new one would log everybody out."""
+    path = Path(setup.config().get("key_file") or server.CONFIG.with_name("telex-host.key")).expanduser()
+    if path.exists():
+        key = path.read_text().strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", key):
+            raise SystemExit(f"{path} is not a key of `telex host`")
+        return bytes.fromhex(key)
+    if any((state / "people").glob("*/state/main.session")):
+        raise SystemExit(f"{path} is gone, and without it nobody's login opens: put it back from your copy")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write(path, secrets.token_hex(32) + "\n")
+    return bytes.fromhex(path.read_text().strip())
 
 
 # The commands of the owner of the house

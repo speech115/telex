@@ -14,17 +14,19 @@ import httpx2 as httpx
 import pytest
 import uvicorn
 from telethon import errors
+from telethon.crypto import AuthKey
 from telethon.tl import functions as f
 from telethon.tl import types as t
 from test_server import call, text
 from test_setup import Telegram
 
-from telex import auth, host, server, setup
+from telex import auth, host, limits, sealed, server, setup
 from telex import call as line
 
 if os.name == "nt":
     pytest.skip("`telex host` is for Linux and macOS", allow_module_level=True)
 
+BROWSER = {"accept": "text/html,*/*;q=0.8"}
 BACK = "https://claude.ai/api/mcp/auth_callback"
 ANNA = t.User(id=201, first_name="Анна", access_hash=1)
 BORIS = t.User(id=202, first_name="Борис", access_hash=2)
@@ -35,7 +37,10 @@ class Phone(Telegram):
     async def connect(self):
         self.there = True
         if not self.path.exists():
-            self.path.write_text(json.dumps({"id": self.world.me.id}))
+            session = sealed.at(self.path)
+            session.auth_key = AuthKey(data=self.world.me.id.to_bytes(8) * 32)
+            session.save()
+            session.close()
 
     async def get_me(self):
         if self.world.trouble:
@@ -60,6 +65,7 @@ async def house(socket_dir, monkeypatch):
     monkeypatch.setattr(server, "CONFIG", socket_dir / "telex.toml")
     monkeypatch.setattr(host, "PROGRAM", [sys.executable, str(Path(__file__).with_name("guest.py"))])
     monkeypatch.setattr(host, "LOOK", 0)
+    monkeypatch.setattr(sealed, "KEY", secrets.token_bytes(32))
     world = SimpleNamespace(scan=asyncio.Event(), locked=False, refuse=None, undone=0, me=ANNA, behind=0, trouble=False,
                             no_line=False, codes=0)  # fmt: skip
     monkeypatch.setattr(setup, "client", lambda path, keys, **_: Phone(world, path))
@@ -121,7 +127,7 @@ def link_of(name):
 async def join(house, who, name=None):
     house.world.me, house.world.scan = who, asyncio.Event()
     async with httpx.AsyncClient(base_url=house.url) as http:
-        assert (await http.get(link_of(name or who.first_name))).status_code == 200
+        assert (await http.get(link_of(name or who.first_name), headers=BROWSER)).status_code == 200
         page, client, verifier = await knock(http)
         assert "Telex" in (await http.get(page)).text
         house.world.scan.set()
@@ -142,6 +148,58 @@ async def test_two_people_scan_and_each_sees_only_their_own_telegram(house):
         assert not [f for f in (folder, *folder.rglob("*")) if f.stat().st_mode & 0o077]
 
 
+async def test_a_copied_folder_opens_no_login(house):
+    await join(house, ANNA)
+    raw = (house.state / "people/201/state/main.session").read_bytes()
+    assert ANNA.id.to_bytes(8) * 4 not in raw
+    assert not [f for f in house.state.rglob("*") if f.is_file() and sealed.KEY.hex().encode() in f.read_bytes()]
+
+
+async def test_the_key_of_the_house_is_made_once(house):
+    key = host.key_of_house(house.state)
+    path = house.state / "telex-host.key"
+    assert host.key_of_house(house.state) == key and len(key) == 32 and not path.stat().st_mode & 0o077
+    await join(house, ANNA)
+    path.unlink()
+    with pytest.raises(SystemExit, match="put it back"):
+        host.key_of_house(house.state)
+    path.write_text("x")
+    with pytest.raises(SystemExit, match="not a key"):
+        host.key_of_house(house.state)
+
+
+async def test_a_person_can_be_removed_when_the_key_is_lost(house, monkeypatch):
+    await join(house, ANNA)
+    person = house.house.people["201"]
+    await person.stop()
+    monkeypatch.setattr(setup, "client", lambda path, keys, **_: sealed.at(path))
+    monkeypatch.setattr(sealed, "KEY", secrets.token_bytes(32))
+    await house.house.remove("201", log_out=True)
+    assert not person.folder.exists()
+
+
+async def test_one_person_cannot_send_without_end(house):
+    server.CONFIG.write_text(server.CONFIG.read_text() + "most_messages = 2\n")
+    anna = await join(house, ANNA)
+    config = (house.state / "people/201/telex.toml").read_text()
+    assert "most_messages = 2\n" in config and f"most_strangers = {limits.STRANGERS}\n" in config
+    said = [await call(house.url, anna["access_token"], "send", chat="@masha", text=str(i)) for i in range(3)]
+    assert [x.is_error for x in said] == [False, False, True] and "allows 2 messages in 24 hours" in text(said[2])
+
+
+async def test_an_agent_reads_how_to_connect_itself(house):
+    link = house.url + link_of("Анна")
+    async with httpx.AsyncClient() as http:
+        for accept in ("*/*", "text/markdown, text/html, */*"):
+            said = await http.get(link, headers={"accept": accept})
+            assert said.headers["content-type"].startswith("text/markdown") and "set-cookie" not in said.headers
+            assert link in said.text and f"telex {house.url}/mcp" in said.text and "{{" not in said.text
+        page = await http.get(link, headers={"accept": "text/html,*/*"})
+        assert f"открой {link} через curl" in page.text and "{{" not in page.text
+        assert "xdg-open" not in (await http.get(house.url)).text
+        assert (await http.get(house.url + "/i/" + "x" * 22)).status_code == 404
+
+
 async def test_the_login_survives_a_restart_of_the_host(house):
     anna = await join(house, ANNA)
     await house.close()
@@ -160,7 +218,8 @@ async def test_a_telex_whose_host_was_killed_ends_too(house):
     await join(house, ANNA)
     await house.close()
     folder = house.state / "people/201"
-    env = os.environ | {"TELEX_STATE": str(folder / "state"), "TELEX_CONFIG": str(folder / "telex.toml")}
+    env = os.environ | {"TELEX_STATE": str(folder / "state"), "TELEX_CONFIG": str(folder / "telex.toml"),
+                        sealed.ENV: sealed.KEY.hex()}
     parent = await asyncio.create_subprocess_exec("sh", "-c", f"TELEX_HOST=$$ {' '.join(host.PROGRAM)} & echo $!; wait", env=env,
                                                   stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)  # fmt: skip
     guest = int(await parent.stdout.readline())
@@ -199,7 +258,7 @@ async def test_an_invitation_is_for_one_telegram(house):
     await join(house, ANNA)
     house.world.me, house.world.scan = EVE, asyncio.Event()
     async with httpx.AsyncClient(base_url=house.url) as http:
-        await http.get(link_of("Анна"))
+        await http.get(link_of("Анна"), headers=BROWSER)
         page, *_ = await knock(http)
         await http.get(page)
         house.world.scan.set()
@@ -230,7 +289,7 @@ async def test_two_accounts_at_once_cannot_share_an_invitation(house, monkeypatc
         pages = []
         for http, who in ((one, ANNA), (two, EVE)):
             house.world.me = who
-            await http.get(link_of("Анна"))
+            await http.get(link_of("Анна"), headers=BROWSER)
             pages.append((await knock(http))[0])
             await http.get(pages[-1])
         house.world.scan.set()
@@ -254,7 +313,7 @@ async def test_an_app_that_gave_its_access_back_gets_nothing_more(house):
 
 async def test_one_invitation_cannot_flood_phones_with_codes(house):
     async with httpx.AsyncClient(base_url=house.url, headers={"origin": house.url}) as http:
-        await http.get(link_of("Анна"))
+        await http.get(link_of("Анна"), headers=BROWSER)
         for _ in range(4):
             page, *_ = await knock(http)
             await http.get(page)
@@ -267,7 +326,7 @@ async def test_one_invitation_cannot_flood_phones_with_codes(house):
 async def test_a_login_that_goes_wrong_after_the_scan_is_closed_in_telegram(house):
     house.world.trouble = True
     async with httpx.AsyncClient(base_url=house.url) as http:
-        await http.get(link_of("Анна"))
+        await http.get(link_of("Анна"), headers=BROWSER)
         page, *_ = await knock(http)
         await http.get(page)
         house.world.scan.set()
@@ -285,7 +344,7 @@ async def test_a_telex_that_does_not_start_leaves_nobody_behind(house, monkeypat
     monkeypatch.setattr(host, "PROGRAM", ["false"])
     monkeypatch.setattr(host.Person, "ready", lambda self, _=0: asyncio.sleep(0.2, False))
     async with httpx.AsyncClient(base_url=house.url) as http:
-        await http.get(link_of("Анна"))
+        await http.get(link_of("Анна"), headers=BROWSER)
         page, *_ = await knock(http)
         await http.get(page)
         house.world.scan.set()
@@ -322,7 +381,7 @@ async def test_somebody_may_come_while_the_others_are_started(house):
 
 async def test_the_page_belongs_to_the_browser_that_opened_it(house):
     async with httpx.AsyncClient(base_url=house.url) as mine, httpx.AsyncClient(base_url=house.url) as other:
-        await mine.get(link_of("Анна"))
+        await mine.get(link_of("Анна"), headers=BROWSER)
         page, *_ = await knock(mine)
         assert (await other.get(page + "state")).status_code == 404  # nobody has opened it yet
         await mine.get(page)
@@ -356,7 +415,7 @@ async def test_gemini_is_let_in(house):
 async def test_the_next_app_needs_no_qr_code(house):
     house.world.scan = asyncio.Event()
     async with httpx.AsyncClient(base_url=house.url, headers={"origin": house.url}) as http:
-        await http.get(link_of("Анна"))
+        await http.get(link_of("Анна"), headers=BROWSER)
         page, *_ = await knock(http)
         await http.get(page)
         house.world.scan.set()
@@ -387,7 +446,7 @@ async def test_the_next_app_needs_no_qr_code(house):
 
 async def test_a_browser_is_not_known_any_more_once_the_person_has_left(house):
     async with httpx.AsyncClient(base_url=house.url, headers={"origin": house.url}) as http:
-        await http.get(link_of("Анна"))
+        await http.get(link_of("Анна"), headers=BROWSER)
         page, *_ = await knock(http)
         await http.get(page)
         house.world.scan.set()
@@ -486,7 +545,7 @@ async def test_whoever_was_removed_while_they_logged_in_stays_out(house, monkeyp
     welcomes, asked = house.house.welcomes, []
     monkeypatch.setattr(house.house, "welcomes", lambda *a: asked.append(1) or (len(asked) == 1 and welcomes(*a)))
     async with httpx.AsyncClient(base_url=house.url) as http:
-        await http.get(link_of("Анна"))
+        await http.get(link_of("Анна"), headers=BROWSER)
         page, *_ = await knock(http)
         await http.get(page)
         house.world.scan.set()
@@ -518,7 +577,7 @@ async def test_a_file_goes_to_its_own_telex(house):
 
 async def test_the_front_page_and_the_commands(house, capsys):
     async with httpx.AsyncClient(base_url=house.url) as http:
-        page = await http.get("/", headers={"accept-language": "ru"})
+        page = await http.get("/", headers={"accept-language": "ru", "accept": "text/html"})
         assert "connectorUrl=http%3A%2F%2F127.0.0.1%3A" in page.text and "{{" not in page.text
         assert f"{house.url}/mcp" in page.text and 'lang="ru"' in page.text
         assert (await http.get("/", headers={"host": "evil.example"})).status_code == 400
@@ -581,7 +640,7 @@ async def test_a_stranger_cannot_send_codes_to_phones(public):
 
 async def test_an_invited_person_of_a_public_host_may_use_a_phone_number(public):
     async with httpx.AsyncClient(base_url=public.url, headers={"origin": public.url}) as http:
-        await http.get(link_of("Анна"))
+        await http.get(link_of("Анна"), headers=BROWSER)
         page, *_ = await knock(http)
         await http.get(page)
         assert (await http.post(page + "use-phone", json={})).json()["step"] == "phone"
@@ -619,7 +678,7 @@ async def test_a_public_host_says_who_runs_it(public, monkeypatch):
                 page = await http.get(f"/{name}?lang={lang}")
                 assert page.status_code == 200 and "{{" not in page.text and "help@example.com" in page.text
                 assert "<b> & Co" not in page.text and f'lang="{lang}"' in page.text
-        assert 'class="public"' in (await http.get("/")).text
+        assert 'class="public"' in (await http.get("/", headers={"accept": "text/html"})).text
     server.CONFIG.write_text(server.CONFIG.read_text().replace("operator", "nobody"))
     with pytest.raises(SystemExit, match="operator"):
         host.serve()

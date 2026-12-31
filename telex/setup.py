@@ -17,7 +17,7 @@ from pathlib import Path
 import segno
 from telethon import TelegramClient, errors, functions, utils
 
-from . import api, locks, server, service, setup_web, skill, tg
+from . import api, locks, sealed, server, service, setup_web, skill, tg
 
 ENDED = {"done", "cancelled"}
 LINGER = 10
@@ -91,7 +91,7 @@ def drop(path: Path) -> None:
 
 
 def client(path: Path, keys: tuple[int, str], updates: bool = False) -> TelegramClient:
-    return TelegramClient(str(path), *keys, receive_updates=updates, flood_sleep_threshold=0, **tg.DEVICE)
+    return TelegramClient(sealed.at(path), *keys, receive_updates=updates, flood_sleep_threshold=0, **tg.DEVICE)
 
 
 def claim(alias: str, me: int) -> None:

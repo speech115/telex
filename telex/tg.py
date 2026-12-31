@@ -748,6 +748,7 @@ class Account(TelegramClient):
         self._activity = Broadcaster()
         self.crowds: set[int] = set()
         self.alias, self.log = alias, log
+        self.daily = None  # limits.Daily, for a person of `telex host`
         self.names: dict[int, tuple[str, str]] = {}
         self.former: dict[int, tuple[str, str]] = {}
         self.usernames: dict[int, str] = {}
@@ -791,6 +792,17 @@ class Account(TelegramClient):
         return wrap(parts) if wrap else parts
 
     async def _call(self, sender, request, ordered=False, flood_sleep_threshold=None):
+        if self.daily is None:
+            return await self._busily(sender, request, ordered, flood_sleep_threshold)
+        places = [p for r in (request if isinstance(request, list) else [request]) for p in await self.daily.take(self, r)]
+        try:
+            return await self._busily(sender, request, ordered, flood_sleep_threshold)
+        except errors.RPCError as e:
+            if abs(e.code or 500) < 500:  # Telegram said no; after its own trouble the message may be there
+                self.daily.give_back(places)
+            raise
+
+    async def _busily(self, sender, request, ordered, flood_sleep_threshold):
         if ERRAND.get() is Errand.BACKGROUND:
             return await self._patiently(sender, request, ordered, flood_sleep_threshold)
         self.busy += 1

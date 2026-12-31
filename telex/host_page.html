@@ -36,6 +36,11 @@ code { overflow-wrap: anywhere; }
     <p>Нажмите плюс → <b>Add custom MCP server</b>. Назовите Telex, вставьте адрес в <b>Server URL</b>, согласитесь с предупреждением и нажмите <b>Create as a plugin</b>, затем установите его.</p>
   </section>
   <section>
+    <h2>Claude Code, Codex и другие агенты</h2>
+    <button class="button" type="button" data-copy="Фраза скопирована" data-text="Подключи мне Telegram: открой {{here}} через curl и сделай, что там написано.">Скопировать фразу для агента</button>
+    <p>Вставьте её агенту на своём компьютере. Он всё добавит сам, а вы отсканируете QR-код, когда откроется страница входа.</p>
+  </section>
+  <section>
     <h2>Gemini</h2>
     <a class="button" target="_blank" rel="noopener" data-copy="Адрес скопирован" href="https://gemini.google.com/apps">Скопировать адрес и открыть Gemini</a>
     <p>В настройках откройте <b>Connected Apps</b>, вставьте адрес в <b>Add a custom app</b> и нажмите <b>Next</b>. Google пока включил это только в США и на английском.</p>
@@ -50,7 +55,7 @@ code { overflow-wrap: anywhere; }
   <p>Отсканируйте QR-код в Telegram: <b>Настройки → Устройства → Подключить устройство</b>. Если есть облачный пароль, введите его. Следующее приложение подключится уже без QR-кода. Затем спросите: «Кому я не ответил?»</p>
   <p class="small public">Вход, новые сообщения и те, что запросил ваш ИИ, хранятся на этом сервере, и его владелец технически может их открыть. Чтобы отключить Telex и всё удалить, завершите сеанс Telex в Telegram: Настройки → Устройства.</p>
   <p class="small public"><a href="/help?lang=ru">Помощь</a> · <a href="/privacy?lang=ru">Конфиденциальность</a> · <a href="/terms?lang=ru">Условия</a><br>Telex не связан с Telegram.</p>
-  <p class="small invited">Вход и копия переписки хранятся на этом сервере, и его владелец технически может их открыть. Чтобы отключить Telex и всё удалить, завершите сеанс Telex в Telegram: Настройки → Устройства.</p>
+  <p class="small invited">Вход (в зашифрованном виде) и копия переписки хранятся на этом сервере, и его владелец технически может их открыть. Чтобы отключить Telex и всё удалить, завершите сеанс Telex в Telegram: Настройки → Устройства.</p>
 </main>
 <main data-lang="en">
   <h1>Telegram for your AI</h1>
@@ -64,6 +69,11 @@ code { overflow-wrap: anywhere; }
     <h2>ChatGPT</h2>
     <a class="button" target="_blank" rel="noopener" data-copy="Address copied" href="https://chatgpt.com/plugins">Copy the address and open ChatGPT</a>
     <p>Press the plus → <b>Add custom MCP server</b>. Name it Telex, paste the address into <b>Server URL</b>, accept the warning and press <b>Create as a plugin</b>, then install it.</p>
+  </section>
+  <section>
+    <h2>Claude Code, Codex and other agents</h2>
+    <button class="button" type="button" data-copy="Copied" data-text="Connect my Telegram: fetch {{here}} with curl and do what it says.">Copy the words for your agent</button>
+    <p>Paste them to the agent on your computer. It adds everything itself; you scan the QR code when the login page opens.</p>
   </section>
   <section>
     <h2>Gemini</h2>
@@ -80,11 +90,11 @@ code { overflow-wrap: anywhere; }
   <p>Scan the QR code in Telegram: <b>Settings → Devices → Link Desktop Device</b>. Enter your cloud password if you have one. The next app connects without a QR code. Then ask: “Whom have I not answered?”</p>
   <p class="small public">The login, new messages and those your AI asked for are kept on this server, and its owner is technically able to open them. To disconnect Telex and delete everything, end the session Telex in Telegram: Settings → Devices.</p>
   <p class="small public"><a href="/help?lang=en">Help</a> · <a href="/privacy?lang=en">Privacy</a> · <a href="/terms?lang=en">Terms</a><br>Telex is not affiliated with Telegram.</p>
-  <p class="small invited">The login and a copy of your messages are kept on this server, and its owner is technically able to open them. To disconnect Telex and delete everything, end the session Telex in Telegram: Settings → Devices.</p>
+  <p class="small invited">The login (encrypted) and a copy of your messages are kept on this server, and its owner is technically able to open them. To disconnect Telex and delete everything, end the session Telex in Telegram: Settings → Devices.</p>
 </main>
 <script nonce="{{nonce}}">
 for (const button of document.querySelectorAll("[data-copy]")) button.addEventListener("click", () => {
-  navigator.clipboard.writeText("{{address}}").then(() => { button.textContent = button.dataset.copy + " ✓"; });
+  navigator.clipboard.writeText(button.dataset.text || "{{address}}").then(() => { button.textContent = button.dataset.copy + " ✓"; });
 });
 </script>
 </html>
