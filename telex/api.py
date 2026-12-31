@@ -50,7 +50,7 @@ HARMLESS = re.compile(
 
 
 class Refused(ValueError):
-    def __init__(self, text: str, untrusted: dict | None = None):
+    def __init__(self, text: str, untrusted: dict | list | None = None):
         super().__init__(text)
         self.untrusted = untrusted
 

@@ -46,7 +46,7 @@ async def awake(http: httpx.AsyncClient) -> bool:
 class Progress:
     def __init__(self, slot: int):
         self.slot = slot
-        self.last_done = None
+        self.last_done: int | None = None
         self.stage = "start"
         self.since = time.monotonic()
         self.counts = Counter()
@@ -136,6 +136,12 @@ async def transcribe(account: tg.Account, key: tuple[int, int], http: httpx.Asyn
     return False
 
 
+def stopped() -> bool:
+    """The task itself is told to end, and not only something that it waited for."""
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
+
+
 def trouble(e: BaseException) -> tuple[str, str]:
     """What the diary says of a recording that is tried again later."""
     match e:
@@ -147,7 +153,8 @@ def trouble(e: BaseException) -> tuple[str, str]:
             return "offline", type(e).__name__
         case asyncio.CancelledError():
             return "interrupted", ""
-    return "error", type(e).__name__
+        case _:
+            return "error", type(e).__name__
 
 
 def quiet_hour(now: datetime, hours: list[int] | None) -> bool:
@@ -185,7 +192,7 @@ async def catch_up(account: tg.Account, http: httpx.AsyncClient, limit: int = 20
                 heard = await transcribe(account, key, http, progress)
             except (*FLOODS, TimeoutError, httpx.HTTPError, ConnectionError, asyncio.CancelledError,
                     ValueError, AttributeError, TypeError, RuntimeError) as e:  # fmt: skip
-                if isinstance(e, asyncio.CancelledError) and asyncio.current_task().cancelling():
+                if isinstance(e, asyncio.CancelledError) and stopped():
                     raise
                 log.defer_voice(key, RETRY, e.seconds + 1 if isinstance(e, FLOODS) else 0)
                 progress.mark(*trouble(e))
@@ -205,7 +212,7 @@ async def catch_up(account: tg.Account, http: httpx.AsyncClient, limit: int = 20
                 group.create_task(lane(one))
     finally:
         tg.ERRAND.reset(token)
-    progress.last_done = max(p.last_done for p in (progress, *others))
+    progress.last_done = max((p.last_done for p in (progress, *others) if p.last_done), default=None)
     return done
 
 
@@ -219,7 +226,7 @@ async def worker(slot: int, account: tg.Account, http: httpx.AsyncClient, hours:
                 done = await catch_up(account, http, progress=progress, lanes=LANES if quiet else 1,
                                       since="" if quiet else (now - FRESH).isoformat())  # fmt: skip
             except asyncio.CancelledError:
-                if asyncio.current_task().cancelling():
+                if stopped():
                     raise
                 progress.mark("interrupted")
             except Exception as e:  # noqa: BLE001

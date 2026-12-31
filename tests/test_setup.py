@@ -145,7 +145,7 @@ async def test_the_login_hears_that_the_code_was_scanned(tmp_path, monkeypatch):
     async def connect(self): ...
     monkeypatch.setattr(server, "STATE", tmp_path)
     monkeypatch.setattr(server, "CONFIG", tmp_path / "telex.toml")
-    monkeypatch.setattr(setup.TelegramClient, "connect", connect)
+    monkeypatch.setattr(setup.tg.TelegramClient, "connect", connect)
     flow = setup.Flow("main")
     flow.keys = 17, HASH
     assert not (await flow.opened())._no_updates

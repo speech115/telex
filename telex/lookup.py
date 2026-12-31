@@ -2,6 +2,7 @@ import asyncio
 import json
 import time
 from pathlib import Path
+from typing import Any
 from weakref import WeakKeyDictionary
 
 from telethon.sessions import SQLiteSession, StringSession
@@ -27,7 +28,7 @@ class Pace:
 PACES: WeakKeyDictionary[tg.Account, Pace] = WeakKeyDictionary()  # its copies share one
 
 
-async def every_id(client, channel: int, top: int | None = None, at_least: int = 0) -> dict[int, object]:
+async def every_id(client, channel: int, top: int | None = None, at_least: int = 0) -> dict[int, Any]:
     peer = await client.get_input_entity(types.PeerChannel(channel))
     seen, last, total = {}, 0, None
     while page := await asked(client, peer, limit=100, offset_id=last):
@@ -57,7 +58,7 @@ async def asked(client, peer, **what):
     return await client.get_messages(peer, **what)
 
 
-async def renewed(client, channel: int, messages: dict[int, object], ids) -> dict[int, object]:
+async def renewed(client, channel: int, messages: dict[int, Any], ids) -> dict[int, Any]:
     peer, ids = await client.get_input_entity(types.PeerChannel(channel)), sorted(set(ids))
     for first in range(0, len(ids), 100):
         some = ids[first : first + 100]
@@ -65,7 +66,10 @@ async def renewed(client, channel: int, messages: dict[int, object], ids) -> dic
     return messages
 
 
-class Reader(tg.TelegramClient):
+class Reader(tg.Client):
+    pause: int
+    pages: Pace
+
     async def _call(self, sender, request, ordered=False, flood_sleep_threshold=None):
         """Waits as long as an hour, except to send: a copy has two ways, and may take the other."""
         while True:
@@ -77,7 +81,7 @@ class Reader(tg.TelegramClient):
                 await asyncio.sleep(e.seconds)
 
 
-def reader(account: tg.Account) -> tg.TelegramClient:
+def reader(account: tg.Account) -> Reader:
     key = StringSession(StringSession.save(account.session))
     client = Reader(
         key, account.api_id, account.api_hash, receive_updates=False, flood_sleep_threshold=60,
@@ -98,7 +102,7 @@ async def reach(client, *channels: int) -> None:
         await client.get_dialogs()
 
 
-def repeated(messages: dict[int, object], channel: int) -> dict[int, int]:
+def repeated(messages: dict[int, Any], channel: int) -> dict[int, int]:
     found = {}
     for i, m in messages.items():
         origin = m and m.fwd_from

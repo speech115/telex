@@ -4,6 +4,7 @@ import json
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from typing import Any
 
 from telethon.tl import types
 
@@ -44,7 +45,7 @@ def measure(photo) -> tuple:
     return max(sizes, key=lambda x: x[0] * x[1], default=())
 
 
-def things(value) -> list:
+def things(value) -> list[Any]:
     if isinstance(value, proof.FILES):
         return [value]
     if isinstance(value, list | tuple):

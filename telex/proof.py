@@ -1,6 +1,7 @@
 import functools
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from typing import Any
 
 from telethon.tl import TLObject, types
 
@@ -44,7 +45,7 @@ def fields(value, renditions: bool):
     return names
 
 
-def plain(value, *, renditions: bool = False):
+def plain(value, *, renditions: bool = False) -> Any:
     if isinstance(value, types.WebPage):
         return {"_": "WebPage", "url": value.url}
     if isinstance(value, TLObject) or hasattr(value, "to_dict"):
@@ -103,7 +104,7 @@ class Report:
         }  # fmt: skip
 
 
-def after_deletion(copy: dict[int, object], dest: int) -> str:
+def after_deletion(copy: dict[int, Any], dest: int) -> str:
     if dest in copy and copy[dest] is None:
         return "deleted, copy missing"
     message = copy.get(dest)
@@ -113,8 +114,8 @@ def after_deletion(copy: dict[int, object], dest: int) -> str:
 
 
 def audit(
-    source: dict[int, object],
-    copy: dict[int, object],
+    source: dict[int, Any],
+    copy: dict[int, Any],
     pairs: dict[int, int],
     *,
     top: int,
@@ -171,7 +172,7 @@ def audit(
     return report
 
 
-def members(messages: dict[int, object]) -> dict[int, list[int]]:
+def members(messages: dict[int, Any]) -> dict[int, list[int]]:
     albums = defaultdict(list)
     for i, m in sorted(messages.items()):
         if m and m.grouped_id:

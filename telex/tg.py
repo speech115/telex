@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 from enum import Enum
 from importlib.metadata import version
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from telethon import TelegramClient, errors, events, utils
 from telethon._updates import MessageBox
@@ -146,45 +146,45 @@ class News(MessageBox):
     """Telethon moves its place forward and only then looks at what it had missed, so it takes
     the corrections and deletions among it for old ones and drops them. Here they are kept."""
 
-    lost = staticmethod(lambda channel: None)
+    lost: Callable[[int], object] = staticmethod(lambda channel: None)
 
     KEPT = (types.UpdateEditMessage, types.UpdateDeleteMessages,
             types.UpdateEditChannelMessage, types.UpdateDeleteChannelMessages)  # fmt: skip
 
-    def kept(self, diff, result):
-        updates, *who = result
+    def kept(self, diff, result) -> tuple[list, list, list]:
+        updates, users, chats = result
         dropped = [u for u in getattr(diff, "other_updates", ()) if isinstance(u, self.KEPT)
                    and not any(u is x for x in updates)]  # fmt: skip
-        return [*updates, *dropped], *who
+        return [*updates, *dropped], users, chats
 
     def try_begin_get_diff(self, entry, reason):
         if isinstance(entry, int) and entry not in self.map:  # nothing to count from: Telethon lets it go in silence
             self.lost(entry)
         super().try_begin_get_diff(entry, reason)
 
-    def get_channel_difference(self, hashes):
+    def get_channel_difference(self, chat_hashes):
         known = set(self.map) if self.getting_diff_for else ()
-        asked = super().get_channel_difference(hashes)
+        asked = super().get_channel_difference(chat_hashes)
         for entry in known - self.map.keys() if known else ():
             self.lost(entry)
         return asked
 
-    def apply_difference(self, diff, hashes):
+    def apply_difference(self, diff, chat_hashes):
         if isinstance(diff, types.updates.DifferenceTooLong):
             self.lost(ALL_CHATS)
-        return self.kept(diff, super().apply_difference(diff, hashes))
+        return self.kept(diff, super().apply_difference(diff, chat_hashes))
 
-    def apply_channel_difference(self, request, diff, hashes):
+    def apply_channel_difference(self, request, diff, chat_hashes):
         if isinstance(diff, types.updates.ChannelDifferenceTooLong):
             self.lost(request.channel.channel_id)
-        return self.kept(diff, super().apply_channel_difference(request, diff, hashes))
+        return self.kept(diff, super().apply_channel_difference(request, diff, chat_hashes))
 
 
 PICKED: ContextVar[list | None] = ContextVar("picked", default=None)
 Errand = Enum("Errand", "UNKNOWN READ CHANGE BACKGROUND")
 ERRAND: ContextVar[Errand] = ContextVar("errand", default=Errand.UNKNOWN)
 HURRY: ContextVar[bool] = ContextVar("hurry", default=False)  # a pause Telegram asks for is told at once, not waited out
-VOICE_PARTS = ContextVar("voice_parts", default=None)
+VOICE_PARTS: ContextVar[Callable | None] = ContextVar("voice_parts", default=None)
 
 
 LONG = 50  # messages: a longer answer is made in a thread
@@ -407,7 +407,7 @@ class Log(Memory):
         self.changed.notify()
 
     def found_out(self, key: tuple[int, int]) -> None:
-        ids = self.db.execute("SELECT id FROM messages WHERE peer_id=? AND message_id=?", key).fetchone() or ()
+        ids = [i for i, in self.db.execute("SELECT id FROM messages WHERE peer_id=? AND message_id=?", key)]
         self.bump(ids, quiet=True)
         self.index(ids)
 
@@ -647,7 +647,7 @@ def places(since: str, until: str) -> tuple[int, int]:
 
 def millis(date: str | None) -> int:
     with contextlib.suppress(ValueError):
-        return int(moment(date).timestamp()) * 1000 if date else 0
+        return int(at.timestamp()) * 1000 if date and (at := moment(date)) else 0
     return 0
 
 
@@ -696,11 +696,34 @@ def recall(peer_id, from_id, payload, deleted, spoken, pictured=None) -> dict:
 
 
 # How it looks in Telegram under Settings > Devices; every client on this login must say it.
-DEVICE = {"device_model": "Telex", "system_version": {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux"),
+DEVICE: dict[str, Any] = {"device_model": "Telex", "system_version": {"darwin": "macOS", "win32": "Windows"}.get(sys.platform, "Linux"),
           "app_version": ".".join(version("telex").split(".")[:2])}
 
 
-class Account(TelegramClient):
+if TYPE_CHECKING:
+
+    class Client(TelegramClient):
+        """Telethon has no types, and what pyright guesses from its code is wrong for these."""
+
+        session: Any
+
+        def __call__(self, *args: Any, **how: Any) -> Any: ...
+        def _file_to_media(self, *args: Any, **how: Any) -> Any: ...
+        def disconnect(self, *args: Any, **how: Any) -> Any: ...
+        def download_media(self, *args: Any, **how: Any) -> Any: ...
+        def get_me(self, *args: Any, **how: Any) -> Any: ...
+        def get_messages(self, *args: Any, **how: Any) -> Any: ...
+else:
+    Client = TelegramClient
+
+
+def dressed(m: Any, client: Client, entities: dict) -> Any:
+    """Gives a bare message what Telethon gives to those that it brings itself: `chat_id`, `file`, `sender`."""
+    m._finish_init(client, entities, None)
+    return m
+
+
+class Account(Client):
     def __init__(self, alias, session, api_id, api_hash, log: Log, **extra):
         extra.setdefault("flood_sleep_threshold", 0)
         super().__init__(session, api_id, api_hash, catch_up=True, raise_last_call_error=True,
@@ -739,7 +762,7 @@ class Account(TelegramClient):
         self.add_event_handler(self._gone, events.MessageDeleted())
         self.add_event_handler(self._read, events.MessageRead(inbox=True))
         self.add_event_handler(self._read, events.MessageRead(inbox=False))
-        self.add_event_handler(self._pin, events.Raw(types.UpdateDialogPinned))
+        self.add_event_handler(self._pinned, events.Raw(types.UpdateDialogPinned))
         self.add_event_handler(self._flag, events.Raw(types.UpdateDialogUnreadMark))
         self.add_event_handler(self._changed, events.Raw(types.UpdateChannel))
 
@@ -768,12 +791,12 @@ class Account(TelegramClient):
             self.busy, self.quiet = self.busy - 1, time.monotonic()
 
     async def _patiently(self, sender, request, ordered, flood_sleep_threshold):
-        trail = WIRE.get()
+        trail, changed = WIRE.get(), CHANGED.get()
         trail = [] if trail is None else trail
         for r in request if isinstance(request, list) else [request]:
             what = api.name_of(type(r))
-            if CHANGED.get() is not None and not api.is_read(what) and not what.startswith(("upload.", "messages.uploadMedia")):
-                CHANGED.get().append(what)
+            if changed is not None and not api.is_read(what) and not what.startswith(("upload.", "messages.uploadMedia")):
+                changed.append(what)
         while True:
             started = time.perf_counter()
             try:
@@ -795,8 +818,8 @@ class Account(TelegramClient):
                     await asyncio.sleep(e.seconds if waits else 5)  # Telethon would call it done, with the news missing
                     continue
                 if not waits or e.seconds > PATIENCE or HURRY.get() or ERRAND.get() is Errand.BACKGROUND:
-                    if abs(e.code or 500) < 500 and CHANGED.get() and CHANGED.get()[-1] == api.name_of(type(request)):
-                        CHANGED.get().pop()
+                    if abs(e.code or 500) < 500 and changed and changed[-1] == api.name_of(type(request)):
+                        changed.pop()
                     raise
                 trail.append(("wait", e.seconds * 1000))
                 await asyncio.sleep(e.seconds)
@@ -901,7 +924,7 @@ class Account(TelegramClient):
     def _record_message(self, m, entities: dict) -> None:
         if not isinstance(m, types.Message | types.MessageService):
             return
-        m._finish_init(self, entities, None)
+        m = dressed(m, self, entities)
         if m.chat_id and m.chat_id != api.SERVICE_PEER:
             self._keep(m)
             if isinstance(m, types.Message):
@@ -917,10 +940,11 @@ class Account(TelegramClient):
                     peer_id = utils.get_peer(request.peer)
             if peer_id:
                 m = types.Message(
-                    id=result.id, peer_id=peer_id, message=request.message, date=result.date,
+                    id=result.id, message=request.message, date=result.date,
+                    peer_id=peer_id,  # pyright: ignore[reportArgumentType]
                     out=result.out, media=result.media, entities=result.entities,
                     reply_markup=request.reply_markup, ttl_period=result.ttl_period,
-                    reply_to=request.reply_to,
+                    reply_to=request.reply_to,  # pyright: ignore[reportArgumentType] - `view` reads the same fields of both
                 )
                 self._record_message(m, {})
             return
@@ -938,7 +962,7 @@ class Account(TelegramClient):
                               types.UpdateEditMessage, types.UpdateEditChannelMessage)):
                 self._record_message(u.message, entities)
                 if isinstance(u, types.UpdateNewChannelMessage):  # Telethon raises no event for what this session sent
-                    self.on_own(u.message.chat_id, u.message)
+                    self.on_own(getattr(u.message, "chat_id", None), u.message)
             elif isinstance(u, types.UpdateDeleteMessages):
                 self.gone(u.messages, None)
             elif isinstance(u, types.UpdateDeleteChannelMessages):
@@ -966,7 +990,7 @@ class Account(TelegramClient):
                 return True
         return False
 
-    async def _pin(self, event) -> None:
+    async def _pinned(self, event) -> None:
         if isinstance(event.peer, types.DialogPeer):
             change = self.pinned.add if event.pinned else self.pinned.discard
             change(utils.get_peer_id(event.peer.peer))
@@ -991,8 +1015,7 @@ class Account(TelegramClient):
     async def _served(self, event) -> None:
         """Calls, joins, pins: Telethon does not count them as messages, and without them the log has holes."""
         if isinstance(event.message, types.MessageService):
-            event.message._finish_init(self, event._entities, None)
-            self._keep(event.message)
+            self._keep(dressed(event.message, self, event._entities))
 
     def _lost(self, channel: int) -> None:
         chat = utils.get_peer_id(types.PeerChannel(channel)) if channel else ALL_CHATS
@@ -1310,7 +1333,7 @@ class Account(TelegramClient):
             if since and m.date < since:
                 return rows, False
             rows.append(m)
-            drained = found.index == len(found.buffer)
+            drained = found.index == len(found.buffer or ())
             if drained and len(rows) >= min(found.total, limit * 0.9):
                 break
         if not had and (how.get("offset_id") or how.get("offset_date") or how.get("min_id")):  # the total counts newer ones too

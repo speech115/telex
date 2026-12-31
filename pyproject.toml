@@ -52,11 +52,8 @@ max-statements = 60
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["E70", "E741", "B", "BLE", "SIM"]
 
-# A new module is checked from its first line. `exclude` is what does not pass yet: the list only gets shorter.
 [tool.pyright]
 include = ["telex"]
-exclude = ["telex/carry.py", "telex/cli.py", "telex/clone.py", "telex/history.py", "telex/instead.py", "telex/lookup.py", "telex/proof.py",
-           "telex/server.py", "telex/service.py", "telex/setup.py", "telex/tg.py", "telex/voice.py"]
 strict = ["telex/call.py", "telex/locks.py", "telex/setup_web.py", "telex/watch.py"]
 venvPath = "."
 venv = ".venv"

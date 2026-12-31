@@ -20,6 +20,7 @@ import time
 import tomllib
 import unicodedata
 import weakref
+from collections.abc import Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -31,7 +32,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.utilities.types import Image
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import AnyHttpUrl, Field
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse
 from telethon import errors
@@ -83,10 +84,10 @@ class Telex:
         self.jobs = {a.alias: clones.Jobs(a, STATE, turn, self.sole) for a in accounts}
         self.lanes: dict[str, history.Lane] = {}
         self.links: dict[str, tuple[float, Path, str]] = {}
-        self.no_news_up_to: dict[Reader, int] = {}
-        self.shown: dict[Reader, set] = collections.defaultdict(set)
-        self.sent: dict[Reader, set] = collections.defaultdict(set)
-        self.forwarded: dict[Reader, set] = collections.defaultdict(set)
+        self.no_news_up_to: dict[Reader | None, int] = {}
+        self.shown: dict[Reader | None, set] = collections.defaultdict(set)
+        self.sent: dict[Reader | None, set] = collections.defaultdict(set)
+        self.forwarded: dict[Reader | None, set] = collections.defaultdict(set)
         self.turns: _Locks = _Locks()
         self.ahead: dict[str, collections.deque] = collections.defaultdict(collections.deque)
         self.drafts = drafts.Drafts()
@@ -310,7 +311,7 @@ async def made(rows: list, fn, *args):
 
 
 def lay(account: tg.Account, rows: list[dict], chat_id: int = 0) -> dict:
-    ids: dict[str, dict] = collections.defaultdict(dict)
+    ids: dict[str | None, dict] = collections.defaultdict(dict)
     for row in rows:
         who = ids[row.get("from")].setdefault(row.get("from_id"), {"id": row.get("from_id")})
         who |= {"username": row["username"]} if row.get("username") else {}
@@ -478,7 +479,7 @@ def _fit(result: Any, most: int = MAX_CHARS) -> tuple[Any, str]:
     while keep > 1 and spare < 0:
         keep -= 1
         spare += len(_COMPACT(rows[keep])) + 1
-    short = {**result, key: rows[:keep]} if key else rows[:keep]
+    short = {**result, key: rows[:keep]} if isinstance(result, dict) else rows[:keep]
     if spare < 0:
         return _COMPACT(short)[:most], "cut mid-object"
     return short, f"first {keep} of {len(rows)} {key}; ask for the next page"
@@ -860,7 +861,7 @@ def register(server: MCPServer, app: Telex) -> None:  # noqa: C901, PLR0915 - ev
                 name = secrets.token_urlsafe(32)
                 token = app.link(tg.FILES / name, "upload")
                 return json.dumps({"put": f"{app.url}/f/{token}", "token": name})
-            shown, room = [], MAX_IMAGE
+            shown, room, mime = [], MAX_IMAGE, ""
             for path, name, mime in await app.fetched(chat, message_id, account, album, story_id):
                 token, size = app.link(path, name), path.stat().st_size
                 if mime.startswith("image/") and size <= room:
@@ -924,7 +925,7 @@ def register(server: MCPServer, app: Telex) -> None:  # noqa: C901, PLR0915 - ev
                 if not (when or comment_on):
                     ids = {m["id"] for m in rows}
                     app.saw(a.alias, here, ids, before or max(ids), sent=True)
-                    left = await app.drafts.sent(a, peer, text, rows[0].get("topic"))
+                    left = await app.drafts.sent(a, peer, text, rows[0].get("topic") or 0)
                     for m in sent_list:
                         if m.id > a.latest.get(here, (tg.EPOCH, 0))[1]:
                             a.latest[here] = (m.date, m.id, True)
@@ -1101,13 +1102,13 @@ def register(server: MCPServer, app: Telex) -> None:  # noqa: C901, PLR0915 - ev
                 raise api.Refused("a new clone needs `copy`: create a private channel for it")
             if here in known and there != known[here]:
                 raise api.Refused(f"this channel is cloned into {known[here]} already")
-            ids = [-1000000000000 - i for i in (here, there)]
-            if min(ids) <= 0:
+            original, twin = (-1000000000000 - i for i in (here, there))
+            if min(original, twin) <= 0:
                 raise api.Refused("only channels and supergroups can be cloned")
             if here == there:
                 raise api.Refused("a channel cannot be its own copy")
             audit(a.alias, "clone_run", {"source": here, "copy": there, "auto": auto, "comments": comments})
-            return out({"copy": there, "state": await work.start(*ids, limit, auto, comments)})
+            return out({"copy": there, "state": await work.start(original, twin, limit, auto, comments)})
 
     @server.custom_route("/f/{token}", methods=["GET", "PUT"], include_in_schema=False)
     async def transfer(request: Request):
@@ -1143,7 +1144,7 @@ def _trim_heap() -> None:
             ctypes.CDLL("ucrtbase")._heapmin()
 
 
-async def slim(accounts: list[tg.Account] = ()) -> None:
+async def slim(accounts: Sequence[tg.Account] = ()) -> None:
     await asyncio.sleep(300)
     gc.collect(2)
     gc.freeze()
@@ -1235,7 +1236,7 @@ def in_public(app: Telex, config: dict, url: str) -> None:
     server = local.Server(
         "Telex", instructions=INSTRUCTIONS, lifespan=lifespan_of(app, config, lambda: server, waker.run),
         auth_server_provider=owner, extensions=[waker],
-        auth=AuthSettings(issuer_url=url, resource_server_url=f"{url}/mcp",
+        auth=AuthSettings(issuer_url=AnyHttpUrl(url), resource_server_url=AnyHttpUrl(f"{url}/mcp"),
                           client_registration_options=ClientRegistrationOptions(enabled=True)),
     )  # fmt: skip
     server.state = STATE
@@ -1247,9 +1248,9 @@ def in_public(app: Telex, config: dict, url: str) -> None:
     http = server.streamable_http_app(stateless_http=True, transport_security=security)
 
     class Web(uvicorn.Server):
-        def handle_exit(self, *signal):
+        def handle_exit(self, sig, frame):
             news.LEAVING.set()
-            super().handle_exit(*signal)
+            super().handle_exit(sig, frame)
 
     web = Web(uvicorn.Config(
         http, host="127.0.0.1", port=config.get("port", 8766),

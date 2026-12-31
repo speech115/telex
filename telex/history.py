@@ -67,6 +67,7 @@ class Lane:
         return {p for p in there if a.names.get(p, ("",))[0] == tg.norm(rule)}
 
     async def choose(self) -> None:
+        assert self.rules is not None
         found = {rule: await self.named(rule) for rule in (*self.rules["keep"], *self.rules["skip"])}
         self.unknown = [r for r, chats in found.items() if not chats and r not in KINDS]
         self.chosen = set().union(*(found[r] for r in self.rules["keep"])) - set().union(*(found[r] for r in self.rules["skip"]))
@@ -172,7 +173,7 @@ class Lane:
             if self.log.top_span(chat) is None:
                 return
             for m in part:
-                m._finish_init(self.a, entities, None)
+                tg.dressed(m, self.a, entities)
             rows = [tg.brief(m) for m in part]
             self.log.page(chat, rows, part[-1].id, high)
             self.reached[chat], high = rows[-1]["date"], part[-1].id - 1
@@ -282,4 +283,4 @@ class Lane:
 
 
 def whose(a: tg.Account, peer) -> int:
-    return a._self_id if isinstance(peer, types.InputPeerSelf) else utils.get_peer_id(peer)
+    return a._self_id or 0 if isinstance(peer, types.InputPeerSelf) else utils.get_peer_id(peer)

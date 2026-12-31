@@ -57,19 +57,19 @@ def shown(message, lost: dict, link: str):
     message = copying.copy(message)
     if "preview" in lost and isinstance(message.media, types.MessageMediaWebPage):
         message.media = None
-    if "live" in lost:
+    elif "live" in lost:
         message.media = types.MessageMediaGeo(message.media.geo)
-    if "ticks" in lost:
+    elif "ticks" in lost:
         message.media = types.MessageMediaToDo(message.media.todo)
-    if "emoji" in lost:
-        message.entities = [e for e in message.entities or [] if not isinstance(e, types.MessageEntityCustomEmoji)] or None
-    if "voters" in lost:
+    elif "voters" in lost:
         message.media, message.media.poll = copying.copy(message.media), copying.copy(message.media.poll)
         message.media.poll.public_voters = None
-    if "sticker" in lost:
+    elif "sticker" in lost:
         message.media, document = copying.copy(message.media), copying.copy(message.media.document)
         document.attributes = [loose(a) for a in document.attributes]
         message.media.document = document
+    if "emoji" in lost:
+        message.entities = [e for e in message.entities or [] if not isinstance(e, types.MessageEntityCustomEmoji)] or None
     return message
 
 
@@ -95,7 +95,8 @@ def told(message, link: str, pictured: bool = True):
     who = " ".join(x for x in (getattr(who, "first_name", ""), getattr(who, "last_name", "")) if x)
     head = f"{SIGN} {who + ': ' if who and not hasattr(message, 'named') else ''}{what}, оригинал: {link}/{message.id}"
     body = "\n".join(x for x in facts(message.rich_message or media) if x).strip()
-    new, text, marks = copying.copy(message), head, [types.MessageEntityItalic(0, wide(head))]
+    new, text = copying.copy(message), head
+    marks: list[types.TypeMessageEntity] = [types.MessageEntityItalic(0, wide(head))]
     if body:
         marks.append(types.MessageEntityBlockquote(wide(text) + 1, wide(body)))
         text += f"\n{body}"
@@ -135,7 +136,7 @@ def facts(media) -> list[str]:
             return [f"{len(media.extended_media)} шт., {media.stars_amount} ⭐"]
         case types.MessageMediaPoll(poll=poll, results=results):
             votes = {r.option: r for r in results.results or []} if poll.closed else {}
-            rows = [(a.text.text, votes.get(a.option)) for a in poll.answers]
+            rows = [(a.text.text, votes.get(getattr(a, "option", b""))) for a in poll.answers]
             return [poll.question.text, *(
                 f"{'✓' if r and r.correct else '•'} {text}{f' — {r.voters}' if r and r.voters else ''}" for text, r in rows)]
         case types.MessageMediaToDo(todo=todo, completions=done):
@@ -152,7 +153,8 @@ def facts(media) -> list[str]:
             return [*(n for n in names if n), f"{d.mime_type}, {d.size} B"]
         case types.RichMessage():
             return [line for block in media.blocks for line in words(block).splitlines()]
-    return []
+        case _:
+            return []
 
 
 def words(node) -> str:

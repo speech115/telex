@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import segno
-from telethon import TelegramClient, errors, functions, utils
+from telethon import errors, functions, utils
 
 from . import api, locks, server, service, setup_web, skill, tg
 
@@ -67,7 +67,7 @@ def put(name: str, value) -> None:
     old = server.CONFIG.read_text() if server.CONFIG.exists() else ""
     line = f"{name} = {json.dumps(value)}\n"
     old += "\n" * (old[-1:] not in ("", "\n"))
-    top, table, rest = re.match(r"(.*?)(^\[|\Z)(.*)", old, re.DOTALL | re.MULTILINE).groups()
+    [(top, table, rest)] = re.findall(r"\A(.*?)(^\[|\Z)(.*)", old, re.DOTALL | re.MULTILINE)
     top, n = re.subn(rf"^{name}\s*=\s*(\[[^\]]*\]|.*)\n?", lambda _: line, top, count=1, flags=re.MULTILINE)
     text = (top if n else top + line) + table + rest
     if tomllib.loads(text).get(name) != value:
@@ -93,8 +93,8 @@ def drop(path: Path) -> None:
         path.with_name(path.name + end).unlink(missing_ok=True)
 
 
-def client(path: Path, keys: tuple[int, str], updates: bool = False) -> TelegramClient:
-    return TelegramClient(str(path), *keys, receive_updates=updates, flood_sleep_threshold=0, **tg.DEVICE)
+def client(path: Path, keys: tuple[int, str], updates: bool = False) -> tg.Client:
+    return tg.Client(str(path), *keys, receive_updates=updates, flood_sleep_threshold=0, **tg.DEVICE)
 
 
 def claim(alias: str, me: int) -> None:
@@ -112,13 +112,16 @@ def shown(path: Path) -> str:
 class Flow:
     def __init__(self, alias: str):
         known = config()
-        self.alias, self.error, self.user, self.hint = alias, None, None, None
+        self.alias, self.error, self.hint = alias, None, None
+        self.user: Any = None
         self.step: Step = "keys"
-        self.keys = (known["api_id"], known["api_hash"]) if "api_id" in known else None
+        self.keys: tuple[int, str] | None = (known["api_id"], known["api_hash"]) if "api_id" in known else None
         self.finished, self.turn = asyncio.Event(), asyncio.Lock()
         self.staged = server.STATE / f"{alias}.setup.session"
-        self.client, self.watcher, self.failure = None, None, None
-        self.qr, self.number, self.until = None, 0, 0.0
+        self.client: Any = None  # a `tg.Client` from `opened` to the end
+        self.watcher, self.failure = None, None
+        self.qr: Any = None
+        self.number, self.until = 0, 0.0
         self.phone, self.sent = "", ""
 
     async def start(self) -> None:
@@ -200,8 +203,9 @@ class Flow:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
 
-    async def opened(self) -> TelegramClient:
+    async def opened(self) -> tg.Client:
         if self.client is None:
+            assert self.keys
             drop(self.staged)
             self.client = client(self.staged, self.keys, updates=True)  # a scan of the QR code is an update
         if not self.client.is_connected():
@@ -266,6 +270,7 @@ class Flow:
             raise Wrong("telegram", detail=str(e)) from None
         await self.client.disconnect()
         self.client = None
+        assert self.keys
         drop(session(self.alias))
         self.staged.replace(session(self.alias))
         remember(self.alias, self.keys)
