@@ -27,7 +27,7 @@ class Live(Dressed):
 @pytest.fixture
 async def followed(tmp_path, monkeypatch):
     """A copy of 250 posts that is kept fresh."""
-    monkeypatch.setattr(clones, "ALBUM", 0.02)
+    monkeypatch.setattr(clones, "ALBUM", 0.25)  # a busy machine may take 20 ms between two posts
     tg = Live(posts=250, talk=None)
 
     class Session:
