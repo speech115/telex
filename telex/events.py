@@ -436,22 +436,24 @@ class Events(Extension):
         if held and id in self.subs and not (again and id in self.failed):  # several may have failed, or come through, side by side
             self.failed[id] = 1, time.time() + 2
         if not queue and len(rows) < PAGE:
-            self.move(id, {x: max(n, head.get(x, 0)) for x, n in at.items()})
+            self.move(id, {x: max(n, head.get(x, 0)) for x, n in at.items()}, all_seen=True)
 
-    def move(self, id: str, at: dict[str, int], passed: Set[tuple] = frozenset()) -> None:
-        """What came before the new place, but was changed and stands after it, stays owed unless it was `passed` or told."""
+    def move(self, id: str, at: dict[str, int], passed: Set[tuple] = frozenset(), *, all_seen: bool = False) -> None:
+        """What came before the new place, but was changed and stands after it, stays owed unless it was `passed` or told.
+
+        It runs after every event, so it looks only at the stretch it crosses; `all_seen` drops what the wish left out."""
         if not (sub := self.subs.get(id)):  # a refresh may have put a new one in its place
             return
-        was, told = sub["at"], self.told.get(id, {})
-        owed, still = set(map(tuple, sub.get("owed", []))), []
+        was, gone = sub["at"], passed | self.told.get(id, {}).keys()
         sub["at"] = was | {x: max(n, was.get(x, 0)) for x, n in at.items()}
+        owed = dict.fromkeys(map(tuple, sub.get("owed", [])))
         for a in self.accounts:
             place = sub["at"].get(a.alias, 0)
-            for chat, message, came in a.log.overtaken(place) if a.alias in at else ():
-                key = a.alias, chat, message
-                if key not in passed and key not in told and (key in owed or came > was.get(a.alias, place)):
-                    still.append(list(key))
-        sub["owed"] = still + [list(key) for key in owed if key[0] not in at]
+            if place > was.get(a.alias, place):
+                owed |= dict.fromkeys((a.alias, *key) for key in a.log.overtaken(was[a.alias], place))
+            if all_seen:
+                owed = {key: None for key in owed if key[0] != a.alias or a.log.stands_after(place, *key[1:])}
+        sub["owed"] = [list(key) for key in owed if key not in gone]
 
     async def deliver(self, id: str, event: dict) -> bool:
         """False: not yet, stay at this place."""

@@ -367,3 +367,32 @@ async def test_a_message_changed_while_it_is_told_is_not_told_again(world, monke
         return done
     monkeypatch.setattr(world.ev, "deliver", slowly)
     assert ids([*await world.round(), *await world.round()]) == [("main", 1), ("main", 2)]
+
+
+async def test_what_the_wish_leaves_out_is_not_owed_for_ever(world):
+    a, _ = world.accounts
+    await world.subscribe(chat_kind="person")
+    a.log.add([row(1, "первое"), row(2, "второе")], live=True)
+    a.log.add([row(1, "правка", edited=now(1000))], live=True)
+    await world.round()
+    await world.round()
+    assert not any(s["owed"] for s in world.ev.subs.values())
+
+
+async def test_moving_the_place_does_not_read_the_whole_backlog(world):
+    a, _ = world.accounts
+    a.log.add([row(i, f"n{i}") for i in range(1, 2001)], live=True)
+    a.log.add([row(1, "правка", edited=now(1000))], live=True)
+    places = [came for (came,) in a.log.db.execute("SELECT came FROM messages ORDER BY came LIMIT 5")]
+    work = 0
+
+    def count():
+        nonlocal work
+        work += 1
+    a.log.db.set_progress_handler(count, 1)
+    try:
+        assert a.log.overtaken(places[0] - 1, places[0]) == [(101, 1)]
+        assert a.log.overtaken(places[1], places[2]) == []
+    finally:
+        a.log.db.set_progress_handler(None, 1)
+    assert work < 200
