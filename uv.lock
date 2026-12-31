@@ -902,6 +902,7 @@ source = { editable = "." }
 dependencies = [
     { name = "cryptg", marker = "platform_machine == 'arm64' or (platform_machine != 'ARM64' and platform_machine != 'arm64' and sys_platform != 'darwin')" },
     { name = "cryptography", version = "48.0.1", source = { registry = "https://pypi.org/simple" }, marker = "platform_machine == 'x86_64' and sys_platform == 'darwin'" },
+    { name = "httpcore2" },
     { name = "httpx2" },
     { name = "mcp" },
     { name = "pyotp" },
@@ -921,6 +922,7 @@ dev = [
 requires-dist = [
     { name = "cryptg", marker = "platform_machine == 'arm64' or (platform_machine != 'ARM64' and platform_machine != 'arm64' and sys_platform != 'darwin')", specifier = ">=0.6,<1" },
     { name = "cryptography", marker = "platform_machine == 'x86_64' and sys_platform == 'darwin'", specifier = "<49" },
+    { name = "httpcore2", specifier = ">=2.10.0,<3" },
     { name = "httpx2", specifier = ">=2.10.0,<3" },
     { name = "mcp", specifier = ">=2.3.0,<3" },
     { name = "pyotp", specifier = ">=2.10.0,<3" },

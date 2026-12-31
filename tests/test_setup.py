@@ -145,7 +145,7 @@ async def test_the_login_hears_that_the_code_was_scanned(tmp_path, monkeypatch):
     async def connect(self): ...
     monkeypatch.setattr(server, "STATE", tmp_path)
     monkeypatch.setattr(server, "CONFIG", tmp_path / "telex.toml")
-    monkeypatch.setattr(setup.TelegramClient, "connect", connect)
+    monkeypatch.setattr(setup.tg.TelegramClient, "connect", connect)
     flow = setup.Flow("main")
     flow.keys = 17, HASH
     assert not (await flow.opened())._no_updates
@@ -296,7 +296,7 @@ def test_who_may_come_in_from_outside(world, monkeypatch, capsys):
     cli.remote("https://x.example/")
     assert setup.config()["public_url"] == "https://x.example" and "a long password" not in capsys.readouterr().out
     owner = auth.Owner("https://x.example", server.STATE)
-    code = auth.pyotp.TOTP(owner.owner["totp_secret"]).now()
+    code = auth.TOTP(owner.owner["totp_secret"]).now()
     assert not owner.check("another password", code) and owner.check("a long password", code)
 
 

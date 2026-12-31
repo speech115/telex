@@ -170,12 +170,12 @@ def test_recent_page_requires_a_known_top_for_partial_history(low, top, expected
     log.add([dict(chat_id=101, id=i, date=NOW.isoformat(), text="item") for i in range(41, 61)])
     if low is not None:
         log.span(101, low, 60)
-    rows, more = log.fresh_read(101, 20, 0, 0, 0, "", "", top)
+    page = log.fresh_read(101, 20, 0, 0, 0, "", "", top)
     if expected is None:
-        assert (rows, more) == (None, False)
+        assert page is None
     else:
-        assert [r["id"] for r in rows] == list(range(60, 40, -1))
-        assert more is expected
+        assert [r["id"] for r in page.rows] == list(range(60, 40, -1))
+        assert page.more is expected
 
 
 async def test_chats_asks_for_history_when_the_partial_page_is_short(ask):

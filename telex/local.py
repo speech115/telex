@@ -43,8 +43,8 @@ def note(state: Path, tool: str, started: float, error: str, trail: list) -> Non
 
 
 def kind(e: BaseException) -> str:
-    while isinstance(e, ToolError) and (e.__cause__ or e.__context__):
-        e = e.__cause__ or e.__context__
+    while isinstance(e, ToolError) and (cause := e.__cause__ or e.__context__):
+        e = cause
     return type(e).__name__
 
 
@@ -143,8 +143,7 @@ def lent(args: dict):
     paths, there = args.get("files"), []
     try:
         if isinstance(paths, list):
-            for path in paths:
-                there.append(upload(path))
+            there.extend(map(upload, paths))
             args = args | {"files": there}
         yield args
     finally:
@@ -240,6 +239,8 @@ async def answer(server: Server, app, words: list[str], folder: Path) -> bytes:
         case ["history", "check", *ids] if all(re.fullmatch(r"-?\d+", i) for i in ids):
             asked = {a: await lane.check(set(map(int, ids))) for a, lane in app.lanes.items() if lane.rules}
             return f"{json.dumps(asked, ensure_ascii=False)}\n".encode()
+        case _:
+            pass
     tool, args, to = meaning(words, folder)
     if to or (tool == "file" and "," in args.get("message_id", "")):
         return await saved(server, app, args, to, folder)
@@ -312,7 +313,7 @@ async def status(state: Path, app) -> dict:
 
 async def listen(server: Server, app) -> asyncio.Server:
     joint, password = Joint(), secrets.token_urlsafe(32) if WINDOWS else ""
-    changes = {t.name for t in await server.list_tools() if not t.annotations.read_only_hint}
+    changes = {t.name for t in await server.list_tools() if not (t.annotations and t.annotations.read_only_hint)}
 
     async def work(folder: str, words: list[str]) -> tuple[int, bytes]:
         try:

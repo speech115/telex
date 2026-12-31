@@ -1,6 +1,7 @@
 """The background service: launchd on a Mac, systemd on Linux, a program that starts with the login on Windows."""
 
 import contextlib
+import importlib
 import os
 import plistlib
 import shutil
@@ -8,8 +9,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 from . import call, locks
+
+on_windows: Any = subprocess  # its flags for a new process exist only there
 
 LABEL = "telex"
 WINDOWS = os.name == "nt"
@@ -122,7 +126,7 @@ def tended() -> None:
     while True:
         with log().open("ab") as out:
             done = subprocess.run([sys.executable, "-X", "utf8", "-m", "telex.call", "serve"], stdin=subprocess.DEVNULL,
-                                  stdout=out, stderr=out, creationflags=subprocess.CREATE_NO_WINDOW, check=False)  # fmt: skip
+                                  stdout=out, stderr=out, creationflags=on_windows.CREATE_NO_WINDOW, check=False)  # fmt: skip
         if done.returncode == 0:
             return
         time.sleep(PAUSE)
@@ -133,14 +137,14 @@ def windowless() -> list[str]:
 
 
 def begin_on_windows() -> None:
-    import winreg
+    winreg: Any = importlib.import_module("winreg")
 
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
         winreg.SetValueEx(key, "Telex", 0, winreg.REG_SZ, subprocess.list2cmdline(windowless()))
-    apart = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    apart = on_windows.DETACHED_PROCESS | on_windows.CREATE_NEW_PROCESS_GROUP
     none = subprocess.DEVNULL
     try:  # out of the job of the terminal, which may take everybody along when it closes
-        subprocess.Popen(windowless(), stdin=none, stdout=none, stderr=none, creationflags=apart | subprocess.CREATE_BREAKAWAY_FROM_JOB)
+        subprocess.Popen(windowless(), stdin=none, stdout=none, stderr=none, creationflags=apart | on_windows.CREATE_BREAKAWAY_FROM_JOB)
     except OSError:
         subprocess.Popen(windowless(), stdin=none, stdout=none, stderr=none, creationflags=apart)
 
@@ -185,7 +189,7 @@ def start() -> None:
 
 def forget() -> None:
     if WINDOWS:
-        import winreg
+        winreg: Any = importlib.import_module("winreg")
 
         with contextlib.suppress(FileNotFoundError), winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
             winreg.DeleteValue(key, "Telex")

@@ -1,11 +1,11 @@
-"""Tests for zero-poll Broadcaster across news.since(), events.Events.run(), Log.keep(), and history.Lane.turn()."""
+"""Tests for zero-poll Broadcaster across news.since(), events.Events.run(), and Log.keep()."""
 
 import asyncio
 import time
 
 from conftest import Fake
 
-from telex import events, history, news, tg
+from telex import events, news, tg
 
 
 async def test_broadcaster_zero_idle_wakeups_and_instant_notify(monkeypatch):
@@ -31,7 +31,7 @@ async def test_broadcaster_zero_idle_wakeups_and_instant_notify(monkeypatch):
     await prod
     assert len(told) == 1
     assert elapsed < 0.35
-    assert not any(s == news.STEP for s in sleeps), f"Polled with STEP sleeps: {sleeps}"
+    assert not sleeps
 
     # Broadcaster cancellation safety under many waiters
     b = a.log.changed
@@ -40,8 +40,7 @@ async def test_broadcaster_zero_idle_wakeups_and_instant_notify(monkeypatch):
     for w in waiters[:25]:
         w.cancel()
     b.notify()
-    await asyncio.gather(*waiters, return_exceptions=True)
-    assert b._waiting == 0
+    assert await asyncio.wait_for(asyncio.gather(*waiters[25:]), 1) == [b.gen] * 25
 
 
 async def test_events_run_and_history_turn_wake_immediately_without_polling(tmp_path, monkeypatch):
@@ -70,23 +69,6 @@ async def test_events_run_and_history_turn_wake_immediately_without_polling(tmp_
     finally:
         runner.cancel()
         await asyncio.gather(runner, return_exceptions=True)
-
-    # history.Lane.turn() wakes immediately when Account finishes busy work instead of waiting for a fixed poll
-    class OnlineFake(Fake):
-        online = True
-
-    oa = OnlineFake()
-    oa.busy = 1
-    oa.quiet = time.monotonic() - 10.0
-    lane = history.Lane(oa, {"keep": ["people"], "skip": [], "pace": 0.01})
-    turn_task = asyncio.create_task(lane.turn())
-    await asyncio.sleep(0.02)
-    assert not turn_task.done()
-    t1 = time.perf_counter()
-    oa.busy = 0
-    oa._activity.notify()
-    await asyncio.wait_for(turn_task, timeout=0.4)
-    assert time.perf_counter() - t1 < 0.2
 
 
 async def test_a_stream_of_messages_is_carried_to_the_file_together(tmp_path, monkeypatch):

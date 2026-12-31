@@ -37,7 +37,7 @@ class Telegram(Fake):
         self.tries += 1
         self.now_up += 1
         self.most_up = max(self.most_up, self.now_up)
-        await REST(0)
+        await REST(0.02)  # longer than it takes to read a piece
         self.now_up -= 1
         if troubles := self.troubles.get(r.file_part):
             raise troubles.pop(0)

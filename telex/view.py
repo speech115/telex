@@ -1,8 +1,10 @@
 import re
 from datetime import datetime
+from typing import Any
 
 from telethon import utils
-from telethon.tl import custom, types
+from telethon.tl import types
+from telethon.tl.custom.file import File
 from telethon.tl.tlobject import TLObject
 
 from .api import SERVICE_PEER
@@ -14,7 +16,9 @@ NOISE = {"access_hash", "file_reference", "photo", "photos", "document", "docume
 MARKS = {types.TextBold: "**", types.TextItalic: "*", types.TextFixed: "`", types.TextStrike: "~~"}
 
 
-def essence(obj):
+def essence(obj) -> Any:
+    if obj is None:
+        return None
     if isinstance(obj, types.TextWithEntities):
         return obj.text
     if isinstance(obj, types.PeerUser | types.PeerChat | types.PeerChannel | types.InputPeerUser
@@ -58,7 +62,7 @@ def sort(chat) -> str:
 
 def inside(obj) -> list[dict]:
     if isinstance(obj, types.Document | types.Photo):
-        file = custom.file.File(obj)
+        file = File(obj)
         size = {"size": file.size, "seconds": getattr(file, "duration", None)}
         return [{k: v for k, v in ({"type": file.mime_type, "name": file.name} | size).items() if v}]
     if isinstance(obj, TLObject):
@@ -78,7 +82,7 @@ def words(obj) -> str:
         said = words(obj.text)
         return obj.url if said in ("", obj.url) else f"[{said}]({obj.url})"
     if mark := MARKS.get(type(obj)):
-        said = words(obj.text)
+        said = words(getattr(obj, "text", None))
         return f"{mark}{said}{mark}" if said else ""
     if isinstance(obj, types.TextCustomEmoji):
         return obj.alt or ""
@@ -97,7 +101,7 @@ def words(obj) -> str:
         return f"```{obj.language or ''}\n{words(obj.text)}\n```"
     if isinstance(obj, types.PageBlockBlockquote | types.PageBlockPullquote
                   | types.PageBlockBlockquoteBlocks):  # fmt: skip
-        quoted = words(getattr(obj, "blocks", None) or obj.text)
+        quoted = words(obj.blocks if isinstance(obj, types.PageBlockBlockquoteBlocks) else obj.text)
         shown = [f"> {line}" for line in quoted.splitlines()]
         return "\n".join([*shown, *filter(None, [words(obj.caption)])])
     inner = [v for k, v in vars(obj).items() if k not in NOISE
@@ -134,67 +138,44 @@ def reactions(m) -> dict | None:
 
 
 def brief(m) -> dict:
-    if isinstance(m, types.Message):
-        sender, reply, media = m.sender, m.reply_to, m.media
-        file = m.file if media else None
-        action, what = m.action, kind(m)
-        rich, markup, views, forwards, replies, factcheck = (
-            m.rich_message, m.reply_markup, m.views, m.forwards, m.replies, m.factcheck
-        )
-    else:
-        sender, reply, media = getattr(m, "sender", None), getattr(m, "reply_to", None), m.media
-        file = getattr(m, "file", None) if media else None
-        action, what = getattr(m, "action", None), kind(m)
-        rich, markup = getattr(m, "rich_message", None), getattr(m, "reply_markup", None)
-        views, forwards = getattr(m, "views", None), getattr(m, "forwards", None)
-        replies, factcheck = getattr(m, "replies", None), getattr(m, "factcheck", None)
-    details = None
-    if media and what not in ("photo", "document", *KINDS):
-        is_poll = isinstance(media, types.MessageMediaPoll)
-        details = poll(media) if is_poll else essence(media)
-    entities = m.entities
-    emoji = (
-        {str(e.document_id): text for e, text in m.get_entities_text()
-         if isinstance(e, types.MessageEntityCustomEmoji)}
-        if entities and any(isinstance(e, types.MessageEntityCustomEmoji) for e in entities)
-        else None
-    )
-    topic = getattr(reply, "forum_topic", False) if reply else False
-    quoted = getattr(reply, "quote_text", None) if reply else None
-    reply_peer = getattr(reply, "reply_to_peer_id", None) if reply else None
-    elsewhere = getattr(reply_peer, "user_id", None) if reply_peer else None
+    sender, reply, action, rich = (getattr(m, name, None) for name in ("sender", "reply_to", "action", "rich_message"))
+    media, what, file = m.media, kind(m), getattr(m, "file", None) if m.media else None
+    plain = not media or what in ("photo", "document", *KINDS)
+    quoted, elsewhere = getattr(reply, "quote_text", None), getattr(reply, "reply_to_peer_id", None)
+    decorated = any(isinstance(e, types.MessageEntityCustomEmoji) for e in m.entities or ())
     row = {
         "chat_id": m.chat_id,
         "id": m.id,
         "date": m.date.isoformat(timespec="seconds"),
         "from_id": m.sender_id,
         "from": utils.get_display_name(sender) if sender else None,
-        "username": getattr(sender, "username", None) if sender else None,
+        "username": getattr(sender, "username", None),
         "text": body(m),
         "out": m.out,
         "edited": m.edit_date.isoformat(timespec="seconds") if m.edit_date else None,
-        "reply_to": getattr(reply, "reply_to_msg_id", None) if reply else None,
-        "reply_to_chat": essence(reply_peer) if reply_peer else None,
-        "quote": CLOSED if quoted and elsewhere == SERVICE_PEER else quoted,
-        "topic": (reply.reply_to_top_id or reply.reply_to_msg_id) if topic else None,
+        "reply_to": getattr(reply, "reply_to_msg_id", None),
+        "reply_to_chat": essence(elsewhere),
+        "quote": CLOSED if quoted and getattr(elsewhere, "user_id", None) == SERVICE_PEER else quoted,
+        "topic": (reply.reply_to_top_id or reply.reply_to_msg_id) if reply and getattr(reply, "forum_topic", False) else None,
         "forwarded": origin(m),
         "album": str(m.grouped_id) if m.grouped_id else None,
         "media": what,
         "file": {k: v for k, v in (("name", file.name), ("mime", file.mime_type),
                                    ("size", file.size), ("seconds", file.duration)) if v}
         if file else None,
-        "details": details,
-        "attached": inside(rich) if rich else [],
+        "details": None if plain else poll(media) if isinstance(media, types.MessageMediaPoll) else essence(media),
+        "attached": inside(rich),
         "not_played": what in ("voice", "video_note") and m.media_unread,
         "service": type(action).__name__.removeprefix("MessageAction") if action else None,
-        "about": essence(action) if action else None,
-        "buttons": [[button(b) for b in r.buttons] for r in getattr(markup, "rows", None) or ()] if markup else [],
+        "about": essence(action),
+        "buttons": [[button(b) for b in r.buttons] for r in getattr(getattr(m, "reply_markup", None), "rows", None) or ()],
         "reactions": reactions(m),
-        "views": views,
-        "forwards": forwards,
-        "comments": getattr(replies, "replies", None) if replies else None,
-        "custom_emoji": emoji,
-        "fact_check": essence(factcheck) if factcheck else None,
+        "views": getattr(m, "views", None),
+        "forwards": getattr(m, "forwards", None),
+        "comments": getattr(getattr(m, "replies", None), "replies", None),
+        "custom_emoji": {str(e.document_id): text for e, text in m.get_entities_text()
+                         if isinstance(e, types.MessageEntityCustomEmoji)} if decorated else None,
+        "fact_check": essence(getattr(m, "factcheck", None)),
     }  # fmt: skip
     return {k: v for k, v in row.items() if v not in (None, False, {}, [])}
 
@@ -225,27 +206,11 @@ SIGNALS = tuple(
          r"\b(password|token|api[ _-]?key|secret|session|credentials?)\b")),
     )
 )  # fmt: skip
-ALL_NEEDS = tuple(dict.fromkeys(word for _, needs, _ in SIGNALS for word in needs))
 
 
-def orders(text: str) -> list[str]:
+def orders(text: str | None) -> list[str]:
     if not text:
         return []
-    low = text.lower() if text.isascii() else text.replace("İ", "i").casefold().replace("ı", "i")
-    hit = False
-    for word in ALL_NEEDS:
-        if word in low:
-            hit = True
-            break
-    if not hit:
-        return []
-    found = set()
-    for name, needs, sign in SIGNALS:
-        if name in found:
-            continue
-        for word in needs:
-            if word in low:
-                if sign.search(text) or sign.search(low):  # casefold may make it longer
-                    found.add(name)
-                break
-    return sorted(found)
+    low = text.replace("İ", "i").casefold().replace("ı", "i")
+    return sorted({name for name, needs, sign in SIGNALS
+                   if any(word in low for word in needs) and (sign.search(text) or sign.search(low))})  # casefold may make it longer

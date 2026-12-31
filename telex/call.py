@@ -32,7 +32,7 @@ def exchange(words: list[str]) -> tuple[int, bytes, str]:
         return 3, b"Telex is not running. Start it: telex start. Never connected yet: telex setup\n", ""
     wire.sendall("\0".join([*first, os.getcwd(), *words]).encode("utf-8", "surrogateescape"))
     wire.shutdown(1)  # SHUT_WR
-    parts = []
+    parts: list[bytes] = []
     while part := wire.recv(1 << 20):
         parts.append(part)
     head, _, answer = b"".join(parts).partition(b"\n")
@@ -42,12 +42,21 @@ def exchange(words: list[str]) -> tuple[int, bytes, str]:
     return int(code), answer, receipt.decode()
 
 
+def filled(words: list[str]) -> list[str]:
+    """`text=-` takes the words from the standard input, and so does `run`."""
+    if words == ["run"]:
+        return ["run", sys.stdin.read()]
+    asks = [w.endswith("=-") and not w.startswith("to=") for w in words]
+    typed = sys.stdin.read() if any(asks) else ""
+    return [w[:-1] + typed if ask else w for w, ask in zip(words, asks)]
+
+
 def main() -> int:
     words = sys.argv[1:]
     if WINDOWS:
         for stream in (sys.stdin, sys.stdout, sys.stderr):
-            if hasattr(stream, "reconfigure"):
-                stream.reconfigure(encoding="utf-8")
+            if reconfigure := getattr(stream, "reconfigure", None):
+                reconfigure(encoding="utf-8")
     if words in (["--version"], ["version"]):
         from importlib.metadata import version
 
@@ -78,12 +87,7 @@ def main() -> int:
             return watch(words[1:], ask, STATE)
         except KeyboardInterrupt:
             return 130
-    if words == ["run"]:
-        words.append(sys.stdin.read())
-    elif any(w.endswith("=-") and not w.startswith("to=") for w in words):
-        typed = sys.stdin.read()
-        words = [w[:-1] + typed if w.endswith("=-") and not w.startswith("to=") else w
-                 for w in words]  # fmt: skip
+    words = filled(words)
     if any("\0" in w for w in words):
         code, answer, receipt = 2, b"a NUL character cannot be sent: nothing was done\n", ""
     else:
@@ -92,7 +96,7 @@ def main() -> int:
     stream.buffer.write(answer)
     stream.flush()
     if receipt:
-        try:
+        try:  # noqa: SIM105 - contextlib would make every start of the command slower
             ask(["--taken", receipt])
         except OSError:
             pass

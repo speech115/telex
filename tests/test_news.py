@@ -163,8 +163,7 @@ async def test_it_waits_for_silence_but_not_for_ever(two, monkeypatch, ahead):
         if i := next(incoming, None):
             two[0].log.add([row(i, "x")])
 
-    monkeypatch.setattr(news, "STEP", 0.08)
-    monkeypatch.setattr(news, "asyncio", SimpleNamespace(sleep=advance))
+    monkeypatch.setattr(news, "wait_any", lambda gens, left: advance(0.08))
     monkeypatch.setattr(news, "time", SimpleNamespace(monotonic=lambda: elapsed / 1000))
     monkeypatch.setattr(memory, "now_ms", lambda: start + elapsed)
     monkeypatch.setattr(news, "now_ms", memory.now_ms)

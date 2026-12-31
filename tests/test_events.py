@@ -212,7 +212,7 @@ async def test_an_address_that_does_not_answer_the_challenge_gets_nothing(world,
 @pytest.mark.parametrize("host", ["127.0.0.1", "10.0.0.1", "169.254.169.254", "100.100.1.1", "::1", "::ffff:10.0.0.1", "64:ff9b::a00:1"])
 def test_only_public_addresses(host):
     with pytest.raises(PermissionError):
-        events.public(host, 443)
+        events.public_addrs(host, 443)
 
 
 async def test_chatgpt_finds_the_events_over_http(world, monkeypatch):

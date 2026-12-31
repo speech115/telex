@@ -1,4 +1,4 @@
-"""Regression tests for off-loop fetch() ascending writes, sent_up() short reads & retry semaphore, and voice chunking."""
+"""Regression tests for off-loop fetch() writes, sent_up() short reads & retry semaphore, and voice chunking."""
 
 import asyncio
 import os
@@ -11,7 +11,7 @@ from telethon.tl import types as t
 from telex import tg
 
 
-async def test_fetch_writes_in_ascending_order_via_atomic_part_file(tmp_path, monkeypatch):
+async def test_fetch_writes_each_piece_to_its_place_via_atomic_part_file(tmp_path, monkeypatch):
     writes = []
     out = tmp_path / "dl.bin"
     payload = b"".join(bytes([i + 1]) * tg.PIECE for i in range(4))
@@ -67,7 +67,7 @@ async def test_fetch_writes_in_ascending_order_via_atomic_part_file(tmp_path, mo
     m.media = t.MessageMediaDocument(document=doc)
     await a.fetch(m, out)
     assert out.read_bytes() == payload
-    assert writes == sorted(writes) and len(writes) >= 4
+    assert sorted(writes) == [n * tg.PIECE for n in range(4)]
     assert not any(p.name.endswith(".part") for p in tmp_path.iterdir())
 
 

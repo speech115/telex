@@ -6,6 +6,7 @@ from telethon.tl import functions as f
 from telethon.tl import types as t
 
 from . import api
+from .tg import dressed
 from .view import brief, essence
 
 MOST = 100
@@ -25,8 +26,7 @@ async def named(a, peer, ids: list[int]) -> list:
 def as_message(a, chat: int, s):
     number, kind = utils.resolve_id(chat)
     m = t.Message(s.id, kind(number), s.date, s.caption or "", media=s.media, entities=s.entities)
-    m._finish_init(a, {}, None)
-    return m
+    return dressed(m, a, {})
 
 
 async def one(a, peer, id: int):

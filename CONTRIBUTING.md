@@ -3,6 +3,7 @@
 ```sh
 uv sync
 uv run ruff check .
+uvx pyright@1.1.414
 uv run pytest -q -n auto
 ```
 

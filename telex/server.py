@@ -14,12 +14,15 @@ import re
 import secrets
 import shutil
 import signal
+import sqlite3
 import sys
 import time
 import tomllib
 import unicodedata
 import weakref
+from collections.abc import Sequence
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any, NamedTuple
@@ -29,7 +32,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.utilities.types import Image
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import AnyHttpUrl, Field
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse
 from telethon import errors
@@ -81,10 +84,10 @@ class Telex:
         self.jobs = {a.alias: clones.Jobs(a, STATE, turn, self.sole) for a in accounts}
         self.lanes: dict[str, history.Lane] = {}
         self.links: dict[str, tuple[float, Path, str]] = {}
-        self.no_news_up_to: dict[Reader, int] = {}
-        self.shown: dict[Reader, set] = collections.defaultdict(set)
-        self.sent: dict[Reader, set] = collections.defaultdict(set)
-        self.forwarded: dict[Reader, set] = collections.defaultdict(set)
+        self.no_news_up_to: dict[Reader | None, int] = {}
+        self.shown: dict[Reader | None, set] = collections.defaultdict(set)
+        self.sent: dict[Reader | None, set] = collections.defaultdict(set)
+        self.forwarded: dict[Reader | None, set] = collections.defaultdict(set)
         self.turns: _Locks = _Locks()
         self.ahead: dict[str, collections.deque] = collections.defaultdict(collections.deque)
         self.drafts = drafts.Drafts()
@@ -158,11 +161,10 @@ class Telex:
         if size == limit or not more or not rows:
             return rows, more
         left, last = limit - len(rows), rows[-1]["id"]
-        if agrees and self.trusted_log(a, chat_id):
-            older, more = await a.log.apart(left, "fresh_read", chat_id, left, last, 0, 0, "", "", rows[0]["id"])
-            if older is not None:
-                a.log.mark_asked(older)
-                return rows + older, more
+        if (agrees and self.trusted_log(a, chat_id)
+                and (kept := await a.log.apart(left, "fresh_read", chat_id, left, last, 0, 0, "", "", rows[0]["id"]))):  # fmt: skip
+            a.log.mark_asked(kept.rows)
+            return rows + kept.rows, kept.more
         page, more = await a.page(peer, left, had=len(rows), offset_id=last)
         rows += [tg.brief(m) for m in page]
         a.record_top_page(chat_id, rows, more, asked=True)
@@ -214,7 +216,7 @@ class Telex:
             async with asyncio.TaskGroup() as group:
                 for m, path in zip(messages, paths, strict=True):
                     group.create_task(a.fetch(m, path))
-        except BaseException as e:
+        except BaseException as e:  # noqa: BLE001 - raised again below
             for path in paths:
                 path.unlink(missing_ok=True)
             raise (e.exceptions[0] if isinstance(e, BaseExceptionGroup) else e) from None
@@ -230,6 +232,58 @@ class Telex:
         token = secrets.token_urlsafe(32)
         self.links[token] = (now + 3600, path, name)
         return token
+
+
+@dataclass
+class Doubts:
+    """What the log found, and Telegram has to be asked about: it may have been edited or deleted since."""
+
+    app: Telex
+    a: tg.Account
+    asked: set[tuple[int, int]] = field(default_factory=set)
+    lost: set[tuple[int, int]] = field(default_factory=set)
+    unsure: set[tuple[int, int]] = field(default_factory=set)
+
+    def about(self, rows: list[dict]) -> dict[tuple[int, int], dict]:
+        doubt = {k: r for r in rows if not r.get("deleted") and (k := (r["chat_id"], r["id"])) not in self.asked}
+        trusted = {chat for chat in {chat for chat, _ in doubt} if self.app.trusted_log(self.a, chat)}
+        for key in self.a.log.covered([k for k in doubt if k[0] in trusted]):
+            del doubt[key]
+        return doubt
+
+    async def settle(self, doubt: dict[tuple[int, int], dict]) -> None:
+        self.lost |= await self.a.confirm(list(doubt.values()), unsure=self.unsure)
+        self.asked |= doubt.keys()
+
+    async def ahead(self, logged, limit: int) -> None:
+        """Asks beside the search, not after it. What fails here is asked again later, if it is still needed."""
+        doubt = self.about((await logged())[:limit])
+        chats, recent, now = len({chat for chat, _ in doubt}), self.app.ahead[self.a.alias], time.monotonic()
+        while recent and recent[0] < now - 60:
+            recent.popleft()
+        if doubt and chats <= AHEAD and len(recent) + chats <= AHEAD_A_MINUTE:
+            recent.extend([now] * chats)
+            with contextlib.suppress(errors.RPCError):
+                await self.settle(doubt)
+
+    def told(self, rows: dict[tuple[int, int], dict]) -> None:
+        for keys, why in ((self.lost, "Telegram no longer shows this chat"),
+                          (self.unsure, "Telegram asked for a pause, so it may be edited or deleted by now")):
+            for key in keys & rows.keys():
+                rows[key]["unconfirmed"] = f"from the log; {why}"
+
+
+async def asked_telegram(a: tg.Account, peer, limit: int, first, query: str, **how) -> tuple[dict[tuple[int, int], dict], bool]:
+    """What Telegram finds for any side of an OR, and whether there is more."""
+    if len(sides := OR.split(query)) > SIDES:
+        raise api.Refused(f"at most {SIDES} words with OR; with `local` as many as you like")
+    pages = await tg.together([a.page(peer, limit, first, search=side, **how) for side in sides])
+    live = [m for found, _ in pages for m in found if m]
+    for m in live:
+        if getattr(m, "chat", None):
+            a._learn(m.chat)
+    rows = {(m.chat_id, m.id): tg.brief(m) for m in live if m.chat_id != api.SERVICE_PEER and (not first or m.date >= first)}
+    return rows, any(left for _, left in pages)
 
 
 def stamp(moment) -> str:
@@ -257,82 +311,36 @@ async def made(rows: list, fn, *args):
 
 
 def lay(account: tg.Account, rows: list[dict], chat_id: int = 0) -> dict:
-    people: dict[str, dict] = {}
-    chat_ids: set[int] = {chat_id} if chat_id else set()
+    ids: dict[str | None, dict] = collections.defaultdict(dict)
     for row in rows:
-        cid = row["chat_id"]
-        if cid:
-            chat_ids.add(cid)
-        name, fid = row.get("from"), row.get("from_id")
-        known = people.setdefault(name, {}).setdefault(fid, {"id": fid})
-        if uname := row.get("username"):
-            known["username"] = uname
-    people = {name: next(iter(ids.values())) for name, ids in people.items() if name and len(ids) == 1}
-    chats = {}
-    for i in chat_ids:
-        chat = account.place(i)
-        if rup := account.read_up_to.get(i):
-            for who, n in rup.items():
-                chat[f"{who}_read_up_to"] = n
-        chats[i] = chat
-    single = len(chats) == 1
+        who = ids[row.get("from")].setdefault(row.get("from_id"), {"id": row.get("from_id")})
+        who |= {"username": row["username"]} if row.get("username") else {}
+    people = {name: next(iter(found.values())) for name, found in ids.items() if name and len(found) == 1}
+    chats = {i: account.place(i) | {f"{who}_read_up_to": n for who, n in account.read_up_to.get(i, {}).items()}
+             for i in {chat_id, *(row["chat_id"] for row in rows)} - {0, None}}  # fmt: skip
     slim = []
     for row in rows:
-        in_people = row.get("from") in people
-        item = {}
-        for k, v in row.items():
-            if v in (None, False, ""):
-                continue
-            if single and k == "chat_id":
-                continue
-            if in_people and k in ("from_id", "username"):
-                continue
-            item[k] = v
-        if not item.get("out"):
-            t1, t2, t3 = item.get("text"), item.get("transcript"), item.get("picture_text")
-            if t1 or t2 or t3:
-                joined = " ".join(x for x in (t1, t2, t3) if x)
-                if signs := signs_in(joined):
-                    item["suspicious"] = signs
+        told = {"chat_id"} if len(chats) == 1 else set()
+        told |= {"from_id", "username"} if row.get("from") in people else set()
+        item = {k: v for k, v in row.items() if v not in (None, False, "") and k not in told}
+        if not item.get("out") and (signs := signs_in(said_in(item))):
+            item["suspicious"] = signs
         slim.append(item)
-    if single:
+    if len(chats) == 1:
         [(only, facts)] = chats.items()
         return {"chat": {"id": only, **facts}, "people": people, "messages": slim}
     return {"chats": chats, "people": people, "messages": slim}
 
 
-def _bmp_bad_ranges() -> str:
-    """Build exact BMP character class ranges matching every code point seen() may alter."""
-    ranges: list[list[int]] = []
-    for cp in range(0x10000):
-        c = chr(cp)
-        if c == "\n" or c == "\u200d":
-            continue
-        if c.isprintable() and c not in "⟦⟧":
-            continue
-        if unicodedata.category(c) == "Co":
-            continue
-        if ranges and ranges[-1][1] + 1 == cp:
-            ranges[-1][1] = cp
-        else:
-            ranges.append([cp, cp])
-
-    def esc(n: int) -> str:
-        c = chr(n)
-        if c in "\\-[]^":
-            return "\\" + c
-        return c
-
-    return "".join(esc(lo) if lo == hi else f"{esc(lo)}-{esc(hi)}" for lo, hi in ranges)
+def said_in(row: dict) -> str:
+    return " ".join(filter(None, map(row.get, ("text", "transcript", "picture_text"))))
 
 
-_ASCII_CTRL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]+")
-UNUSUAL = re.compile("[" + _bmp_bad_ranges() + r"\U00010000-\U0001efff\U0001fb00-\U0010ffff]")
+# Letters that are always harmless, so that seen() is asked about the rest only.
+UNUSUAL = re.compile(r"[^\n -~\u00a1-\u00ac\u00ae-\u024f\u0400-\u052f\u4e00-\u9fff]")
 
 
 def _sanitize(text: str) -> str:
-    if text.isascii():
-        return _ASCII_CTRL.sub("", text)
     return UNUSUAL.sub(seen, text)
 
 
@@ -384,32 +392,17 @@ def seen(found: re.Match) -> str:
 
 
 def signs_in(text: str | None) -> list[str]:
-    if not text:
-        return []
-    clean = _sanitize(text)
-    if not clean.isascii():
-        clean = clean.replace("\u200d", "").replace(JOINER, "")
-    return view.orders(clean)
+    return view.orders(re.sub(f"[\u200d{JOINER}]", "", _sanitize(text))) if text else []
 
 
 def out(result: Any) -> str:
-    picked = tg.PICKED.get()
-    if local_call():
-        if picked:
-            result = result if isinstance(result, dict) else {"result": result}
-            result = {"several_chats_with_this_name": picked, **result}
-        text = _COMPACT(result)
-    else:
-        result, cut, encoded = _fit_encoded(result)
-        if cut:
-            result, encoded = {"truncated": cut, "result": result}, None
-        if picked:
-            result = result if isinstance(result, dict) else {"result": result}
-            result, encoded = {"several_chats_with_this_name": picked, **result}, None
-        text = encoded if encoded is not None else _COMPACT(result)
-    text = _sanitize(text)
+    result, cut = _fit(result)
+    if cut:
+        result = {"truncated": cut, "result": result}
+    if picked := tg.PICKED.get():
+        result = {"several_chats_with_this_name": picked} | (result if isinstance(result, dict) else {"result": result})
     nonce = secrets.token_hex(3)
-    return f"⟦{nonce}⟧{text}⟦/{nonce}⟧"
+    return f"⟦{nonce}⟧{_sanitize(_COMPACT(result))}⟦/{nonce}⟧"
 
 
 def event(a: tg.Account, row: dict) -> dict:
@@ -417,7 +410,7 @@ def event(a: tg.Account, row: dict) -> dict:
     nonce, whose = secrets.token_hex(3), a.place(row["chat_id"])
     said = {"chat": whose.get("name"), "from": row.get("from"), "text": row.get("text"),
             "transcript": row.get("transcript"), "picture_text": row.get("picture_text")}  # fmt: skip
-    signs = signs_in(" ".join(x for x in (row.get("text"), row.get("transcript"), row.get("picture_text")) if x))
+    signs = signs_in(said_in(row))
     long = [k for k, v in said.items() if v and len(v) > EVENT_CHARS]
     data = {"account": a.alias, "chat_id": row["chat_id"], "message_id": row["id"], "date": row["date"],
             "from_id": row.get("from_id"), "username": row.get("username"), "media": row.get("media"),
@@ -437,7 +430,6 @@ DELETE_METHODS = frozenset({
     "messages.deleteChatUser",
     "messages.deleteMessages",
 })
-NON_CHANNEL_DELETES = frozenset({"messages.deleteMessages"})
 MSG_ACTIONS = frozenset({"edit", "delete", "forward", "vote", "new_poll", "click", "pin", "rename", "add", "ban"})
 
 
@@ -473,33 +465,37 @@ def parts_of(text: str) -> list[str]:
     return parts
 
 
-def _fit_encoded(result: Any, most: int = 0) -> tuple[Any, str, str | None]:
-    if local_call():
-        return result, "", None
-    encoded = _COMPACT(result)
-    size, most = len(encoded), most or MAX_CHARS
-    if size <= most:
-        return result, "", encoded
-    lists = {"": result} if isinstance(result, list) else {}
-    if isinstance(result, dict):
-        lists = {k: v for k, v in result.items() if isinstance(v, list) and v}
+def _fit(result: Any, most: int = MAX_CHARS) -> tuple[Any, str]:
+    if local_call() or (size := len(encoded := _COMPACT(result))) <= most:
+        return result, ""
+    lists = {k: v for k, v in result.items() if isinstance(v, list) and v} if isinstance(result, dict) else {}
+    if isinstance(result, list):
+        lists = {"": result}
     if not lists:
-        return encoded[:most], "cut mid-object", None
+        return encoded[:most], "cut mid-object"
     key = max(lists, key=lambda k: len(_COMPACT(lists[k])))
     rows, spare = lists[key], most - size
     keep = len(rows)
     while keep > 1 and spare < 0:
         keep -= 1
         spare += len(_COMPACT(rows[keep])) + 1
-    short = rows[:keep] if not key else {**result, key: rows[:keep]}
+    short = {**result, key: rows[:keep]} if isinstance(result, dict) else rows[:keep]
     if spare < 0:
-        return _COMPACT(short)[:most], "cut mid-object", None
-    return short, f"first {keep} of {len(rows)} {key}; ask for the next page", None
+        return _COMPACT(short)[:most], "cut mid-object"
+    return short, f"first {keep} of {len(rows)} {key}; ask for the next page"
 
 
-def _fit(result: Any, most: int = 0) -> tuple[Any, str]:
-    short, cut, _ = _fit_encoded(result, most)
-    return short, cut
+@contextlib.contextmanager
+def in_doubt(forget):
+    """A change that broke off may have been made: what the log knows of the chat is not trusted any more."""
+    try:
+        yield
+    except api.Refused:
+        raise
+    except BaseException:
+        if tg.CHANGED.get():
+            forget()
+        raise
 
 
 @contextlib.asynccontextmanager
@@ -576,7 +572,7 @@ def audit(alias: str, action: str, args: Any) -> None:
         f.write(json.dumps(line, ensure_ascii=False, default=str) + "\n")
 
 
-def register(server: MCPServer, app: Telex) -> None:
+def register(server: MCPServer, app: Telex) -> None:  # noqa: C901, PLR0915 - every tool stands in it
     names = [a.alias for a in app.accounts]
     readers: set[str] = set()
     several_accounts = f"\naccount: {', '.join(names)}; {names[0]} if not named." if len(names) > 1 else ""
@@ -609,19 +605,17 @@ def register(server: MCPServer, app: Telex) -> None:
             async def recent(row):
                 top_id = (row.get("last") or {}).get("id") or a.latest.get(row["id"], (None, 0))[1]
                 want = min(few * 4, 100)
-                got = None
-                if app.trusted_log(a, row["id"]):
-                    got, _ = await a.log.aloof("fresh_read", row["id"], want, 0, 0, 0, "", "", top_id)
-                from_log = got is not None
-                if from_log:
+                trusted = app.trusted_log(a, row["id"])
+                if kept := trusted and await a.log.aloof("fresh_read", row["id"], want, 0, 0, 0, "", "", top_id):
+                    got = kept.rows
                     a.log.mark_asked(got)
                 else:
                     async with turn:
                         live_page, more_page = await a.page(row["id"], want)
                     got = [tg.brief(m) for m in live_page]
                     a.record_top_page(row["id"], got, more_page, asked=True)
-                shown = got if from_log else await a.log.aloof("voiced", got)
-                row |= {"messages": lay(a, folded(shown)[:few])["messages"]}
+                    got = await a.log.aloof("voiced", got)
+                row |= {"messages": lay(a, folded(got)[:few])["messages"]}
                 row |= {"seen": got[0]["id"]} if got else {}
                 row.pop("last", None)
 
@@ -695,13 +689,13 @@ def register(server: MCPServer, app: Telex) -> None:
                 doubt = app.unchecked(a, chat_id, rows if len(rows) >= limit else [], first)
                 found = (OLDER if len(rows) >= limit and not around_id else {}) | doubt | await made(rows, lay, a, rows)
                 return app.told(a.alias, now, await made(rows, out, found))
-            rows, more = None, False
+            kept = None
             if not live and not topic and (before_id or around_id or since or until) and app.trusted_log(a, chat_id):
                 top_id = a.latest.get(chat_id, (None, 0))[1]
-                rows, more = await a.log.apart(limit, "fresh_read", chat_id, limit, before_id, after_id, around_id,
-                                               stamp(first), stamp(end), top_id)  # fmt: skip
-            from_log = rows is not None
-            if from_log:
+                kept = await a.log.apart(limit, "fresh_read", chat_id, limit, before_id, after_id, around_id,
+                                         stamp(first), stamp(end), top_id)  # fmt: skip
+            if kept:
+                rows, more = kept
                 a.log.mark_asked(rows)
             else:
                 how = {"offset_id": before_id, "min_id": after_id, "reply_to": topic,
@@ -719,8 +713,8 @@ def register(server: MCPServer, app: Telex) -> None:
                     older, more = await a.page(peer, limit - len(newer), first, **how)
                     rows = [tg.brief(m) for m in (*reversed(newer), *older)]
                     a.log.add(rows, asked=True)
-            shown = rows if from_log else await a.log.apart(len(rows), "voiced", rows)
-            found = await made(rows, lay, a, shown, chat_id)
+                rows = await a.log.apart(len(rows), "voiced", rows)
+            found = await made(rows, lay, a, rows, chat_id)
             if rows and not (before_id or around_id or end or topic):
                 found = {"seen": rows[0]["id"]} | found
             if around_id and around_id not in {r["id"] for r in rows}:
@@ -730,7 +724,8 @@ def register(server: MCPServer, app: Telex) -> None:
             return app.told(a.alias, now, await made(rows, out, (OLDER if more and not around_id else {}) | found))
 
     @tool(READ)
-    async def search(query: str = "", chat: str = "", sender: str = "", since: str = "",
+    async def search(  # noqa: C901
+                     query: str = "", chat: str = "", sender: str = "", since: str = "",
                      until: str = "", kind: str = "", limit: int = 30,
                      local: bool = False, counts: bool = False, after: str | int = "", wait: int = 0, settle: int = 5,
                      account: str | None = None) -> str:  # fmt: skip
@@ -761,78 +756,31 @@ def register(server: MCPServer, app: Telex) -> None:
             first, end = tg.moment(since), tg.moment(until, end=True)
             if counts:
                 return out(await tally_search(a, chat_id, who, query, first, end, kind, min(limit, 200)))
-            live, more, limit = [], False, min(limit, 20_000 if local_call() else 200)
+            limit = min(limit, 20_000 if local_call() else 200)
             now = app.tops()
-            asked, lost, unsure, fresh_chats = set(), set(), set(), {}
+            doubts = Doubts(app, a)
 
             async def logged() -> list[dict]:
                 return await a.log.aloof("search", query, chat_id, limit + 1, who, *map(stamp, (first, end)), kind)
 
-            def doubted(rows: list[dict]) -> dict:
-                """Those of the log that Telegram has to be asked about."""
-                doubt = {}
-                for r in rows:
-                    cid = r["chat_id"]
-                    if r.get("deleted") or (k := (cid, r["id"])) in asked:
-                        continue
-                    if cid not in fresh_chats:
-                        fresh_chats[cid] = app.trusted_log(a, cid)
-                    doubt[k] = r
-                for key in a.log.covered([k for k in doubt if fresh_chats[k[0]]]):
-                    del doubt[key]
-                return doubt
-
-            async def ahead() -> None:
-                """Asks beside the search, not after it. What fails here is asked again below, if it is still needed."""
-                doubt = doubted((await logged())[:limit])
-                chats, recent, at = len({cid for cid, _ in doubt}), app.ahead[a.alias], time.monotonic()
-                while recent and recent[0] < at - 60:
-                    recent.popleft()
-                if doubt and chats <= AHEAD and len(recent) + chats <= AHEAD_A_MINUTE:
-                    recent.extend([at] * chats)
-                    with contextlib.suppress(errors.RPCError):
-                        lost.update(await a.confirm(list(doubt.values()), unsure=unsure))
-                        asked.update(doubt)
-
+            fresh, more = {}, False
             if not local and (peer or (query.strip() and not author)):  # Telegram finds a sender only in one chat
-                if len(sides := OR.split(query)) > SIDES:
-                    raise api.Refused(f"at most {SIDES} words with OR; with `local` as many as you like")
-                *pages, _ = await tg.together([*(
-                    a.page(peer, limit, first, search=side, from_user=author,
-                           offset_date=before(end), filter=tg.FILTERS.get(kind))
-                    for side in sides), ahead()])  # fmt: skip
-                for found, left in pages:
-                    live, more = [*live, *found], more or left
-            fresh = {(m.chat_id, m.id): tg.brief(m) for m in live
-                     if m and m.chat_id != api.SERVICE_PEER and (not first or m.date >= first)}  # fmt: skip
-            for m in live:
-                if getattr(m, "chat", None):
-                    a._learn(m.chat)
-            asked |= fresh.keys()
-            lost -= fresh.keys()
-            unsure -= fresh.keys()
-            fresh_chats.clear()  # the news may have broken off meanwhile
+                (fresh, more), _ = await tg.together([
+                    asked_telegram(a, peer, limit, first, query, from_user=author, offset_date=before(end), filter=tg.FILTERS.get(kind)),
+                    doubts.ahead(logged, limit)])  # fmt: skip
+            doubts.lost.difference_update(fresh)
+            doubts.unsure.difference_update(fresh)
+            doubts.asked |= fresh.keys()
             while True:
-                rows = dict(fresh)
-                for row in await logged():
-                    rows.setdefault((row["chat_id"], row["id"]), row)
+                rows = {(row["chat_id"], row["id"]): row for row in await logged()} | fresh
                 newest = sorted(rows.values(), key=lambda r: r["date"], reverse=True)
-                if local:
+                if local or not (doubt := doubts.about(newest[:limit])):
                     break
-                doubt = doubted(newest[:limit])
-                if not doubt:
-                    break
-                asked |= doubt.keys()
-                lost |= await a.confirm(list(doubt.values()), unsure=unsure)
-            for key in lost & rows.keys():
-                rows[key]["unconfirmed"] = "from the log; Telegram no longer shows this chat"
-            for key in unsure & rows.keys():
-                rows[key]["unconfirmed"] = "from the log; Telegram asked for a pause, so it may be edited or deleted by now"
+                await doubts.settle(doubt)
+            doubts.told(rows)
             newest, longer = newest[:limit], len(newest) > limit
-            if fresh:
-                need_voice = [r for r in newest if (r["chat_id"], r["id"]) in fresh]
-                if need_voice:
-                    await a.log.apart(len(need_voice), "voiced", need_voice)
+            if need_voice := [r for r in newest if (r["chat_id"], r["id"]) in fresh]:
+                await a.log.apart(len(need_voice), "voiced", need_voice)
             found = await made(newest, lay, a, newest)
             if not local_call():
                 [excerpt(row, query) for row in found["messages"]]
@@ -913,7 +861,7 @@ def register(server: MCPServer, app: Telex) -> None:
                 name = secrets.token_urlsafe(32)
                 token = app.link(tg.FILES / name, "upload")
                 return json.dumps({"put": f"{app.url}/f/{token}", "token": name})
-            shown, room = [], MAX_IMAGE
+            shown, room, mime = [], MAX_IMAGE, ""
             for path, name, mime in await app.fetched(chat, message_id, account, album, story_id):
                 token, size = app.link(path, name), path.stat().st_size
                 if mime.startswith("image/") and size <= room:
@@ -966,24 +914,18 @@ def register(server: MCPServer, app: Telex) -> None:
                 if not comment_on:
                     await app.unchanged(a, peer, here, seen)
                 before = app.tops()[a.alias].get(here)
-                try:
+                with in_doubt(lambda: comment_on or a.log.invalidate(here)):
                     if media:
-                        sent = await a.send_file(
-                            peer, media if len(media) > 1 else media[0], caption=text, **common
-                        )
+                        sent = await a.send_file(peer, media if len(media) > 1 else media[0], caption=text, **common)
                     else:
                         sent = await a.send_message(peer, text, **common)
-                except BaseException:
-                    if not comment_on and tg.CHANGED.get():
-                        a.log.invalidate(here)
-                    raise
                 sent_list = sent if isinstance(sent, list) else [sent]
                 rows = [tg.brief(m) for m in sent_list]
                 left = ""
                 if not (when or comment_on):
                     ids = {m["id"] for m in rows}
                     app.saw(a.alias, here, ids, before or max(ids), sent=True)
-                    left = await app.drafts.sent(a, peer, text, rows[0].get("topic"))
+                    left = await app.drafts.sent(a, peer, text, rows[0].get("topic") or 0)
                     for m in sent_list:
                         if m.id > a.latest.get(here, (tg.EPOCH, 0))[1]:
                             a.latest[here] = (m.date, m.id, True)
@@ -1070,23 +1012,17 @@ def register(server: MCPServer, app: Telex) -> None:
         async with telling(write=True):
             a = app.account(account)
             audit(a.alias, action, args)
-            targets: set[int] = set()
-            if action in MSG_ACTIONS:
-                for key in ("chat", "to"):
-                    if key in args and (cid := await resolve_chat_id(a, args[key])) is not None:
-                        targets.add(cid)
-            try:
+            named = [args[key] for key in ("chat", "to") if key in args] if action in MSG_ACTIONS else []
+            targets = {await resolve_chat_id(a, raw) for raw in named} - {None}
+
+            def forget() -> None:
+                for chat in targets:
+                    a.log.invalidate(chat)
+                if not targets and action in ("delete", "ban"):
+                    a.log.invalidate(non_channels=True)
+
+            with in_doubt(forget):
                 done = await acts.act(a, action, args)
-            except api.Refused:
-                raise
-            except BaseException:
-                if tg.CHANGED.get():
-                    if targets:
-                        for cid in targets:
-                            a.log.invalidate(cid)
-                    elif action in ("delete", "ban"):
-                        a.log.invalidate(non_channels=True)
-                raise
             if token := get_access_token():
                 for m in done.get("sent") or [] if isinstance(done, dict) else []:
                     app.forwarded[Reader(token.token, a.alias, m["chat_id"])].add(m["id"])
@@ -1112,34 +1048,20 @@ def register(server: MCPServer, app: Telex) -> None:
             a = app.account(account)
             args = args or {}
             audit(a.alias, method, args)
-            target: int | None = None
-            if method == "messages.deleteChatUser":
-                target = await resolve_chat_id(a, args.get("chat_id"), basic_group=True)
-            elif method in DELETE_METHODS or method == "messages.sendMessage":
-                raw_target = args.get("peer") if "peer" in args else args.get("channel")
-                target = await resolve_chat_id(a, raw_target)
-            try:
+            named = args.get("chat_id") if method == "messages.deleteChatUser" else args.get("peer", args.get("channel"))
+            touches = method in DELETE_METHODS or method == "messages.sendMessage"
+            target = await resolve_chat_id(a, named, basic_group=method == "messages.deleteChatUser") if touches else None
+
+            def forget() -> None:
+                if touches:
+                    a.log.invalidate(target, non_channels=target is None and method == "messages.deleteMessages")
+
+            with in_doubt(forget):
                 res = await a.invoke(method, args, write=True)
-            except BaseException:
-                if tg.CHANGED.get() and (method in DELETE_METHODS or method == "messages.sendMessage"):
-                    if target is not None:
-                        a.log.invalidate(target)
-                    elif method in NON_CHANNEL_DELETES:
-                        a.log.invalidate(non_channels=True)
-                    else:
-                        a.log.invalidate()
-                raise
             if method == "messages.deleteMessages" and isinstance(args.get("id"), list):
-                ids = [int(i) for i in args["id"] if isinstance(i, int) or str(i).isdigit()]
-                if ids:
-                    a.gone(ids, None)
+                a.gone([int(i) for i in args["id"] if isinstance(i, int) or str(i).isdigit()], None)
             elif method in DELETE_METHODS:
-                if target is not None:
-                    a.log.invalidate(target)
-                elif method in NON_CHANNEL_DELETES:
-                    a.log.invalidate(non_channels=True)
-                else:
-                    a.log.invalidate()
+                forget()
             return out(res)
 
     async def copies(a: tg.Account) -> list[dict]:
@@ -1180,13 +1102,13 @@ def register(server: MCPServer, app: Telex) -> None:
                 raise api.Refused("a new clone needs `copy`: create a private channel for it")
             if here in known and there != known[here]:
                 raise api.Refused(f"this channel is cloned into {known[here]} already")
-            ids = [-1000000000000 - i for i in (here, there)]
-            if min(ids) <= 0:
+            original, twin = (-1000000000000 - i for i in (here, there))
+            if min(original, twin) <= 0:
                 raise api.Refused("only channels and supergroups can be cloned")
             if here == there:
                 raise api.Refused("a channel cannot be its own copy")
             audit(a.alias, "clone_run", {"source": here, "copy": there, "auto": auto, "comments": comments})
-            return out({"copy": there, "state": await work.start(*ids, limit, auto, comments)})
+            return out({"copy": there, "state": await work.start(original, twin, limit, auto, comments)})
 
     @server.custom_route("/f/{token}", methods=["GET", "PUT"], include_in_schema=False)
     async def transfer(request: Request):
@@ -1222,7 +1144,7 @@ def _trim_heap() -> None:
             ctypes.CDLL("ucrtbase")._heapmin()
 
 
-async def slim(accounts: list[tg.Account] = ()) -> None:
+async def slim(accounts: Sequence[tg.Account] = ()) -> None:
     await asyncio.sleep(300)
     gc.collect(2)
     gc.freeze()
@@ -1230,11 +1152,8 @@ async def slim(accounts: list[tg.Account] = ()) -> None:
     gc.set_threshold(50_000, g1, g2)
     while True:
         for a in accounts:
-            if hasattr(a.log, "shrink"):
-                a.log.shrink()
-            else:
-                with contextlib.suppress(Exception):
-                    a.log.db.execute("PRAGMA shrink_memory")
+            with contextlib.suppress(sqlite3.Error):
+                a.log.db.execute("PRAGMA shrink_memory")
         gc.collect()
         _trim_heap()
         await asyncio.sleep(1200)
@@ -1317,7 +1236,7 @@ def in_public(app: Telex, config: dict, url: str) -> None:
     server = local.Server(
         "Telex", instructions=INSTRUCTIONS, lifespan=lifespan_of(app, config, lambda: server, waker.run),
         auth_server_provider=owner, extensions=[waker],
-        auth=AuthSettings(issuer_url=url, resource_server_url=f"{url}/mcp",
+        auth=AuthSettings(issuer_url=AnyHttpUrl(url), resource_server_url=AnyHttpUrl(f"{url}/mcp"),
                           client_registration_options=ClientRegistrationOptions(enabled=True)),
     )  # fmt: skip
     server.state = STATE
@@ -1329,9 +1248,9 @@ def in_public(app: Telex, config: dict, url: str) -> None:
     http = server.streamable_http_app(stateless_http=True, transport_security=security)
 
     class Web(uvicorn.Server):
-        def handle_exit(self, *signal):
+        def handle_exit(self, sig, frame):
             news.LEAVING.set()
-            super().handle_exit(*signal)
+            super().handle_exit(sig, frame)
 
     web = Web(uvicorn.Config(
         http, host="127.0.0.1", port=config.get("port", 8766),

@@ -67,6 +67,7 @@ class Lane:
         return {p for p in there if a.names.get(p, ("",))[0] == tg.norm(rule)}
 
     async def choose(self) -> None:
+        assert self.rules is not None
         found = {rule: await self.named(rule) for rule in (*self.rules["keep"], *self.rules["skip"])}
         self.unknown = [r for r, chats in found.items() if not chats and r not in KINDS]
         self.chosen = set().union(*(found[r] for r in self.rules["keep"])) - set().union(*(found[r] for r in self.rules["skip"]))
@@ -111,22 +112,15 @@ class Lane:
         if not holes:
             return None
         chat = max(holes, key=lambda p: (holes[p].between_known, self.reached.get(p, "9999"), self.a.latest.get(p, (tg.EPOCH,))[0]))
-        return chat, *holes[chat]
+        return chat, holes[chat][0], holes[chat][1]
 
     async def turn(self) -> None:
-        activity = getattr(self.a, "_activity", None)
-        real_loop = getattr(asyncio, "wait", None) is not None
         while True:
             now = time.monotonic()
             wait = max(self.next_at - now, QUIET - (now - self.a.quiet))
             if wait <= 0 and not self.a.busy and self.a.online:
                 break
-            if real_loop and activity is not None and (self.a.busy or not self.a.online):
-                await activity.wait(activity.gen, timeout=max(wait, 0.25))
-            elif real_loop:
-                await asyncio.sleep(max(wait, 0.05))
-            else:
-                await asyncio.sleep(0.05)
+            await asyncio.sleep(max(wait, 0.05) if self.a.online else 1)
         self.next_at = time.monotonic() + self.pace
 
     def _ease(self) -> None:
@@ -179,7 +173,7 @@ class Lane:
             if self.log.top_span(chat) is None:
                 return
             for m in part:
-                m._finish_init(self.a, entities, None)
+                tg.dressed(m, self.a, entities)
             rows = [tg.brief(m) for m in part]
             self.log.page(chat, rows, part[-1].id, high)
             self.reached[chat], high = rows[-1]["date"], part[-1].id - 1
@@ -289,4 +283,4 @@ class Lane:
 
 
 def whose(a: tg.Account, peer) -> int:
-    return a._self_id if isinstance(peer, types.InputPeerSelf) else utils.get_peer_id(peer)
+    return a._self_id or 0 if isinstance(peer, types.InputPeerSelf) else utils.get_peer_id(peer)
