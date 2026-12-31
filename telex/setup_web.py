@@ -60,6 +60,22 @@ def choose_language(accept_language: str | None) -> str:
     return "ru" if min(ranked)[2].startswith("ru") else "en"
 
 
+def page(view: dict[str, Any], accept_language: str | None) -> tuple[str, str]:
+    """The login page that shows `view`, and the Content-Security-Policy to send with it."""
+    nonce = secrets.token_urlsafe(16)
+    values = {
+        "nonce": nonce,
+        "lang": choose_language(accept_language),
+        "state": json.dumps(view, ensure_ascii=False).replace("<", "\\u003c"),
+    }
+    csp = (
+        f"default-src 'none'; script-src 'nonce-{nonce}'; "
+        f"style-src 'nonce-{nonce}'; img-src data:; connect-src 'self'; "
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
+    return PLACEHOLDER.sub(lambda match: values[match[1]], _template()), csp
+
+
 @dataclass
 class Site:
     flow: Flow
@@ -115,18 +131,8 @@ class Site:
         return JSONResponse(self.flow.view(), OUTCOMES[outcome])
 
     def _page(self, request: Request) -> Response:
-        nonce = secrets.token_urlsafe(16)
-        values = {
-            "nonce": nonce,
-            "lang": choose_language(request.headers.get("accept-language")),
-            "state": json.dumps(self.flow.view(), ensure_ascii=False).replace("<", "\\u003c"),
-        }
-        csp = (
-            f"default-src 'none'; script-src 'nonce-{nonce}'; "
-            f"style-src 'nonce-{nonce}'; img-src data:; connect-src 'self'; "
-            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-        )
-        return HTMLResponse(PLACEHOLDER.sub(lambda match: values[match[1]], _template()), headers={"Content-Security-Policy": csp})
+        html, csp = page(self.flow.view(), request.headers.get("accept-language"))
+        return HTMLResponse(html, headers={"Content-Security-Policy": csp})
 
 
 @contextlib.asynccontextmanager

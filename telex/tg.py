@@ -741,6 +741,7 @@ class Account(Client):
         self.busy, self.quiet = 0, 0.0
         self.crowds: set[int] = set()
         self.alias, self.log = alias, log
+        self.daily: Any = None  # limits.Daily, for a person of `telex host`
         self.names: dict[int, tuple[str, str]] = {}
         self.former: dict[int, tuple[str, str]] = {}
         self.usernames: dict[int, str] = {}
@@ -782,6 +783,26 @@ class Account(Client):
         return wrap(parts) if wrap else parts
 
     async def _call(self, sender, request, ordered=False, flood_sleep_threshold=None):
+        if self.daily is None:
+            return await self._busily(sender, request, ordered, flood_sleep_threshold)
+        places = []
+        try:
+            for r in request if isinstance(request, list) else [request]:
+                places += await self.daily.take(self, r)
+        except BaseException:  # nothing of a batch is sent when one part has no place
+            self.daily.give_back(places)
+            raise
+        try:
+            result = await self._busily(sender, request, ordered, flood_sleep_threshold)
+            for r in result if isinstance(result, list) else [result]:
+                self.daily.not_met(places, [m.user_id for m in getattr(r, "missing_invitees", None) or ()])
+            return result
+        except errors.RPCError as e:
+            if abs(e.code or 500) < 500:  # Telegram said no; after its own trouble the message may be there
+                self.daily.give_back(places)
+            raise
+
+    async def _busily(self, sender, request, ordered, flood_sleep_threshold):
         if ERRAND.get() is Errand.BACKGROUND:
             return await self._patiently(sender, request, ordered, flood_sleep_threshold)
         self.busy += 1

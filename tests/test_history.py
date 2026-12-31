@@ -332,7 +332,7 @@ async def test_which_chats(keep, skip, chosen):
 def test_the_settings_are_read_with_care():
     assert history.rules({}, "main") == history.USUAL
     own = {"history": {"pace": 2, "work": {"keep": ["folder X"]}, "spare": False}}
-    assert history.rules(own, "main")["pace"] == 2 and history.rules(own, "work") == {"keep": ["folder X"], "skip": [], "pace": 2}
+    assert history.rules(own, "main")["pace"] == 2 and history.rules(own, "work") == {"keep": ["folder X"], "skip": [], "pace": 2, "most_mb": 0}
     assert history.rules(own, "spare") is None and history.rules({"history": False}, "main") is None
     with pytest.raises(SystemExit, match="kep"):
         history.rules({"history": {"kep": []}}, "main")
@@ -486,3 +486,16 @@ async def test_a_look_at_the_settings_while_the_lists_begin_anew_hides_nothing(m
     a.log.add([tg.brief(a.shown(101, 17))], live=True)
     await settled(work)
     assert set(a.log.within(101, 0, 99)) == a.chats[101]
+
+
+async def test_the_past_stops_at_the_size_that_the_settings_allow(tmp_path):
+    world = World(tg.Log(tmp_path / "main.db"), {101: list(range(1, 900))})
+    work = lane(world, most_mb=1)
+    await work.choose()
+    assert await work.step()
+    world.log.db.execute("CREATE TABLE much(x)")
+    world.log.db.execute("INSERT INTO much VALUES(zeroblob(2000000))")
+    world.log.db.commit()
+    world.log.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    pages = world.pages
+    assert not await work.step() and "1 MB" in work.state and world.pages == pages

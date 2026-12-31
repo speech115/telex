@@ -19,6 +19,7 @@ channels, and groups that are public or have more than 1000 members are left out
 keep = ["people", "groups", "folder Work", "@some_channel"]  # also: bots, crowds, channels, a name, an id
 skip = ["Family chat"]
 pace = 1.0            # seconds between two pages; it only ever gets slower
+most_mb = 0           # stop when the file of messages is this big; 0: no limit
 
 [history.work]        # one account; `work = false` under [history] switches it off there
 keep = ["people"]

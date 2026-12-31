@@ -6,7 +6,7 @@
    starts with a failing test. Over a ceiling of the linter: split the function, do not raise the ceiling. A closed set of
    values is a `Literal` or a union, read with `match`, so that pyright finds the case nobody thought of.
 3. Everything has to work on macOS, Linux and Windows: no `fcntl`, Unix sockets or signals outside `locks.py`, `local.py`,
-   `call.py` and `service.py`.
+   `call.py`, `service.py` and `host.py`.
 4. The name is Telex: the package, the command, the paths and the texts.
 5. Work on a branch, one change in one pull request to `main`. Release only when the owner asks. See CONTRIBUTING.md for
    the map of the code.

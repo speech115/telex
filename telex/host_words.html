@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="{{lang}}">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Telex</title>
+<style nonce="{{nonce}}">
+:root { color-scheme: light dark; --accent: light-dark(#1c6fb0, #72bdf5); }
+body { font: 17px/1.6 system-ui, sans-serif; max-width: 640px; margin: 0 auto; padding: 32px 20px 64px; }
+h1 { font-size: 30px; line-height: 1.2; margin: 32px 0 12px; text-wrap: balance; }
+h2 { font-size: 20px; margin: 32px 0 8px; }
+li { margin: 6px 0; }
+a { color: var(--accent); }
+code { overflow-wrap: anywhere; }
+nav { display: flex; flex-wrap: wrap; gap: 4px 20px; font-size: 15px; }
+nav a:last-child { margin-left: auto; }
+</style>
+<nav><a href="/">Telex</a><a href="/help?lang={{lang}}">{{to_help}}</a><a href="/privacy?lang={{lang}}">{{to_privacy}}</a><a href="/terms?lang={{lang}}">{{to_terms}}</a><a href="/{{page}}?lang={{other}}">{{to_other}}</a></nav>
+<main>
+{{body}}
+</main>
+</html>
+<!-- help en -->
+<h1>How Telex works</h1>
+<p>Telex lets your AI assistant search your Telegram, read the chats you ask about and answer for you. It is an independent program and is not made by or affiliated with Telegram.</p>
+<h2>Connect</h2>
+<ol>
+  <li>Add Telex in your assistant, or connect it by its address: <code>{{address}}</code></li>
+  <li>A login page opens. On your phone open Telegram → <b>Settings → Devices → Link Desktop Device</b> and scan the QR code.</li>
+  <li>If your account has a cloud password, enter it on the same page. Never type it into a chat with an assistant.</li>
+</ol>
+<p>The next assistant you connect from the same browser needs no QR code.</p>
+<h2>What to ask</h2>
+<ul>
+  <li>“Whom have I not answered in Telegram?”</li>
+  <li>“Find the message where we agreed on the delivery date, and quote it.”</li>
+  <li>“Sum up what was said in the team chat today.”</li>
+  <li>“Draft an answer to Anna in Telegram, but do not send it.”</li>
+</ul>
+<h2>What it can do</h2>
+<p>Read: list chats, read and search messages, open attachments, look up a chat or a person, see drafts. Change: send a message, save a draft, edit a message you sent, react, mark a chat as read. It cannot delete messages, leave or manage groups, or change your account. To keep spam out, in 24 hours each person may send {{messages}} messages and write first to {{strangers}} new people or groups. Your assistant decides whether to ask you before a change; look at its settings.</p>
+<h2>Disconnect</h2>
+<p>In Telegram open <b>Settings → Devices</b> and end the session <b>Telex</b>. Access ends at once, and the server deletes your data within minutes. Removing Telex from the assistant alone does not end that session.</p>
+<h2>If something does not work</h2>
+<ul>
+  <li><b>The page says the link has expired.</b> Go back to the assistant and press Connect again.</li>
+  <li><b>You opened the page on your phone.</b> Open it on a computer: the QR code has to be scanned by the phone.</li>
+  <li><b>The assistant asks to connect again.</b> The Telegram session was ended. Connect and scan the code once more.</li>
+  <li><b>Telegram asks to wait.</b> It limits how often an account may ask. Try again after the time it names.</li>
+</ul>
+<p>Questions and security reports: {{contact}}</p>
+<!-- help ru -->
+<h1>Как работает Telex</h1>
+<p>С Telex ваш ИИ-помощник может искать в вашем Telegram, читать чаты, о которых вы спросили, и отвечать за вас. Это независимая программа, она не связана с Telegram.</p>
+<h2>Как подключить</h2>
+<ol>
+  <li>Добавьте Telex в своём помощнике или подключите по адресу: <code>{{address}}</code></li>
+  <li>Откроется страница входа. На телефоне откройте Telegram → <b>Настройки → Устройства → Подключить устройство</b> и отсканируйте QR-код.</li>
+  <li>Если у вас есть облачный пароль, введите его на этой же странице. Никогда не пишите его в чат с помощником.</li>
+</ol>
+<p>Следующий помощник из того же браузера подключится без QR-кода.</p>
+<h2>О чём спросить</h2>
+<ul>
+  <li>«Кому я не ответил в Telegram?»</li>
+  <li>«Найди сообщение, где мы договорились о дате доставки, и процитируй его».</li>
+  <li>«Коротко расскажи, что сегодня обсуждали в рабочем чате».</li>
+  <li>«Подготовь черновик ответа Анне в Telegram, но не отправляй».</li>
+</ul>
+<h2>Что умеет Telex</h2>
+<p>Читать: показывать чаты, читать и искать сообщения, открывать вложения, находить сведения о чате или человеке, видеть черновики. Менять: отправлять сообщения, сохранять черновики, исправлять ваши сообщения, ставить реакции, отмечать чат прочитанным. Удалять сообщения, выходить из групп, управлять ими и менять ваш аккаунт Telex не может. Чтобы не было спама, за 24 часа каждый может отправить не больше {{messages}} сообщений и первым написать не больше чем в {{strangers}} новых чатов. Спрашивать ли вас перед изменением, решает сам помощник: посмотрите его настройки.</p>
+<h2>Как отключить</h2>
+<p>В Telegram откройте <b>Настройки → Устройства</b> и завершите сеанс <b>Telex</b>. Доступ прекратится сразу, а сервер за несколько минут удалит ваши данные. Если убрать Telex только в помощнике, сеанс останется.</p>
+<h2>Если не работает</h2>
+<ul>
+  <li><b>Страница пишет, что ссылка устарела.</b> Вернитесь в помощник и нажмите «Подключить» ещё раз.</li>
+  <li><b>Страница открылась на телефоне.</b> Откройте её на компьютере: QR-код нужно сканировать телефоном.</li>
+  <li><b>Помощник просит подключиться заново.</b> Сеанс Telegram завершён. Подключите Telex и отсканируйте код ещё раз.</li>
+  <li><b>Telegram просит подождать.</b> Он ограничивает частоту запросов. Повторите через указанное время.</li>
+</ul>
+<p>Вопросы и сообщения об уязвимостях: {{contact}}</p>
+<!-- privacy en -->
+<h1>Privacy</h1>
+<p>This server is run by {{operator}}. Contact: {{contact}}</p>
+<h2>What is kept</h2>
+<ul>
+  <li><b>Your Telegram login.</b> It lets Telex act in your account until you end it. Its key is encrypted in the file; the server needs that key to work, so its operator is able to open it. Your cloud password is passed to Telegram for the check and is not kept.</li>
+  <li><b>Your name and Telegram number id</b>, and the names of your chats.</li>
+  <li><b>Messages</b> that arrive or are sent while Telex is connected, and older ones that your assistant reads or finds. If such a message is later edited or deleted in Telegram, the kept copy stays until you disconnect. Telex does not copy the rest of your history.</li>
+  <li><b>A record of changes</b> made through Telex, including the text it sent.</li>
+  <li><b>Attachments</b> your assistant opens: for about an hour.</li>
+  <li><b>Access keys</b> of the assistants you connected, stored as hashes, and two or three cookies that keep you logged in to this page. There are no advertising or analytics cookies.</li>
+</ul>
+<p>Telegram's own messages with login codes are never shown to an assistant.</p>
+<h2>What it is used for</h2>
+<p>Only to answer your assistant's requests. It is not sold, not used for advertising and not used to train AI models.</p>
+<h2>Who receives it</h2>
+<ul>
+  <li><b>The assistant you connected</b> (for example Claude by Anthropic, ChatGPT by OpenAI or Gemini by Google) receives the messages it asks for. Its own privacy policy applies to them, including whether it may learn from your chats: check that setting there.</li>
+  <li><b>Telegram</b> receives what is sent or changed in your account.</li>
+  <li><b>The company that hosts this server</b> stores the data for the operator.</li>
+</ul>
+<h2>Who can see it</h2>
+<p>Every person has a separate folder and a separate process, and an assistant reaches only the account that allowed it. The data is not end-to-end encrypted: the operator of the server is technically able to open it, and does so only if you ask for help or the law requires it.</p>
+<h2>How long</h2>
+<p>Until you disconnect. End the session <b>Telex</b> in Telegram → <b>Settings → Devices</b>, and the login, the messages and all other files of yours are deleted from the server within minutes. If you cannot do that, write to {{contact}}. At the same address you can ask for a copy of your data or have it corrected.</p>
+<h2>Other people in your chats</h2>
+<p>Their messages reach your assistant when you ask about them. Use Telex only for chats where you may do that, and get the consent of the others where it is needed.</p>
+<!-- privacy ru -->
+<h1>Конфиденциальность</h1>
+<p>Этим сервером управляет {{operator}}. Связаться: {{contact}}</p>
+<h2>Что хранится</h2>
+<ul>
+  <li><b>Вход в ваш Telegram.</b> С ним Telex работает в вашем аккаунте, пока вы его не отключите. Его ключ в файле зашифрован, но серверу он нужен для работы, поэтому владелец сервера может его открыть. Облачный пароль передаётся Telegram для проверки и не сохраняется.</li>
+  <li><b>Ваше имя и числовой id в Telegram</b>, названия ваших чатов.</li>
+  <li><b>Сообщения</b>, которые приходят или отправляются, пока Telex подключён, и более старые, которые прочитал или нашёл ваш помощник. Если такое сообщение потом исправят или удалят в Telegram, сохранённая копия останется, пока вы не отключитесь. Остальную историю Telex не копирует.</li>
+  <li><b>Журнал изменений</b>, сделанных через Telex, вместе с отправленным текстом.</li>
+  <li><b>Вложения</b>, которые открывает помощник: около часа.</li>
+  <li><b>Ключи доступа</b> подключённых помощников в виде хешей и две-три cookie, чтобы не входить заново. Рекламных и аналитических cookie нет.</li>
+</ul>
+<p>Служебные сообщения Telegram с кодами входа помощник никогда не видит.</p>
+<h2>Зачем это нужно</h2>
+<p>Только чтобы отвечать на запросы вашего помощника. Данные не продаются, не используются для рекламы и для обучения ИИ.</p>
+<h2>Кто их получает</h2>
+<ul>
+  <li><b>Подключённый вами помощник</b> (например, Claude от Anthropic, ChatGPT от OpenAI или Gemini от Google) получает сообщения, которые запросил. К ним применяется его политика конфиденциальности, в том числе в вопросе обучения на ваших чатах: проверьте эту настройку у него.</li>
+  <li><b>Telegram</b> получает то, что отправлено или изменено в вашем аккаунте.</li>
+  <li><b>Компания, у которой размещён сервер</b>, хранит данные по поручению владельца.</li>
+</ul>
+<h2>Кто может их увидеть</h2>
+<p>У каждого человека отдельная папка и отдельный процесс, а помощник видит только тот аккаунт, который его допустил. Сквозного шифрования нет: владелец сервера технически может открыть данные и делает это, только если вы попросили о помощи или этого требует закон.</p>
+<h2>Как долго</h2>
+<p>Пока вы не отключитесь. Завершите сеанс <b>Telex</b> в Telegram → <b>Настройки → Устройства</b>, и сервер за несколько минут удалит вход, сообщения и остальные ваши файлы. Если не получается, напишите: {{contact}}. Туда же можно обратиться за копией данных или их исправлением.</p>
+<h2>Другие люди в ваших чатах</h2>
+<p>Их сообщения попадают к вашему помощнику, когда вы о них спрашиваете. Используйте Telex только для чатов, где вы вправе это делать, и получайте согласие собеседников, если оно нужно.</p>
+<!-- terms en -->
+<h1>Terms</h1>
+<p>The service is provided by {{operator}}. Contact: {{contact}}</p>
+<ul>
+  <li>Connect only your own Telegram account, and follow the <a href="https://telegram.org/tos">terms of Telegram</a> and of your assistant.</li>
+  <li>Do not use Telex for spam, mass messaging, harassment, collecting other people's data or training AI models.</li>
+  <li>You are responsible for what is sent from your account. An assistant can make mistakes: read a message before you let it be sent.</li>
+  <li>Telex is not made by, endorsed by or affiliated with Telegram. Telegram may limit or end access through Telex at any time.</li>
+  <li>The service is provided as it is and may be unavailable. Do not rely on it where a missed message can cause harm.</li>
+  <li>The operator may disconnect an account that breaks these terms or endangers the service.</li>
+  <li>You can leave at any time: end the session <b>Telex</b> in Telegram → <b>Settings → Devices</b>.</li>
+</ul>
+<p>How your data is handled: <a href="/privacy?lang={{lang}}">Privacy</a>.</p>
+<!-- terms ru -->
+<h1>Условия</h1>
+<p>Сервис предоставляет {{operator}}. Связаться: {{contact}}</p>
+<ul>
+  <li>Подключайте только свой аккаунт Telegram и соблюдайте <a href="https://telegram.org/tos">условия Telegram</a> и вашего помощника.</li>
+  <li>Не используйте Telex для спама, массовых рассылок, травли, сбора чужих данных и обучения ИИ.</li>
+  <li>За отправленное из вашего аккаунта отвечаете вы. Помощник может ошибиться: читайте сообщение, прежде чем разрешить отправку.</li>
+  <li>Telex создан не Telegram, не одобрен им и не связан с ним. Telegram может в любой момент ограничить или закрыть доступ через Telex.</li>
+  <li>Сервис предоставляется как есть и может быть недоступен. Не полагайтесь на него там, где пропущенное сообщение причинит вред.</li>
+  <li>Владелец может отключить аккаунт, который нарушает эти условия или мешает работе сервиса.</li>
+  <li>Уйти можно в любой момент: завершите сеанс <b>Telex</b> в Telegram → <b>Настройки → Устройства</b>.</li>
+</ul>
+<p>Что происходит с вашими данными: <a href="/privacy?lang={{lang}}">Конфиденциальность</a>.</p>

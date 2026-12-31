@@ -7,7 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <title>Telex</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%231c6fb0'/%3E%3Cpath d='M24.6 8.4 7.4 15.1c-.8.3-.8 1.4 0 1.7l4.2 1.5 1.6 5.1c.2.7 1 .9 1.5.4l2.4-2.2 4.3 3.2c.6.4 1.4.1 1.5-.6l2.9-14c.2-.9-.6-1.6-1.2-1.3z' fill='white'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='30' fill='%231a8ad5'/%3E%3Cpath d='M30 34h68a12 12 0 0 1 12 12v34a12 12 0 0 1-12 12H60L42 106V92H30a12 12 0 0 1-12-12V46a12 12 0 0 1 12-12z' fill='%23fff'/%3E%3Cpath d='m42 52 14 11-14 11M64 75h22' fill='none' stroke='%231a8ad5' stroke-width='7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <style nonce="{{nonce}}">
 :root {
   --bg: #eef2f6;
@@ -419,6 +419,13 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
   .button.primary { width: 100%; }
   .stored div { grid-template-columns: 1fr; gap: 2px; }
 }
+body:not(.is-public) .only-public, .is-stranger .alt-path { display: none !important; }
+.is-hosted .stepper li:first-child, .is-hosted .stored { display: none; }
+@media (max-width: 600px) {
+  .is-hosted [data-step="qr"]:not([hidden]) { display: flex; flex-direction: column; }
+  .is-hosted [data-step="qr"] .alt-path { order: 1; margin: 0 0 20px; padding: 14px 16px; border-radius: 12px; background: var(--accent-soft); }
+  .is-hosted [data-step="qr"] .qr-layout { order: 2; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
 }
@@ -428,7 +435,7 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
 <div class="shell">
   <header class="top">
     <div class="brand">
-      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#1c6fb0"/><path d="M24.6 8.4 7.4 15.1c-.8.3-.8 1.4 0 1.7l4.2 1.5 1.6 5.1c.2.7 1 .9 1.5.4l2.4-2.2 4.3 3.2c.6.4 1.4.1 1.5-.6l2.9-14c.2-.9-.6-1.6-1.2-1.3z" fill="#fff"/><path d="m11.6 18.3 9.2-6.9" stroke="#1c6fb0" stroke-width="1.3" stroke-linecap="round" fill="none"/></svg>
+      <svg class="brand-mark" viewBox="0 0 128 128" aria-hidden="true"><rect width="128" height="128" rx="30" fill="#1a8ad5"/><path d="M30 34h68a12 12 0 0 1 12 12v34a12 12 0 0 1-12 12H60L42 106V92H30a12 12 0 0 1-12-12V46a12 12 0 0 1 12-12z" fill="#fff"/><path d="m42 52 14 11-14 11M64 75h22" fill="none" stroke="#1a8ad5" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <span class="brand-name">Telex</span>
       <span class="brand-sep" aria-hidden="true"></span>
       <span class="brand-tag" data-t="brand"></span>
@@ -499,6 +506,7 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
           <div><button class="button secondary" type="button" data-do="qr" data-retry hidden data-t="qr.retry"></button></div>
         </div>
       </div>
+      <p class="note only-public" data-t="qr.terms"></p>
       <p class="alt-path"><span data-t="qr.nophone"></span> <button class="link" type="button" data-do="use-phone" data-t="qr.phone"></button></p>
     </section>
 
@@ -569,6 +577,58 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
       <p class="note" data-t="connected.note"></p>
     </section>
 
+    <section class="panel" data-step="invite" data-type-first hidden>
+      <h1 tabindex="-1" data-t="invite.title"></h1>
+      <p class="lead" data-t="invite.lead"></p>
+      <form data-action="invite" novalidate>
+        <p class="alert" role="alert" data-alert hidden></p>
+        <div class="field">
+          <label for="invite" data-t="invite.label"></label>
+          <input id="invite" name="invite" type="text" autocomplete="off" autocapitalize="none" spellcheck="false">
+        </div>
+        <div class="actions"><button class="button primary" type="submit" data-t="invite.submit"></button></div>
+      </form>
+    </section>
+
+    <section class="panel" data-step="allow" hidden>
+      <h1 tabindex="-1" data-t="allow.title"></h1>
+      <p class="lead" data-t="allow.lead"></p>
+      <div class="person">
+        <span class="avatar" data-user-initial aria-hidden="true"></span>
+        <span class="person-text"><span class="person-name" data-user-name></span></span>
+      </div>
+      <div class="actions">
+        <button class="button primary" type="button" data-do="allow" data-t="allow.submit"></button>
+        <button class="button secondary" type="button" data-do="forget" data-t="allow.other"></button>
+      </div>
+    </section>
+
+    <section class="panel" data-step="starting" hidden>
+      <h1 tabindex="-1" data-t="starting.title"></h1>
+      <p class="lead" data-t="starting.lead"></p>
+      <p class="status" role="status"><span class="pulse" aria-hidden="true"></span><span data-t="busy"></span></p>
+    </section>
+
+    <section class="panel" data-step="refused" hidden>
+      <h1 tabindex="-1" data-t="refused.title"></h1>
+      <p class="lead" data-t="refused.lead"></p>
+    </section>
+
+    <section class="panel" data-step="full" hidden>
+      <h1 tabindex="-1" data-t="full.title"></h1>
+      <p class="lead" data-t="full.lead"></p>
+    </section>
+
+    <section class="panel" data-step="crowded" hidden>
+      <h1 tabindex="-1" data-t="crowded.title"></h1>
+      <p class="lead" data-t="crowded.lead"></p>
+    </section>
+
+    <section class="panel" data-step="failed" hidden>
+      <h1 tabindex="-1" data-t="failed.title"></h1>
+      <p class="lead" data-t="failed.lead"></p>
+    </section>
+
     <section class="panel" data-step="done" hidden>
       <svg class="success-mark" viewBox="0 0 64 64" aria-hidden="true"><circle cx="32" cy="32" r="32"/><path d="m20 33 8.5 8.5L45 25"/></svg>
       <h1 tabindex="-1" data-t="done.title"></h1>
@@ -612,6 +672,46 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
 (() => {
   const STRINGS = {
     ru: {
+      "brand@": "Подключение Telegram",
+      "qr.lead@": "Telex прочитает ваш Telegram, чтобы <b>{app}</b> мог искать в чатах и отвечать по вашей просьбе.",
+      "done.title@": "Готово! Telegram подключён",
+      "done.stored@": "Возвращаемся в {app}…",
+      "done.private@": "Вход и копия переписки хранятся на сервере {host}. У каждого человека там отдельная папка, но владелец сервера технически может их открыть.",
+      "done.network@": "{app} видит те сообщения, которые запрашивает, чтобы ответить вам.",
+      "done.revoke@": "Чтобы отключить Telex и удалить всё с сервера, откройте в Telegram <b>Настройки → Устройства</b> и завершите сеанс <b>Telex</b>.",
+      "done.close@": "Если ничего не происходит, <a data-next>вернитесь в {app} по этой ссылке</a>.",
+      "cancelled.lead@": "Ничего не сохранено. Возвращаемся в {app}…",
+      "gone.title@": "Ссылка устарела",
+      "gone.lead@": "Вернитесь в {app} и подключите Telex ещё раз: откроется новая страница.",
+      "qr.nophone@": "Открыли эту страницу на телефоне?",
+      "footer.local@": "Вход и копия переписки будут храниться на сервере {host}. Его владелец технически может их открыть",
+      "footer.cancel@": "Отменить",
+      "err.bad_keys@": "Telegram не принял ключ этого сервера. Напишите тому, кто дал вам ссылку.",
+      "starting.title": "Запускаем ваш Telex…",
+      "starting.lead": "Вход выполнен. Обычно это занимает меньше минуты, страницу закрывать не нужно.",
+      "allow.title": "Подключить {app} к вашему Telegram?",
+      "allow.lead": "Вы уже вошли в этом браузере, QR-код не нужен. {app} сможет читать ваши чаты и отвечать по вашей просьбе. Разрешайте, только если сами сейчас подключаете {app}.",
+      "allow.submit": "Разрешить",
+      "allow.other": "Это не я",
+      "invite.title": "Вставьте ссылку-приглашение",
+      "invite.lead": "Это личная ссылка, которую вам прислали для Telex. Если открыть её в этом браузере заранее, в следующий раз вставлять её не придётся.",
+      "invite.label": "Ссылка-приглашение",
+      "invite.submit": "Продолжить",
+      "err.invite": "Такого приглашения нет. Скопируйте ссылку целиком.",
+      "refused.title": "Приглашение не подошло",
+      "refused.lead": "Приглашением уже пользуется другой аккаунт Telegram, его отозвали или места закончились. Вход уже отменён, на сервере ничего не осталось. Напишите тому, кто дал вам ссылку.",
+      "qr.terms": "Сканируя код, вы принимаете <a href=\"/terms?lang=ru\" target=\"_blank\">условия</a> и <a href=\"/privacy?lang=ru\" target=\"_blank\">политику конфиденциальности</a>. Нужен компьютер и телефон с Telegram.",
+      "full.title": "Свободных мест пока нет",
+      "full.lead": "Вход уже отменён, на сервере ничего не осталось. Попробуйте позже.",
+      "crowded.title": "Сейчас слишком много желающих",
+      "crowded.lead": "Подождите пару минут, вернитесь в {app} и подключите Telex ещё раз.",
+      "footer.local@@": "Вход и сообщения, с которыми работает Telex, будут храниться на сервере {host}. <a href=\"/privacy?lang=ru\" target=\"_blank\">Подробнее</a>",
+      "done.private@@": "Вход, новые сообщения и те, что запросил {app}, хранятся на сервере {host}. У каждого там отдельная папка, но владелец сервера технически может её открыть.",
+      "err.bad_keys@@": "Telegram не принял ключ этого сервера. Попробуйте позже.",
+      "failed.lead@@": "Вернитесь в {app} и подключите Telex ещё раз. Если не поможет, <a href=\"/help?lang=ru\" target=\"_blank\">напишите нам</a>.",
+      "err.only_qr": "Здесь можно войти только по QR-коду.",
+      "failed.title": "Не получилось запустить Telex",
+      "failed.lead": "Вернитесь в {app} и подключите Telex ещё раз. Если не поможет, напишите тому, кто дал вам ссылку.",
       "title": "Подключение Telegram · Telex",
       "brand": "Подключение Telegram",
       "steps.keys": "Ключи",
@@ -703,6 +803,46 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
       "err.bad_password": "Пароль не подошёл. Попробуйте ещё раз."
     },
     en: {
+      "brand@": "Connect Telegram",
+      "qr.lead@": "Telex will read your Telegram so that <b>{app}</b> can search your chats and reply when you ask.",
+      "done.title@": "Done! Telegram is connected",
+      "done.stored@": "Going back to {app}…",
+      "done.private@": "The login and a copy of your messages are kept on the server {host}. Everyone has a separate folder there, but the owner of the server is technically able to open it.",
+      "done.network@": "{app} sees the messages it asks for in order to answer you.",
+      "done.revoke@": "To disconnect Telex and delete everything from the server, open <b>Settings → Devices</b> in Telegram and end the session <b>Telex</b>.",
+      "done.close@": "If nothing happens, <a data-next>go back to {app} with this link</a>.",
+      "cancelled.lead@": "Nothing was saved. Going back to {app}…",
+      "gone.title@": "This link has expired",
+      "gone.lead@": "Go back to {app} and connect Telex again: a new page will open.",
+      "qr.nophone@": "Reading this on your phone?",
+      "footer.local@": "The login and a copy of your messages will be kept on the server {host}. Its owner is technically able to open them",
+      "footer.cancel@": "Cancel",
+      "err.bad_keys@": "Telegram did not accept the key of this server. Write to the person who gave you the link.",
+      "starting.title": "Starting your Telex…",
+      "starting.lead": "You are logged in. This usually takes less than a minute; keep this page open.",
+      "allow.title": "Connect {app} to your Telegram?",
+      "allow.lead": "You logged in from this browser before, so no QR code is needed. {app} will be able to read your chats and answer when you ask. Allow it only if you are connecting {app} yourself right now.",
+      "allow.submit": "Allow",
+      "allow.other": "This is not me",
+      "invite.title": "Paste your invitation link",
+      "invite.lead": "It is the personal link that you were sent for Telex. If you open it in this browser first, you will not have to paste it next time.",
+      "invite.label": "Invitation link",
+      "invite.submit": "Continue",
+      "err.invite": "There is no such invitation. Copy the whole link.",
+      "refused.title": "The invitation did not work",
+      "refused.lead": "Another Telegram account uses this invitation, it was taken back, or there is no room left. The login was undone and nothing is kept on the server. Write to the person who gave you the link.",
+      "qr.terms": "By scanning the code you accept the <a href=\"/terms?lang=en\" target=\"_blank\">terms</a> and the <a href=\"/privacy?lang=en\" target=\"_blank\">privacy policy</a>. You need a computer and a phone with Telegram.",
+      "full.title": "There is no room left for now",
+      "full.lead": "The login was undone and nothing is kept on the server. Please try again later.",
+      "crowded.title": "Too many people are connecting right now",
+      "crowded.lead": "Wait a couple of minutes, go back to {app} and connect Telex again.",
+      "footer.local@@": "The login and the messages Telex works with will be kept on the server {host}. <a href=\"/privacy?lang=en\" target=\"_blank\">More</a>",
+      "done.private@@": "The login, new messages and those {app} asked for are kept on the server {host}. Everyone has a separate folder there, but the owner of the server is technically able to open it.",
+      "err.bad_keys@@": "Telegram did not accept the key of this server. Please try again later.",
+      "failed.lead@@": "Go back to {app} and connect Telex again. If that does not help, <a href=\"/help?lang=en\" target=\"_blank\">write to us</a>.",
+      "err.only_qr": "Here you can log in only with the QR code.",
+      "failed.title": "Telex could not start",
+      "failed.lead": "Go back to {app} and connect Telex again. If that does not help, write to the person who gave you the link.",
       "title": "Connect Telegram · Telex",
       "brand": "Connect Telegram",
       "steps.keys": "Keys",
@@ -795,8 +935,8 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
     }
   };
   const FIELD_ERRORS = new Set(["api_id", "api_hash"]);
-  const STEP_INDEX = { keys: 0, connected: 1, qr: 1, phone: 1, code: 1, password: 1, done: 2 };
-  const ENDED = new Set(["done", "cancelled", "gone"]);
+  const STEP_INDEX = { keys: 0, connected: 1, qr: 1, phone: 1, code: 1, password: 1, invite: 1, allow: 1, starting: 1, done: 2 };
+  const ENDED = new Set(["done", "cancelled", "gone", "refused", "full", "crowded", "failed"]);
   const POLL_QR_MS = 1500;
   const POLL_IDLE_MS = 5000;
 
@@ -804,15 +944,29 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
   const text = STRINGS[lang];
   const $ = (selector, scope = document) => scope.querySelector(selector);
   const $$ = (selector, scope = document) => Array.from(scope.querySelectorAll(selector));
-  const fmt = (key, vars = {}) => (text[key] ?? "").replace(/\{(\w+)\}/g, (_, name) => String(vars[name] ?? ""));
+  let state = JSON.parse($("#boot").textContent);
+  const hosted = state.hosted;
+  const safe = (value) => String(value ?? "").replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  const fill = hosted ? { app: safe(hosted.app), host: safe(hosted.host) } : {};
+  const fmt = (key, vars = {}) => ((hosted && hosted.public && text[key + "@@"]) || (hosted && text[key + "@"]) || text[key] || "")
+    .replace(/\{(\w+)\}/g, (_, name) => String(vars[name] ?? fill[name] ?? ""));
   const base = location.pathname.replace(/[^/]*$/, "");
 
   $$("[data-t]").forEach((el) => { el.innerHTML = fmt(el.dataset.t); });
   $$("[data-t-placeholder]").forEach((el) => { el.placeholder = fmt(el.dataset.tPlaceholder); });
   $$("[data-t-aria]").forEach((el) => { el.setAttribute("aria-label", fmt(el.dataset.tAria)); });
   document.title = text.title;
+  document.body.classList.toggle("is-hosted", Boolean(hosted));
+  document.body.classList.toggle("is-public", Boolean(hosted && hosted.public));
 
-  let state = JSON.parse($("#boot").textContent);
+  function goBack() {
+    const next = state.hosted && state.hosted.next;
+    if (!next || goBack.gone) return;
+    goBack.gone = true;
+    $$("[data-next]").forEach((el) => { el.href = next; });
+    setTimeout(() => location.assign(next), 1200);
+  }
+
   let shown = null;
   let shownError = null;
   let qrShown = 0;
@@ -852,7 +1006,7 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
     shownError = null;
     $$("[data-step]").forEach((section) => { section.hidden = section.dataset.step !== step; });
     showStepper(step);
-    $("#cancel").hidden = ENDED.has(step);
+    $("#cancel").hidden = ENDED.has(step) || step === "starting" || step === "invite" || step === "allow";
     const section = panel();
     section.classList.remove("enter");
     void section.offsetWidth;
@@ -881,7 +1035,7 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
       alert.hidden = false;
     }
     const input = $("input", section);
-    if (input && ["bad_code", "bad_password", "bad_phone", "code", "password", "phone"].includes(error.code)) {
+    if (input && ["bad_code", "bad_password", "bad_phone", "code", "password", "phone", "invite"].includes(error.code)) {
       input.setAttribute("aria-invalid", "true");
       input.select();
     }
@@ -944,6 +1098,7 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
 
   function render(next) {
     state = next;
+    document.body.classList.toggle("is-stranger", Boolean(state.hosted && state.hosted.public && !state.hosted.invited));
     if (state.step !== shown) enterStep(state.step);
     showError(state.error);
     if (state.user) fillUser(state.user);
@@ -955,6 +1110,7 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
       $("[data-hint]").textContent = state.hint || "";
     }
     if (shown === "done") document.title = fmt("done.title");
+    if (shown === "done" || shown === "cancelled") goBack();
     tick();
     schedulePoll();
   }
@@ -967,7 +1123,7 @@ input[aria-invalid="true"]:focus { box-shadow: 0 0 0 4px rgb(180 35 24 / 0.18); 
   function schedulePoll() {
     clearTimeout(pollTimer);
     if (ENDED.has(shown)) return;
-    pollTimer = setTimeout(poll, shown === "qr" ? POLL_QR_MS : POLL_IDLE_MS);
+    pollTimer = setTimeout(poll, shown === "qr" || shown === "starting" ? POLL_QR_MS : POLL_IDLE_MS);
   }
 
   async function poll() {

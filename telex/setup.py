@@ -18,12 +18,13 @@ from typing import Any, Literal
 import segno
 from telethon import errors, functions, utils
 
-from . import api, locks, server, service, setup_web, skill, tg
+from . import api, locks, sealed, server, service, setup_web, skill, tg
 
 ENDED = {"done", "cancelled"}
 LINGER = 10
 AWAY = 900
-type Step = Literal["keys", "connected", "qr", "phone", "code", "password", "done", "cancelled"]
+type Step = Literal["keys", "connected", "qr", "phone", "code", "password", "done", "cancelled",
+                    "starting", "refused", "full", "failed"]  # the last four only at `telex host`
 type Outcome = Literal["ok", "invalid", "conflict", "unknown", "failed"]
 ALIAS = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 
@@ -94,7 +95,7 @@ def drop(path: Path) -> None:
 
 
 def client(path: Path, keys: tuple[int, str], updates: bool = False) -> tg.Client:
-    return tg.Client(str(path), *keys, receive_updates=updates, flood_sleep_threshold=0, **tg.DEVICE)
+    return tg.Client(sealed.at(path), *keys, receive_updates=updates, flood_sleep_threshold=0, **tg.DEVICE)
 
 
 def claim(alias: str, me: int) -> None:
@@ -110,14 +111,14 @@ def shown(path: Path) -> str:
 
 
 class Flow:
-    def __init__(self, alias: str):
+    def __init__(self, alias: str, staged: Path | None = None):
         known = config()
         self.alias, self.error, self.hint = alias, None, None
         self.user: Any = None
         self.step: Step = "keys"
         self.keys: tuple[int, str] | None = (known["api_id"], known["api_hash"]) if "api_id" in known else None
         self.finished, self.turn = asyncio.Event(), asyncio.Lock()
-        self.staged = server.STATE / f"{alias}.setup.session"
+        self.staged = staged or server.STATE / f"{alias}.setup.session"
         self.client: Any = None  # a `tg.Client` from `opened` to the end
         self.watcher, self.failure = None, None
         self.qr: Any = None
@@ -172,7 +173,7 @@ class Flow:
                 return "conflict"
             self.error = None
             try:
-                await do(self, form)
+                await getattr(self, do.__name__)(form)  # telex host has some of its own
             except Wrong as e:
                 self.error = e.said
                 return "invalid"

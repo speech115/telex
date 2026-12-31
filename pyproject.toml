@@ -51,6 +51,7 @@ max-statements = 60
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["E70", "E741", "B", "BLE", "SIM"]
+"tests/guest.py" = ["E402", "BLE", "SIM"]
 
 [tool.pyright]
 include = ["telex"]
@@ -65,5 +66,5 @@ reportMatchNotExhaustive = "error"
 asyncio_mode = "auto"
 pythonpath = [".", "tests"]
 testpaths = ["tests"]
-faulthandler_timeout = 60
+faulthandler_timeout = 180  # copying 4500 posts takes a loaded Intel Mac of GitHub more than a minute
 faulthandler_exit_on_timeout = true

@@ -22,6 +22,7 @@ The tests never talk to Telegram. CI runs them on Linux, macOS and Windows, and 
 | `clone.py`, `clones.py`, `proof.py`, `match.py`, `carry.py` | Copies of channels, checked message by message |
 | `attachments.py`, `voice.py`, `pictures.py` | Files that came, and the words in them |
 | `auth.py`, `events.py` | The public address, for ChatGPT and claude.ai |
+| `host.py`, `limits.py`, `sealed.py` | `telex host`: one address for several people, a process for each; what each may send; encrypted logins |
 
 To try your checkout by hand without touching your own Telex, set `TELEX_STATE` and `TELEX_CONFIG` to other places and run
 `uv run telex serve`.

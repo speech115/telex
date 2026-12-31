@@ -23,3 +23,5 @@ In ChatGPT Telex also offers events: a new message can wake a chat by itself.
 
 To close the door, remove `public_url` from the settings and run `telex start`. To forget every app that was let in, delete
 `~/.local/state/telex/oauth.json` first.
+
+To give other people a Telex of their own on your server, see [host.md](host.md).

@@ -11,7 +11,7 @@ from telethon.tl import functions, types
 
 from . import api, tg
 
-USUAL = {"keep": ["people", "groups"], "skip": [], "pace": 1.0}
+USUAL = {"keep": ["people", "groups"], "skip": [], "pace": 1.0, "most_mb": 0}
 KINDS = {"people": "person", "bots": "bot", "groups": "group", "crowds": "crowd", "channels": "channel"}
 QUIET = 0.5
 SPARE = 1 << 30
@@ -39,7 +39,8 @@ class Lane:
         self.closed: dict[int, str] = {}
         self.unknown: list[str] = []
         self.next_at = 0.0
-        self.disk = Path(self.log.db.execute("PRAGMA database_list").fetchone()[2] or "/").parent
+        self.file = Path(self.log.db.execute("PRAGMA database_list").fetchone()[2] or "/")
+        self.disk = self.file.parent
         self.state = "off" if rules is None else "starting"
         self.pace = max(rules["pace"], self.log.fact("pace") or 0) if rules else 0
         self.calm = 0
@@ -192,6 +193,9 @@ class Lane:
             return False
         if shutil.disk_usage(self.disk).free < SPARE:
             self.state = "stopped: less than 1 GB of disk is free"
+            return False
+        if 0 < (most := (self.rules or USUAL)["most_mb"]) <= self.file.stat().st_size >> 20:
+            self.state = f"stopped: the file of messages has reached {most} MB"
             return False
         self.state = "reading"
         try:

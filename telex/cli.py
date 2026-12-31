@@ -7,6 +7,7 @@
   telex serve                       the service itself, in this terminal
   telex check                       ask Telegram a few things (stop the service first)
   telex remote https://ADDRESS      let ChatGPT or claude.ai in from outside: docs/remote.md
+  telex host https://ADDRESS        let other people connect their own Telegram there: docs/host.md
   telex launcher                    a faster `telex` for programs that call it all the time"""
 
 from __future__ import annotations
@@ -169,6 +170,14 @@ def remote(url: str) -> None:
     print(f"Scan this with an authenticator app. Then run `telex start` and give your AI app this address: {url.rstrip('/')}/mcp")
 
 
+def start() -> None:
+    from . import service, setup
+
+    if not setup.config().get("accounts"):
+        raise SystemExit("connect an account first: telex setup")
+    service.start()
+
+
 def main() -> None:
     match sys.argv[1:]:
         case [_, "--help" | "-h"]:
@@ -186,11 +195,7 @@ def main() -> None:
 
             setup.setup(*names, in_terminal="--terminal" in rest)
         case ["start"]:
-            from . import service, setup
-
-            if not setup.config().get("accounts"):
-                raise SystemExit("connect an account first: telex setup")
-            service.start()
+            start()
         case ["stop"]:
             from . import service
 
@@ -201,6 +206,10 @@ def main() -> None:
             skill.install()
         case ["uninstall"]:
             uninstall()
+        case ["host", *words]:
+            from . import host
+
+            host.main(words)
         case ["remote", url]:
             remote(url)
         case ["login", *aliases] if aliases:
