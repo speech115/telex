@@ -119,7 +119,7 @@ class Lane:
             wait = max(self.next_at - now, QUIET - (now - self.a.quiet))
             if wait <= 0 and not self.a.busy and self.a.online:
                 break
-            await asyncio.sleep(max(wait, 0.05))
+            await asyncio.sleep(max(wait, 0.05) if self.a.online else 1)
         self.next_at = time.monotonic() + self.pace
 
     def _ease(self) -> None:

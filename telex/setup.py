@@ -13,6 +13,7 @@ import tomllib
 import webbrowser
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 import segno
 from telethon import TelegramClient, errors, functions, utils
@@ -22,6 +23,8 @@ from . import api, locks, server, service, setup_web, skill, tg
 ENDED = {"done", "cancelled"}
 LINGER = 10
 AWAY = 900
+type Step = Literal["keys", "connected", "qr", "phone", "code", "password", "done", "cancelled"]
+type Outcome = Literal["ok", "invalid", "conflict", "unknown", "failed"]
 ALIAS = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 
 
@@ -109,7 +112,8 @@ def shown(path: Path) -> str:
 class Flow:
     def __init__(self, alias: str):
         known = config()
-        self.alias, self.step, self.error, self.user, self.hint = alias, "keys", None, None, None
+        self.alias, self.error, self.user, self.hint = alias, None, None, None
+        self.step: Step = "keys"
         self.keys = (known["api_id"], known["api_hash"]) if "api_id" in known else None
         self.finished, self.turn = asyncio.Event(), asyncio.Lock()
         self.staged = server.STATE / f"{alias}.setup.session"
@@ -156,7 +160,7 @@ class Flow:
             seen["user"] = {"first_name": utils.get_display_name(self.user), "username": self.user.username}
         return seen
 
-    async def act(self, action: str, form: dict) -> str:
+    async def act(self, action: str, form: dict) -> Outcome:
         if action not in ACTIONS:
             return "unknown"
         steps, do = ACTIONS[action]
@@ -178,7 +182,7 @@ class Flow:
         self.failure = e
         self.finished.set()
 
-    def end(self, step: str) -> None:
+    def end(self, step: Step) -> None:
         self.step = step
         self.finished.set()
 

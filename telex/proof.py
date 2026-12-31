@@ -23,40 +23,18 @@ _POLL_SKIP = HANDLES | {"id", "hash", "creator"}
 
 
 @functools.cache
-def _tl_field_info(cls: type) -> tuple[tuple[str, ...], frozenset[str], tuple[str, ...]]:
-    init = cls.__init__
-    if hasattr(init, "__code__"):
-        c = init.__code__
-        names = tuple(k for k in c.co_varnames[1 : c.co_argcount + c.co_kwonlyargcount] if not k.startswith("_"))
-        return names, frozenset(names), tuple(sorted(names))
-    return (), frozenset(), ()
-
-
 def tl_fields(cls: type) -> tuple[str, ...]:
-    return _tl_field_info(cls)[0]
+    code = getattr(cls.__init__, "__code__", None)  # a constructor without fields has none
+    return tuple(k for k in code.co_varnames[1 : code.co_argcount + code.co_kwonlyargcount] if k[0] != "_") if code else ()
 
 
-_INTERNAL_ATTRS = frozenset({"named"})
-_PRIMITIVE = (str, int, bool, float, bytes)
-
-
-def _extra_fields(value, base_set: frozenset[str]) -> list[str] | None:
-    d = getattr(value, "__dict__", None)
-    if not d:
-        return None
-    diff = d.keys() - base_set
-    if not diff:
-        return None
-    extra = [k for k in diff if k and k[0] != "_" and k not in _INTERNAL_ATTRS]
-    return extra or None
 
 
 def field_names(value) -> tuple[str, ...]:
-    if isinstance(value, TLObject):
-        base, base_set, _ = _tl_field_info(type(value))
-        extra = _extra_fields(value, base_set)
-        return (*base, *extra) if extra else base
-    return tuple(k for k in value.to_dict() if k != "_")
+    if not isinstance(value, TLObject):
+        return tuple(k for k in value.to_dict() if k != "_")
+    known = tl_fields(type(value))
+    return (*known, *(k for k in vars(value).keys() - known if k[0] != "_" and k != "named"))
 
 
 def fields(value, renditions: bool):
@@ -67,35 +45,12 @@ def fields(value, renditions: bool):
 
 
 def plain(value, *, renditions: bool = False):
-    if value is None or type(value) in _PRIMITIVE:
-        return value
     if isinstance(value, types.WebPage):
         return {"_": "WebPage", "url": value.url}
-    if isinstance(value, TLObject):
-        base, base_set, _ = _tl_field_info(type(value))
-        extra = _extra_fields(value, base_set)
-        names = (*base, *extra) if extra else base
+    if isinstance(value, TLObject) or hasattr(value, "to_dict"):
         skip = _FILE_SKIP if isinstance(value, FILES) else _POLL_SKIP if isinstance(value, types.Poll) else HANDLES
-        drop_alt = not renditions and isinstance(value, types.MessageMediaDocument) and isinstance(value.document, types.Document)
-        out = {"_": type(value).__name__}
-        for k in names:
-            if k in skip or (drop_alt and k == "alt_documents"):
-                continue
-            v = getattr(value, k, None)
-            if v is None or v is False or v == "" or v == []:
-                continue
-            pv = plain(v, renditions=renditions)
-            if pv:
-                out[k] = pv
-        return out
-    if hasattr(value, "to_dict"):
-        names = fields(value, renditions)
-        skip = _FILE_SKIP if isinstance(value, FILES) else _POLL_SKIP if isinstance(value, types.Poll) else HANDLES
-        out = {"_": type(value).__name__}
-        for k, v in names.items():
-            if k not in skip and (pv := plain(v, renditions=renditions)):
-                out[k] = pv
-        return out
+        found = {k: plain(v, renditions=renditions) for k, v in fields(value, renditions).items() if k not in skip}
+        return {"_": type(value).__name__} | {k: v for k, v in found.items() if v}
     if isinstance(value, list | tuple):
         return [plain(v, renditions=renditions) for v in value]
     return value
@@ -225,31 +180,15 @@ def members(messages: dict[int, object]) -> dict[int, list[int]]:
 
 
 def differences(a, b, pairs: dict[int, int], impossible: Counter) -> list[str]:
-    ta, tb = type(a), type(b)
-    same_type = ta is tb
-    found = [] if same_type else ["type"]
-    if same_type and isinstance(a, TLObject):
-        _, base_set, sorted_base = _tl_field_info(ta)
-        ea, eb = _extra_fields(a, base_set), _extra_fields(b, base_set)
-        all_names = sorted(base_set | set(ea or ()) | set(eb or ())) if (ea or eb) else sorted_base
-    else:
-        all_names = sorted(set(field_names(a)) | set(field_names(b)))
-    for name in all_names:
-        if name == "grouped_id":
-            continue
-        va, vb = getattr(a, name, None), getattr(b, name, None)
+    found = [] if type(a) is type(b) else ["type"]
+    for name in sorted({*field_names(a), *field_names(b)} - {"grouped_id"}):
         if name == "reply_to":
-            if va is None and vb is None:
-                continue
             x, y = parent(a, pairs), parent(b, None)
         else:
-            if va is vb or (type(va) is type(vb) and type(va) in _PRIMITIVE and va == vb):
-                continue
-            x, y = plain(va) or None, plain(vb) or None
-            if name == "media" and isinstance(a.media, types.MessageMediaWebPage) and x and y:
-                # Who asked for the preview, the author or Telegram; the reader sees the same one.
-                x = {k: v for k, v in x.items() if k != "manual"}
-                y = {k: v for k, v in y.items() if k != "manual"}
+            x, y = (plain(getattr(m, name, None)) or None for m in (a, b))
+        if name == "media" and isinstance(a.media, types.MessageMediaWebPage) and x and y:
+            # Who asked for the preview, the author or Telegram; the reader sees the same one.
+            x, y = ({k: v for k, v in side.items() if k != "manual"} for side in (x, y))
         if x == y:
             continue
         if name in IMPOSSIBLE:

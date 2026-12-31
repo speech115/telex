@@ -14,6 +14,7 @@ import re
 import secrets
 import shutil
 import signal
+import sqlite3
 import sys
 import time
 import tomllib
@@ -256,82 +257,36 @@ async def made(rows: list, fn, *args):
 
 
 def lay(account: tg.Account, rows: list[dict], chat_id: int = 0) -> dict:
-    people: dict[str, dict] = {}
-    chat_ids: set[int] = {chat_id} if chat_id else set()
+    ids: dict[str, dict] = collections.defaultdict(dict)
     for row in rows:
-        cid = row["chat_id"]
-        if cid:
-            chat_ids.add(cid)
-        name, fid = row.get("from"), row.get("from_id")
-        known = people.setdefault(name, {}).setdefault(fid, {"id": fid})
-        if uname := row.get("username"):
-            known["username"] = uname
-    people = {name: next(iter(ids.values())) for name, ids in people.items() if name and len(ids) == 1}
-    chats = {}
-    for i in chat_ids:
-        chat = account.place(i)
-        if rup := account.read_up_to.get(i):
-            for who, n in rup.items():
-                chat[f"{who}_read_up_to"] = n
-        chats[i] = chat
-    single = len(chats) == 1
+        who = ids[row.get("from")].setdefault(row.get("from_id"), {"id": row.get("from_id")})
+        who |= {"username": row["username"]} if row.get("username") else {}
+    people = {name: next(iter(found.values())) for name, found in ids.items() if name and len(found) == 1}
+    chats = {i: account.place(i) | {f"{who}_read_up_to": n for who, n in account.read_up_to.get(i, {}).items()}
+             for i in {chat_id, *(row["chat_id"] for row in rows)} - {0, None}}  # fmt: skip
     slim = []
     for row in rows:
-        in_people = row.get("from") in people
-        item = {}
-        for k, v in row.items():
-            if v in (None, False, ""):
-                continue
-            if single and k == "chat_id":
-                continue
-            if in_people and k in ("from_id", "username"):
-                continue
-            item[k] = v
-        if not item.get("out"):
-            t1, t2, t3 = item.get("text"), item.get("transcript"), item.get("picture_text")
-            if t1 or t2 or t3:
-                joined = " ".join(x for x in (t1, t2, t3) if x)
-                if signs := signs_in(joined):
-                    item["suspicious"] = signs
+        told = {"chat_id"} if len(chats) == 1 else set()
+        told |= {"from_id", "username"} if row.get("from") in people else set()
+        item = {k: v for k, v in row.items() if v not in (None, False, "") and k not in told}
+        if not item.get("out") and (signs := signs_in(said_in(item))):
+            item["suspicious"] = signs
         slim.append(item)
-    if single:
+    if len(chats) == 1:
         [(only, facts)] = chats.items()
         return {"chat": {"id": only, **facts}, "people": people, "messages": slim}
     return {"chats": chats, "people": people, "messages": slim}
 
 
-def _bmp_bad_ranges() -> str:
-    """Build exact BMP character class ranges matching every code point seen() may alter."""
-    ranges: list[list[int]] = []
-    for cp in range(0x10000):
-        c = chr(cp)
-        if c == "\n" or c == "\u200d":
-            continue
-        if c.isprintable() and c not in "⟦⟧":
-            continue
-        if unicodedata.category(c) == "Co":
-            continue
-        if ranges and ranges[-1][1] + 1 == cp:
-            ranges[-1][1] = cp
-        else:
-            ranges.append([cp, cp])
-
-    def esc(n: int) -> str:
-        c = chr(n)
-        if c in "\\-[]^":
-            return "\\" + c
-        return c
-
-    return "".join(esc(lo) if lo == hi else f"{esc(lo)}-{esc(hi)}" for lo, hi in ranges)
+def said_in(row: dict) -> str:
+    return " ".join(filter(None, map(row.get, ("text", "transcript", "picture_text"))))
 
 
-_ASCII_CTRL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]+")
-UNUSUAL = re.compile("[" + _bmp_bad_ranges() + r"\U00010000-\U0001efff\U0001fb00-\U0010ffff]")
+# Letters that are always harmless, so that seen() is asked about the rest only.
+UNUSUAL = re.compile(r"[^\n -~\u00a1-\u00ac\u00ae-\u024f\u0400-\u052f\u4e00-\u9fff]")
 
 
 def _sanitize(text: str) -> str:
-    if text.isascii():
-        return _ASCII_CTRL.sub("", text)
     return UNUSUAL.sub(seen, text)
 
 
@@ -383,32 +338,17 @@ def seen(found: re.Match) -> str:
 
 
 def signs_in(text: str | None) -> list[str]:
-    if not text:
-        return []
-    clean = _sanitize(text)
-    if not clean.isascii():
-        clean = clean.replace("\u200d", "").replace(JOINER, "")
-    return view.orders(clean)
+    return view.orders(re.sub(f"[\u200d{JOINER}]", "", _sanitize(text))) if text else []
 
 
 def out(result: Any) -> str:
-    picked = tg.PICKED.get()
-    if local_call():
-        if picked:
-            result = result if isinstance(result, dict) else {"result": result}
-            result = {"several_chats_with_this_name": picked, **result}
-        text = _COMPACT(result)
-    else:
-        result, cut, encoded = _fit_encoded(result)
-        if cut:
-            result, encoded = {"truncated": cut, "result": result}, None
-        if picked:
-            result = result if isinstance(result, dict) else {"result": result}
-            result, encoded = {"several_chats_with_this_name": picked, **result}, None
-        text = encoded if encoded is not None else _COMPACT(result)
-    text = _sanitize(text)
+    result, cut = _fit(result)
+    if cut:
+        result = {"truncated": cut, "result": result}
+    if picked := tg.PICKED.get():
+        result = {"several_chats_with_this_name": picked} | (result if isinstance(result, dict) else {"result": result})
     nonce = secrets.token_hex(3)
-    return f"⟦{nonce}⟧{text}⟦/{nonce}⟧"
+    return f"⟦{nonce}⟧{_sanitize(_COMPACT(result))}⟦/{nonce}⟧"
 
 
 def event(a: tg.Account, row: dict) -> dict:
@@ -416,7 +356,7 @@ def event(a: tg.Account, row: dict) -> dict:
     nonce, whose = secrets.token_hex(3), a.place(row["chat_id"])
     said = {"chat": whose.get("name"), "from": row.get("from"), "text": row.get("text"),
             "transcript": row.get("transcript"), "picture_text": row.get("picture_text")}  # fmt: skip
-    signs = signs_in(" ".join(x for x in (row.get("text"), row.get("transcript"), row.get("picture_text")) if x))
+    signs = signs_in(said_in(row))
     long = [k for k, v in said.items() if v and len(v) > EVENT_CHARS]
     data = {"account": a.alias, "chat_id": row["chat_id"], "message_id": row["id"], "date": row["date"],
             "from_id": row.get("from_id"), "username": row.get("username"), "media": row.get("media"),
@@ -436,7 +376,6 @@ DELETE_METHODS = frozenset({
     "messages.deleteChatUser",
     "messages.deleteMessages",
 })
-NON_CHANNEL_DELETES = frozenset({"messages.deleteMessages"})
 MSG_ACTIONS = frozenset({"edit", "delete", "forward", "vote", "new_poll", "click", "pin", "rename", "add", "ban"})
 
 
@@ -472,33 +411,37 @@ def parts_of(text: str) -> list[str]:
     return parts
 
 
-def _fit_encoded(result: Any, most: int = 0) -> tuple[Any, str, str | None]:
-    if local_call():
-        return result, "", None
-    encoded = _COMPACT(result)
-    size, most = len(encoded), most or MAX_CHARS
-    if size <= most:
-        return result, "", encoded
-    lists = {"": result} if isinstance(result, list) else {}
-    if isinstance(result, dict):
-        lists = {k: v for k, v in result.items() if isinstance(v, list) and v}
+def _fit(result: Any, most: int = MAX_CHARS) -> tuple[Any, str]:
+    if local_call() or (size := len(encoded := _COMPACT(result))) <= most:
+        return result, ""
+    lists = {k: v for k, v in result.items() if isinstance(v, list) and v} if isinstance(result, dict) else {}
+    if isinstance(result, list):
+        lists = {"": result}
     if not lists:
-        return encoded[:most], "cut mid-object", None
+        return encoded[:most], "cut mid-object"
     key = max(lists, key=lambda k: len(_COMPACT(lists[k])))
     rows, spare = lists[key], most - size
     keep = len(rows)
     while keep > 1 and spare < 0:
         keep -= 1
         spare += len(_COMPACT(rows[keep])) + 1
-    short = rows[:keep] if not key else {**result, key: rows[:keep]}
+    short = {**result, key: rows[:keep]} if key else rows[:keep]
     if spare < 0:
-        return _COMPACT(short)[:most], "cut mid-object", None
-    return short, f"first {keep} of {len(rows)} {key}; ask for the next page", None
+        return _COMPACT(short)[:most], "cut mid-object"
+    return short, f"first {keep} of {len(rows)} {key}; ask for the next page"
 
 
-def _fit(result: Any, most: int = 0) -> tuple[Any, str]:
-    short, cut, _ = _fit_encoded(result, most)
-    return short, cut
+@contextlib.contextmanager
+def in_doubt(forget):
+    """A change that broke off may have been made: what the log knows of the chat is not trusted any more."""
+    try:
+        yield
+    except api.Refused:
+        raise
+    except BaseException:
+        if tg.CHANGED.get():
+            forget()
+        raise
 
 
 @contextlib.asynccontextmanager
@@ -963,17 +906,11 @@ def register(server: MCPServer, app: Telex) -> None:
                 if not comment_on:
                     await app.unchanged(a, peer, here, seen)
                 before = app.tops()[a.alias].get(here)
-                try:
+                with in_doubt(lambda: comment_on or a.log.invalidate(here)):
                     if media:
-                        sent = await a.send_file(
-                            peer, media if len(media) > 1 else media[0], caption=text, **common
-                        )
+                        sent = await a.send_file(peer, media if len(media) > 1 else media[0], caption=text, **common)
                     else:
                         sent = await a.send_message(peer, text, **common)
-                except BaseException:
-                    if not comment_on and tg.CHANGED.get():
-                        a.log.invalidate(here)
-                    raise
                 sent_list = sent if isinstance(sent, list) else [sent]
                 rows = [tg.brief(m) for m in sent_list]
                 left = ""
@@ -1067,23 +1004,17 @@ def register(server: MCPServer, app: Telex) -> None:
         async with telling(write=True):
             a = app.account(account)
             audit(a.alias, action, args)
-            targets: set[int] = set()
-            if action in MSG_ACTIONS:
-                for key in ("chat", "to"):
-                    if key in args and (cid := await resolve_chat_id(a, args[key])) is not None:
-                        targets.add(cid)
-            try:
+            named = [args[key] for key in ("chat", "to") if key in args] if action in MSG_ACTIONS else []
+            targets = {await resolve_chat_id(a, raw) for raw in named} - {None}
+
+            def forget() -> None:
+                for chat in targets:
+                    a.log.invalidate(chat)
+                if not targets and action in ("delete", "ban"):
+                    a.log.invalidate(non_channels=True)
+
+            with in_doubt(forget):
                 done = await acts.act(a, action, args)
-            except api.Refused:
-                raise
-            except BaseException:
-                if tg.CHANGED.get():
-                    if targets:
-                        for cid in targets:
-                            a.log.invalidate(cid)
-                    elif action in ("delete", "ban"):
-                        a.log.invalidate(non_channels=True)
-                raise
             if token := get_access_token():
                 for m in done.get("sent") or [] if isinstance(done, dict) else []:
                     app.forwarded[Reader(token.token, a.alias, m["chat_id"])].add(m["id"])
@@ -1109,34 +1040,20 @@ def register(server: MCPServer, app: Telex) -> None:
             a = app.account(account)
             args = args or {}
             audit(a.alias, method, args)
-            target: int | None = None
-            if method == "messages.deleteChatUser":
-                target = await resolve_chat_id(a, args.get("chat_id"), basic_group=True)
-            elif method in DELETE_METHODS or method == "messages.sendMessage":
-                raw_target = args.get("peer") if "peer" in args else args.get("channel")
-                target = await resolve_chat_id(a, raw_target)
-            try:
+            named = args.get("chat_id") if method == "messages.deleteChatUser" else args.get("peer", args.get("channel"))
+            touches = method in DELETE_METHODS or method == "messages.sendMessage"
+            target = await resolve_chat_id(a, named, basic_group=method == "messages.deleteChatUser") if touches else None
+
+            def forget() -> None:
+                if touches:
+                    a.log.invalidate(target, non_channels=target is None and method == "messages.deleteMessages")
+
+            with in_doubt(forget):
                 res = await a.invoke(method, args, write=True)
-            except BaseException:
-                if tg.CHANGED.get() and (method in DELETE_METHODS or method == "messages.sendMessage"):
-                    if target is not None:
-                        a.log.invalidate(target)
-                    elif method in NON_CHANNEL_DELETES:
-                        a.log.invalidate(non_channels=True)
-                    else:
-                        a.log.invalidate()
-                raise
             if method == "messages.deleteMessages" and isinstance(args.get("id"), list):
-                ids = [int(i) for i in args["id"] if isinstance(i, int) or str(i).isdigit()]
-                if ids:
-                    a.gone(ids, None)
+                a.gone([int(i) for i in args["id"] if isinstance(i, int) or str(i).isdigit()], None)
             elif method in DELETE_METHODS:
-                if target is not None:
-                    a.log.invalidate(target)
-                elif method in NON_CHANNEL_DELETES:
-                    a.log.invalidate(non_channels=True)
-                else:
-                    a.log.invalidate()
+                forget()
             return out(res)
 
     async def copies(a: tg.Account) -> list[dict]:
@@ -1227,11 +1144,8 @@ async def slim(accounts: list[tg.Account] = ()) -> None:
     gc.set_threshold(50_000, g1, g2)
     while True:
         for a in accounts:
-            if hasattr(a.log, "shrink"):
-                a.log.shrink()
-            else:
-                with contextlib.suppress(Exception):
-                    a.log.db.execute("PRAGMA shrink_memory")
+            with contextlib.suppress(sqlite3.Error):
+                a.log.db.execute("PRAGMA shrink_memory")
         gc.collect()
         _trim_heap()
         await asyncio.sleep(1200)
