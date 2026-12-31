@@ -267,35 +267,33 @@ def _readline(stream) -> bytes:
     return bytes(buf)
 
 
-def serve_tests(specs: list[TestSpec]) -> None:
-    by_id = {s.id: s for s in specs}
-    reader, writer = _open_channel()
-    session: _Session | None = None
+class _Server:
+    def __init__(self, specs: list[TestSpec]):
+        self.specs = specs
+        self.by_id = {s.id: s for s in specs}
+        self.reader, self.writer = _open_channel()
+        self.session: _Session | None = None
 
-    def send(reply: dict[str, Any]) -> None:
-        writer.write(_dumps(reply))
-        writer.flush()
+    def send(self, reply: dict[str, Any]) -> None:
+        self.writer.write(_dumps(reply))
+        self.writer.flush()
 
-    def attach_state(reply: dict[str, Any], sess: _Session) -> None:
+    def attach_state(self, reply: dict[str, Any], sess: _Session) -> None:
         st = sess.trial.state()
         if st is not _UNSET:
             reply["state"] = st
 
-    def close_session() -> None:
-        nonlocal session
-        if session is not None:
-            try:
-                session.run(session.trial.close)
-            finally:
-                try:
-                    session.loop.close()
-                finally:
-                    session = None
+    def close_session(self) -> None:
+        if self.session is None:
+            return
+        sess, self.session = self.session, None
+        try:
+            sess.run(sess.trial.close)
+        finally:
+            sess.loop.close()
 
-    def flush_round(sess: _Session) -> None:
-        acts = sess.round_acts
-        sess.round_acts = []
-        sess.round_expected = 0
+    def flush_round(self, sess: _Session) -> None:
+        acts, sess.round_acts, sess.round_expected = sess.round_acts, [], 0
         actions = [a for _, a, _ in acts]
         try:
             results = sess.run(sess.trial.round, actions)
@@ -304,146 +302,132 @@ def serve_tests(specs: list[TestSpec]) -> None:
             for (act_id, _, _), res in zip(acts, results, strict=True):
                 reply = _base_reply(act_id, sess.node)
                 reply["result"] = res
-                attach_state(reply, sess)
-                send(reply)
+                self.attach_state(reply, sess)
+                self.send(reply)
         except BaseException as exc:  # noqa: BLE001
             for act_id, _, _ in acts:
-                send(_from_exception(act_id, exc, sess))
+                self.send(_from_exception(act_id, exc, sess))
 
-    while True:
-        raw = _readline(reader)
-        if not raw:
-            close_session()
-            break
-        line = raw.strip()
-        if not line:
-            continue
-        req = json.loads(line)
-        req_id = req["id"]
-        op = req["op"]
+    def _op_describe(self, req_id: int, _req: dict[str, Any]) -> None:
+        reply = _base_reply(req_id)
+        reply["result"] = {"tests": [s.to_info() for s in self.specs]}
+        self.send(reply)
 
-        if op == "describe":
-            reply = _base_reply(req_id)
-            reply["result"] = {"tests": [s.to_info() for s in specs]}
-            send(reply)
-            continue
+    def _op_open(self, req_id: int, req: dict[str, Any]) -> None:
+        self.close_session()
+        test_id = req.get("test") or self.specs[0].id
+        spec = self.by_id.get(test_id)
+        if spec is None:
+            self.send(_fail_reply(req_id, "protocol", f"unknown test: {test_id}"))
+            return
+        node = (req.get("nodes") or spec.hosts)[0]
+        now_ns, seed = int(req.get("nowNs", "0")), int(req.get("seed", "0"))
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        trial = spec.factory()
+        sess = _Session(spec, node, now_ns, trial, loop)
+        trial._collect = sess.collect
+        ctx = OpenCtx(
+            seed=seed,
+            now_ns=now_ns,
+            node=node,
+            data_dir=req.get("dataDir", ""),
+            bug=req.get("bug"),
+            restart=bool(req.get("restart", False)),
+        )
+        try:
+            sess.run(trial.open, ctx)
+            self.session = sess
+            reply = _base_reply(req_id, node)
+            self.attach_state(reply, sess)
+            if sess.labels:
+                reply["labels"], sess.labels = sess.labels, []
+            self.send(reply)
+        except BaseException as exc:  # noqa: BLE001
+            self.send(_from_exception(req_id, exc, sess))
+            loop.close()
 
-        if op == "open":
-            close_session()
-            test_id = req.get("test") or specs[0].id
-            spec = by_id.get(test_id)
-            if spec is None:
-                send(_fail_reply(req_id, "protocol", f"unknown test: {test_id}"))
-                continue
-            nodes = req.get("nodes") or spec.hosts
-            node = nodes[0]
-            now_ns = int(req.get("nowNs", "0"))
-            seed = int(req.get("seed", "0"))
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            trial = spec.factory()
-            sess = _Session(spec, node, now_ns, trial, loop)
-            trial._collect = sess.collect
-            ctx = OpenCtx(
-                seed=seed,
-                now_ns=now_ns,
-                node=node,
-                data_dir=req.get("dataDir", ""),
-                bug=req.get("bug"),
-                restart=bool(req.get("restart", False)),
-            )
-            try:
-                sess.run(trial.open, ctx)
-                session = sess
-                reply = _base_reply(req_id, node)
-                attach_state(reply, sess)
-                if sess.labels:
-                    reply["labels"] = sess.labels
-                    sess.labels = []
-                send(reply)
-            except BaseException as exc:  # noqa: BLE001
-                send(_from_exception(req_id, exc, sess))
-                loop.close()
-            continue
+    def _op_close(self, req_id: int, _req: dict[str, Any]) -> None:
+        self.close_session()
+        self.send(_base_reply(req_id))
 
-        if op == "close":
-            close_session()
-            send(_base_reply(req_id))
-            continue
+    def _op_choices(self, req_id: int, _req: dict[str, Any], sess: _Session) -> None:
+        items = sess.run(sess.trial.choices)
+        reply = _base_reply(req_id, sess.node)
+        reply["result"] = {"choices": items}
+        self.send(reply)
 
-        if session is None:
-            send(_fail_reply(req_id, "not-open", f"received {op} before open"))
-            continue
+    def _op_act(self, req_id: int, req: dict[str, Any], sess: _Session) -> None:
+        sess.now_ns = max(sess.now_ns, int(req.get("nowNs", "0")))
+        calls = int(((req.get("schedules") or {}).get("runtime") or {}).get("calls") or 0)
+        if sess.round_expected > 0:
+            sess.round_acts.append((req_id, req["action"], sess.now_ns))
+            if len(sess.round_acts) >= sess.round_expected:
+                self.flush_round(sess)
+            return
+        if calls >= 2:
+            sess.round_expected = calls
+            sess.round_acts = [(req_id, req["action"], sess.now_ns)]
+            return
+        res = sess.run(sess.trial.act, req["action"])
+        reply = _base_reply(req_id, sess.node)
+        reply["result"] = res
+        self.attach_state(reply, sess)
+        self.send(reply)
 
-        if op == "choices":
-            try:
-                items = session.run(session.trial.choices)
-                reply = _base_reply(req_id, session.node)
-                reply["result"] = {"choices": items}
-                send(reply)
-            except BaseException as exc:  # noqa: BLE001
-                send(_from_exception(req_id, exc, session))
-            continue
+    def _op_reply(self, req_id: int, _req: dict[str, Any], sess: _Session) -> None:
+        reply = _base_reply(req_id, sess.node)
+        self.attach_state(reply, sess)
+        self.send(reply)
 
-        if op == "act":
-            session.now_ns = max(session.now_ns, int(req.get("nowNs", "0")))
-            schedules = req.get("schedules") or {}
-            rt = schedules.get("runtime") or {}
-            calls = int(rt.get("calls") or 0)
-            if session.round_expected > 0:
-                session.round_acts.append((req_id, req["action"], session.now_ns))
-                if len(session.round_acts) >= session.round_expected:
-                    flush_round(session)
-                continue
-            if calls >= 2:
-                session.round_expected = calls
-                session.round_acts = [(req_id, req["action"], session.now_ns)]
-                continue
-            try:
-                res = session.run(session.trial.act, req["action"])
-                reply = _base_reply(req_id, session.node)
-                reply["result"] = res
-                attach_state(reply, session)
-                send(reply)
-            except BaseException as exc:  # noqa: BLE001
-                send(_from_exception(req_id, exc, session))
-            continue
+    def _op_check(self, req_id: int, _req: dict[str, Any], sess: _Session) -> None:
+        sess.labels = []
+        sess.run(sess.trial.check)
+        reply = _base_reply(req_id, sess.node)
+        self.attach_state(reply, sess)
+        if sess.labels:
+            reply["labels"], sess.labels = sess.labels, []
+        self.send(reply)
 
-        if op == "reply":
-            reply = _base_reply(req_id, session.node)
-            attach_state(reply, session)
-            send(reply)
-            continue
+    def _op_settle(self, req_id: int, _req: dict[str, Any], sess: _Session) -> None:
+        snap = sess.run(sess.trial.observe)
+        reply = _base_reply(req_id, sess.node)
+        reply["result"] = snap
+        self.send(reply)
 
-        if op == "check":
-            session.labels = []
-            try:
-                session.run(session.trial.check)
-                reply = _base_reply(req_id, session.node)
-                attach_state(reply, session)
-                if session.labels:
-                    reply["labels"] = session.labels
-                    session.labels = []
-                send(reply)
-            except BaseException as exc:  # noqa: BLE001
-                send(_from_exception(req_id, exc, session))
-            continue
+    def _op_turn(self, req_id: int, req: dict[str, Any], sess: _Session) -> None:
+        sess.now_ns = max(sess.now_ns, int(req.get("nowNs", "0")))
+        reply = _base_reply(req_id, sess.node)
+        self.attach_state(reply, sess)
+        self.send(reply)
 
-        if op == "settle":
-            try:
-                snap = session.run(session.trial.observe)
-                reply = _base_reply(req_id, session.node)
-                reply["result"] = snap
-                send(reply)
-            except BaseException as exc:  # noqa: BLE001
-                send(_from_exception(req_id, exc, session))
-            continue
+    def dispatch(self, req: dict[str, Any]) -> None:
+        req_id, op = req["id"], req["op"]
+        if op in ("describe", "open", "close"):
+            getattr(self, f"_op_{op}")(req_id, req)
+            return
+        if self.session is None:
+            self.send(_fail_reply(req_id, "not-open", f"received {op} before open"))
+            return
+        handler = getattr(self, f"_op_{op}", None)
+        if handler is None:
+            self.send(_fail_reply(req_id, "protocol", f"unsupported op: {op}", node=self.session.node))
+            return
+        try:
+            handler(req_id, req, self.session)
+        except BaseException as exc:  # noqa: BLE001
+            self.send(_from_exception(req_id, exc, self.session))
 
-        if op == "turn":
-            session.now_ns = max(session.now_ns, int(req.get("nowNs", "0")))
-            reply = _base_reply(req_id, session.node)
-            attach_state(reply, session)
-            send(reply)
-            continue
+    def run(self) -> None:
+        while True:
+            raw = _readline(self.reader)
+            if not raw:
+                self.close_session()
+                return
+            line = raw.strip()
+            if line:
+                self.dispatch(json.loads(line))
 
-        send(_fail_reply(req_id, "protocol", f"unsupported op: {op}", node=session.node))
+
+def serve_tests(specs: list[TestSpec]) -> None:
+    _Server(specs).run()

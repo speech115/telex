@@ -62,111 +62,109 @@ class MemorySpansFtsModel(TearModel):
         out.append(choice({"op": "reopen"}, weight=2))
         return out
 
-    def act(self, action: Any) -> Any:
-        op = action["op"]
+    def _op_follow_start(self, action: Any) -> dict[str, Any]:
+        c = action["chat"]
+        self.log.follow.add(c)
+        self.followed.add(c)
+        with self.log.db:
+            self.log.news_begin_after(c, self.next_live_id[c] - 1)
+        return {"follow": c}
 
-        if op == "follow_start":
-            c = action["chat"]
-            self.log.follow.add(c)
-            self.followed.add(c)
-            with self.log.db:
-                self.log.news_begin_after(c, self.next_live_id[c] - 1)
-            return {"follow": c}
+    def _op_live_add(self, action: Any) -> dict[str, Any]:
+        c = action["chat"]
+        mid = self.next_live_id[c]
+        self.next_live_id[c] += 1
+        w = self._next_unique_word("live")
+        row = {"chat_id": c, "id": mid, "date": NOW, "from_id": c, "text": w, "media": "photo"}
+        self.log.add([row], live=True)
+        with self.log.db:
+            self.log.grown(c, mid)
+        self.live_words[(c, mid)] = w
+        self.active_ids[c].append(mid)
+        return {"chat": c, "mid": mid, "word": w}
 
-        if op == "live_add":
-            c = action["chat"]
-            mid = self.next_live_id[c]
-            self.next_live_id[c] += 1
-            w = self._next_unique_word("live")
-            row = {"chat_id": c, "id": mid, "date": NOW, "from_id": c, "text": w, "media": "photo"}
-            self.log.add([row], live=True)
-            with self.log.db:
-                self.log.grown(c, mid)
-            self.live_words[(c, mid)] = w
-            self.active_ids[c].append(mid)
-            return {"chat": c, "mid": mid, "word": w}
-
-        if op == "page":
-            c, low, high = action["chat"], action["low"], action["high"]
-            rows = []
-            for mid in range(low, high + 1):
-                if (c, mid) not in self.live_words:
-                    w = self._next_unique_word("hist")
-                    rows.append({"chat_id": c, "id": mid, "date": OLD, "from_id": c, "text": w})
-                    self.live_words[(c, mid)] = w
-                    self.active_ids[c].append(mid)
-            self.log.page(c, rows, low, high)
-            return {"chat": c, "span": [low, high], "inserted": len(rows)}
-
-        if op == "edit":
-            c, mid = action["chat"], action["mid"]
-            old_w = self.live_words.get((c, mid))
-            new_w = self._next_unique_word("edit")
-            if self.bug == "skip-fts-reindex":
-                with self.log.db:
-                    self.log.db.execute(
-                        "UPDATE messages SET text=?, edited_at=? WHERE peer_id=? AND message_id=?",
-                        (new_w, NOW, c, mid),
-                    )
-            else:
-                self.log.add(
-                    [{"chat_id": c, "id": mid, "date": NOW, "from_id": c, "text": new_w, "edited": NOW}],
-                    live=True,
-                )
-            if old_w:
-                self.replaced_words.add(old_w)
-            self.live_words[(c, mid)] = new_w
-            return {"edited": [c, mid], "new": new_w}
-
-        if op == "heard":
-            c, mid = action["chat"], action["mid"]
-            w = self._next_unique_word("voice")
-            self.log.heard((c, mid), w, "gigaam")
-            return {"heard": [c, mid], "word": w}
-
-        if op == "pictured":
-            c, mid = action["chat"], action["mid"]
-            row = self.log.db.execute(
-                "SELECT edited_at FROM messages WHERE peer_id=? AND message_id=?", (c, mid)
-            ).fetchone()
-            if row is not None:
-                w = self._next_unique_word("ocr")
-                self.log.pictured((c, mid, row[0]), f"hash-{c}-{mid}-{self.word_seq}", (w, "ocr"))
-                return {"pictured": [c, mid], "word": w}
-            return {"pictured": None}
-
-        if op == "pre_delete":
-            c, mid = action["chat"], action["mid"]
+    def _op_page(self, action: Any) -> dict[str, Any]:
+        c, low, high = action["chat"], action["low"], action["high"]
+        rows = []
+        for mid in range(low, high + 1):
             if (c, mid) not in self.live_words:
-                self.pre_deleted.add((c, mid))
-            self.deleted_keys.add((c, mid))
-            self.log.deleted([mid], c)
-            return {"pre_deleted": [c, mid]}
+                w = self._next_unique_word("hist")
+                rows.append({"chat_id": c, "id": mid, "date": OLD, "from_id": c, "text": w})
+                self.live_words[(c, mid)] = w
+                self.active_ids[c].append(mid)
+        self.log.page(c, rows, low, high)
+        return {"chat": c, "span": [low, high], "inserted": len(rows)}
 
-        if op == "delete_existing":
-            c, mid = action["chat"], action["mid"]
-            self.deleted_keys.add((c, mid))
-            self.log.deleted([mid], c)
-            return {"deleted": [c, mid]}
+    def _op_edit(self, action: Any) -> dict[str, Any]:
+        c, mid = action["chat"], action["mid"]
+        old_w = self.live_words.get((c, mid))
+        new_w = self._next_unique_word("edit")
+        if self.bug == "skip-fts-reindex":
+            with self.log.db:
+                self.log.db.execute(
+                    "UPDATE messages SET text=?, edited_at=? WHERE peer_id=? AND message_id=?",
+                    (new_w, NOW, c, mid),
+                )
+        else:
+            self.log.add(
+                [{"chat_id": c, "id": mid, "date": NOW, "from_id": c, "text": new_w, "edited": NOW}],
+                live=True,
+            )
+        if old_w:
+            self.replaced_words.add(old_w)
+        self.live_words[(c, mid)] = new_w
+        return {"edited": [c, mid], "new": new_w}
 
-        if op == "add_service_777000":
-            w = self._next_unique_word("code777")
-            self.log.add([{"chat_id": 777000, "id": self.word_seq, "date": NOW, "from_id": 777000, "text": w}], live=True)
-            self.secret_word = w
-            return {"service_word": w}
+    def _op_heard(self, action: Any) -> dict[str, Any]:
+        c, mid = action["chat"], action["mid"]
+        w = self._next_unique_word("voice")
+        self.log.heard((c, mid), w, "gigaam")
+        return {"heard": [c, mid], "word": w}
 
-        if op == "invalidate":
-            c = action["chat"]
-            self.log.invalidate(c)
-            self.followed.discard(c)
-            return {"invalidated": c}
+    def _op_pictured(self, action: Any) -> dict[str, Any]:
+        c, mid = action["chat"], action["mid"]
+        row = self.log.db.execute(
+            "SELECT edited_at FROM messages WHERE peer_id=? AND message_id=?", (c, mid)
+        ).fetchone()
+        if row is not None:
+            w = self._next_unique_word("ocr")
+            self.log.pictured((c, mid, row[0]), f"hash-{c}-{mid}-{self.word_seq}", (w, "ocr"))
+            return {"pictured": [c, mid], "word": w}
+        return {"pictured": None}
 
-        if op == "reopen":
-            self.log.db.close()
-            self.log = tg.Log(self.db_path)
-            return {"reopened": True}
+    def _op_pre_delete(self, action: Any) -> dict[str, Any]:
+        c, mid = action["chat"], action["mid"]
+        if (c, mid) not in self.live_words:
+            self.pre_deleted.add((c, mid))
+        self.deleted_keys.add((c, mid))
+        self.log.deleted([mid], c)
+        return {"pre_deleted": [c, mid]}
 
-        raise ValueError(f"unknown op: {op}")
+    def _op_delete_existing(self, action: Any) -> dict[str, Any]:
+        c, mid = action["chat"], action["mid"]
+        self.deleted_keys.add((c, mid))
+        self.log.deleted([mid], c)
+        return {"deleted": [c, mid]}
+
+    def _op_add_service_777000(self, _action: Any) -> dict[str, Any]:
+        w = self._next_unique_word("code777")
+        self.log.add([{"chat_id": 777000, "id": self.word_seq, "date": NOW, "from_id": 777000, "text": w}], live=True)
+        self.secret_word = w
+        return {"service_word": w}
+
+    def _op_invalidate(self, action: Any) -> dict[str, Any]:
+        c = action["chat"]
+        self.log.invalidate(c)
+        self.followed.discard(c)
+        return {"invalidated": c}
+
+    def _op_reopen(self, _action: Any) -> dict[str, Any]:
+        self.log.db.close()
+        self.log = tg.Log(self.db_path)
+        return {"reopened": True}
+
+    def act(self, action: Any) -> Any:
+        return getattr(self, f"_op_{action['op']}")(action)
 
     def check(self) -> None:
         head = self.log.head()

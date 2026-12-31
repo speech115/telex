@@ -84,116 +84,116 @@ class CloneLedgerModel(TearModel):
         out.append(choice({"op": "advance_hour"}, weight=1))
         return out
 
-    async def act(self, action: Any) -> Any:
-        op = action["op"]
+    def _op_add_text(self, _action: Any) -> dict[str, Any]:
+        i = self.next_src_id
+        self.next_src_id += 1
+        self.tg.chats[HERE][i] = post(i, f"[src={i}] source-post-number-{i:04d}-body")
+        self.alive_src.append(i)
+        return {"added": i, "kind": "text"}
 
-        if op in ("add_text", "add_photo", "add_album", "add_fwd", "add_reply", "edit", "delete_src", "pin_toggle"):
-            self.synced_now = False
+    def _op_add_photo(self, _action: Any) -> dict[str, Any]:
+        i = self.next_src_id
+        self.next_src_id += 1
+        self.tg.chats[HERE][i] = post(i, f"[src={i}] source-photo-caption-{i:04d}", media=photo(i * 10))
+        self.alive_src.append(i)
+        return {"added": i, "kind": "photo"}
 
-        if op == "add_text":
-            i = self.next_src_id
-            self.next_src_id += 1
-            self.tg.chats[HERE][i] = post(i, f"[src={i}] source-post-number-{i:04d}-body")
-            self.alive_src.append(i)
-            return {"added": i, "kind": "text"}
+    def _op_add_album(self, _action: Any) -> dict[str, Any]:
+        i1, i2 = self.next_src_id, self.next_src_id + 1
+        self.next_src_id += 2
+        gid = self.next_group_id
+        self.next_group_id += 1
+        self.tg.chats[HERE][i1] = post(i1, f"[src={i1}] source-album-caption-{i1:04d}", media=photo(i1 * 10), grouped_id=gid)
+        self.tg.chats[HERE][i2] = post(i2, "", media=photo(i2 * 10), grouped_id=gid)
+        self.alive_src.extend([i1, i2])
+        return {"added": [i1, i2], "kind": "album"}
 
-        if op == "add_photo":
-            i = self.next_src_id
-            self.next_src_id += 1
-            self.tg.chats[HERE][i] = post(i, f"[src={i}] source-photo-caption-{i:04d}", media=photo(i * 10))
-            self.alive_src.append(i)
-            return {"added": i, "kind": "photo"}
+    def _op_add_fwd(self, _action: Any) -> dict[str, Any]:
+        i = self.next_src_id
+        self.next_src_id += 1
+        header = t.MessageFwdHeader(date=NOW, from_name="someone")
+        self.tg.chats[HERE][i] = post(i, f"[src={i}] forwarded-post-number-{i:04d}", fwd_from=header)
+        self.alive_src.append(i)
+        self.fwd_src.add(i)
+        return {"added": i, "kind": "fwd"}
 
-        if op == "add_album":
-            i1, i2 = self.next_src_id, self.next_src_id + 1
-            self.next_src_id += 2
-            gid = self.next_group_id
-            self.next_group_id += 1
-            self.tg.chats[HERE][i1] = post(i1, f"[src={i1}] source-album-caption-{i1:04d}", media=photo(i1 * 10), grouped_id=gid)
-            self.tg.chats[HERE][i2] = post(i2, "", media=photo(i2 * 10), grouped_id=gid)
-            self.alive_src.extend([i1, i2])
-            return {"added": [i1, i2], "kind": "album"}
+    def _op_add_reply(self, action: Any) -> dict[str, Any]:
+        target = action["target"]
+        i = self.next_src_id
+        self.next_src_id += 1
+        self.tg.chats[HERE][i] = post(i, f"[src={i}] reply-to-target-{target:04d}-body", reply_to=answer(target))
+        self.alive_src.append(i)
+        return {"added": i, "kind": "reply", "target": target}
 
-        if op == "add_fwd":
-            i = self.next_src_id
-            self.next_src_id += 1
-            header = t.MessageFwdHeader(date=NOW, from_name="someone")
-            self.tg.chats[HERE][i] = post(i, f"[src={i}] forwarded-post-number-{i:04d}", fwd_from=header)
-            self.alive_src.append(i)
-            self.fwd_src.add(i)
-            return {"added": i, "kind": "fwd"}
+    def _op_edit(self, action: Any) -> dict[str, Any]:
+        i = action["id"]
+        if i in self.tg.chats[HERE] and self.tg.chats[HERE][i] is not None:
+            self.edit_rev += 1
+            self.tg.chats[HERE][i].message = f"[src={i}] edited-post-number-{i:04d}-rev-{self.edit_rev:02d}"
+            return {"edited": i, "rev": self.edit_rev}
+        return {"edited": None}
 
-        if op == "add_reply":
-            target = action["target"]
-            i = self.next_src_id
-            self.next_src_id += 1
-            self.tg.chats[HERE][i] = post(i, f"[src={i}] reply-to-target-{target:04d}-body", reply_to=answer(target))
-            self.alive_src.append(i)
-            return {"added": i, "kind": "reply", "target": target}
+    def _op_delete_src(self, action: Any) -> dict[str, Any]:
+        i = action["id"]
+        if i in self.alive_src:
+            self.alive_src.remove(i)
+            self.deleted_src.add(i)
+            self.tg.chats[HERE].pop(i, None)
+            return {"deleted": i}
+        return {"deleted": None}
 
-        if op == "edit":
-            i = action["id"]
-            if i in self.tg.chats[HERE] and self.tg.chats[HERE][i] is not None:
-                self.edit_rev += 1
-                self.tg.chats[HERE][i].message = f"[src={i}] edited-post-number-{i:04d}-rev-{self.edit_rev:02d}"
-                return {"edited": i, "rev": self.edit_rev}
-            return {"edited": None}
+    def _op_pin_toggle(self, action: Any) -> dict[str, Any]:
+        i = action["id"]
+        m = self.tg.chats[HERE].get(i)
+        if m is not None:
+            m.pinned = not bool(m.pinned)
+            return {"pinned": i, "val": m.pinned}
+        return {"pinned": None}
 
-        if op == "delete_src":
-            i = action["id"]
-            if i in self.alive_src:
-                self.alive_src.remove(i)
-                self.deleted_src.add(i)
-                self.tg.chats[HERE].pop(i, None)
-                return {"deleted": i}
-            return {"deleted": None}
+    def _op_reopen(self, _action: Any) -> dict[str, Any]:
+        self._reopen_ledger()
+        return {"reopened": True}
 
-        if op == "pin_toggle":
-            i = action["id"]
-            m = self.tg.chats[HERE].get(i)
-            if m is not None:
-                m.pinned = not bool(m.pinned)
-                return {"pinned": i, "val": m.pinned}
-            return {"pinned": None}
+    def _op_advance_hour(self, _action: Any) -> dict[str, Any]:
+        self.clock.at += 3602
+        return {"clock": self.clock.at}
 
-        if op == "reopen":
-            self._reopen_ledger()
-            return {"reopened": True}
-
-        if op == "advance_hour":
-            self.clock.at += 3602
-            return {"clock": self.clock.at}
-
-        if op in ("sync", "sync_drop"):
-            self.tg.sent.clear()
-            self.tg.fail = {action["at"]: action["when"]} if op == "sync_drop" else {}
-            if self.bug == "forget-ledger-after-drop" and op == "sync_drop":
+    async def _run_sync(self, fail_map: dict[int, str], drop: bool) -> dict[str, Any]:
+        self.tg.sent.clear()
+        self.tg.fail = fail_map
+        if self.bug == "forget-ledger-after-drop" and drop:
+            with self.ledger.db:
+                self.ledger.db.execute("DELETE FROM sent")
+        try:
+            report = await clone.run(self.tg, self.ledger)
+        except Lost:
+            if self.bug == "forget-ledger-after-drop":
                 with self.ledger.db:
                     self.ledger.db.execute("DELETE FROM sent")
-            try:
-                report = await clone.run(self.tg, self.ledger)
-            except Lost:
-                if self.bug == "forget-ledger-after-drop":
-                    with self.ledger.db:
-                        self.ledger.db.execute("DELETE FROM sent")
-                self.tg.fail = {}
-                self.syncs_failed += 1
-                self.synced_now = False
-                self._reopen_ledger()
-                return {"sync": "lost"}
             self.tg.fail = {}
-            self.syncs_ok += 1
-            self.synced_now = True
-            self.last_report_ok = bool(report.ok)
-            self.last_report_diff = list(report.different)
-            return {
-                "sync": "ok",
-                "ok": report.ok,
-                "different": list(report.different),
-                "outcomes": dict(report.outcomes),
-            }
+            self.syncs_failed += 1
+            self.synced_now = False
+            self._reopen_ledger()
+            return {"sync": "lost"}
+        self.tg.fail = {}
+        self.syncs_ok += 1
+        self.synced_now = True
+        self.last_report_ok = bool(report.ok)
+        self.last_report_diff = list(report.different)
+        return {"sync": "ok", "ok": report.ok, "different": list(report.different), "outcomes": dict(report.outcomes)}
 
-        raise ValueError(f"unknown op: {op}")
+    async def _op_sync(self, _action: Any) -> dict[str, Any]:
+        return await self._run_sync({}, drop=False)
+
+    async def _op_sync_drop(self, action: Any) -> dict[str, Any]:
+        return await self._run_sync({action["at"]: action["when"]}, drop=True)
+
+    async def act(self, action: Any) -> Any:
+        op = action["op"]
+        if op in ("add_text", "add_photo", "add_album", "add_fwd", "add_reply", "edit", "delete_src", "pin_toggle"):
+            self.synced_now = False
+        res = getattr(self, f"_op_{op}")(action)
+        return await res if hasattr(res, "__await__") else res
 
     def check(self) -> None:
         pairs = self.ledger.pairs()

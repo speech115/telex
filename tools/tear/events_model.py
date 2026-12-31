@@ -129,106 +129,99 @@ class EventsWebhookModel(TearModel):
         out.append(choice({"op": "set_status", "status": "conn_err", "fail_101": False}, weight=2))
         return out
 
+    async def _op_subscribe(self, action: Any) -> dict[str, Any]:
+        sec = SECRET if action["secret"] == "s1" else OTHER
+        payload: dict[str, Any] = {"name": events.NAME, "delivery": {"mode": "webhook", "url": URL, "secret": sec}}
+        if action.get("use_cursor") and self.last_cursor:
+            payload["cursor"] = self.last_cursor
+        res = await self.ev.subscribe(None, events.Subscribe.model_validate(payload))
+        self.active_sub_id = res["id"]
+        if action.get("use_cursor") and self.last_cursor:
+            self.had_replay_window = True
+        else:
+            self.last_cursor = res["cursor"]
+        return {"subscribed": res["id"], "secret": action["secret"], "cursor": action.get("use_cursor", False)}
+
+    async def _op_unsubscribe(self, _action: Any) -> dict[str, Any]:
+        await self.ev.unsubscribe(
+            None,
+            events.Subscribe.model_validate({"name": events.NAME, "delivery": {"mode": "webhook", "url": URL}}),
+        )
+        self.active_sub_id = None
+        self.last_saved_at.clear()
+        self.expected_new_ids.clear()
+        self.expected_heard_ids.clear()
+        return {"unsubscribed": True}
+
+    def _op_incoming(self, action: Any) -> dict[str, Any]:
+        acc_idx, chat = action["acc"], action["chat"]
+        acc = self.accounts[acc_idx]
+        mid = self.next_msg_id
+        self.next_msg_id += 1
+        row: dict[str, Any] = {
+            "chat_id": chat,
+            "id": mid,
+            "date": _iso(),
+            "from_id": 1 if action["from_me"] else chat,
+            "from": "Me" if action["from_me"] else "Masha",
+            "text": "" if action["voice"] else f"hello-{mid}",
+        }
+        if action["voice"]:
+            row["media"] = "voice"
+        acc.log.add([row], live=True)
+        if self.active_sub_id is not None and not action["from_me"] and chat != 777000:
+            self.expected_new_ids.add(f"tg_{acc.alias}_{chat}_{mid}_new")
+        (self.added_voices if action["voice"] else self.added_texts).append((acc_idx, chat, mid))
+        return {"acc": acc.alias, "chat": chat, "mid": mid}
+
+    def _op_transcribe(self, action: Any) -> dict[str, Any]:
+        key = (action["acc"], action["chat"], action["mid"])
+        acc = self.accounts[key[0]]
+        if key in self.added_voices:
+            self.added_voices.remove(key)
+            acc.log.heard((key[1], key[2]), f"spoken-{key[2]}", "whisper")
+            if self.active_sub_id is not None and key[1] != 777000:
+                self.expected_heard_ids.add(f"tg_{acc.alias}_{key[1]}_{key[2]}_heard")
+        return {"transcribed": key[2]}
+
+    def _op_edit(self, action: Any) -> dict[str, Any]:
+        acc, chat, mid = self.accounts[action["acc"]], action["chat"], action["mid"]
+        acc.log.add(
+            [
+                {
+                    "chat_id": chat,
+                    "id": mid,
+                    "date": _iso(),
+                    "from_id": chat,
+                    "from": "Masha",
+                    "text": f"edit-{mid}",
+                    "edited": _iso(5),
+                }
+            ],
+            live=True,
+        )
+        return {"edited": mid}
+
+    def _op_set_status(self, action: Any) -> dict[str, Any]:
+        self.webhook_status = action["status"]
+        self.fail_chat_101 = bool(action.get("fail_101", False))
+        return {"status": self.webhook_status, "fail_101": self.fail_chat_101}
+
+    async def _op_step(self, _action: Any) -> dict[str, Any]:
+        before = len(self.delivered)
+        for sid in list(self.ev.subs):
+            await self.ev.step(sid)
+        return {"sent": len(self.delivered) - before, "failed": bool(self.ev.failed)}
+
+    def _op_restart(self, _action: Any) -> dict[str, Any]:
+        if self.ev.failed or any(self.ev.told.values()):
+            self.had_replay_window = True
+        self._reload_events()
+        return {"restarted": True, "subs": len(self.ev.subs)}
+
     async def act(self, action: Any) -> Any:
-        op = action["op"]
-
-        if op == "subscribe":
-            sec = SECRET if action["secret"] == "s1" else OTHER
-            payload: dict[str, Any] = {"name": events.NAME, "delivery": {"mode": "webhook", "url": URL, "secret": sec}}
-            if action.get("use_cursor") and self.last_cursor:
-                payload["cursor"] = self.last_cursor
-            res = await self.ev.subscribe(None, events.Subscribe.model_validate(payload))
-            self.active_sub_id = res["id"]
-            if action.get("use_cursor") and self.last_cursor:
-                self.had_replay_window = True
-            else:
-                self.last_cursor = res["cursor"]
-            return {"subscribed": res["id"], "secret": action["secret"], "cursor": action.get("use_cursor", False)}
-
-        if op == "unsubscribe":
-            await self.ev.unsubscribe(
-                None,
-                events.Subscribe.model_validate({"name": events.NAME, "delivery": {"mode": "webhook", "url": URL}}),
-            )
-            self.active_sub_id = None
-            self.last_saved_at.clear()
-            self.expected_new_ids.clear()
-            self.expected_heard_ids.clear()
-            return {"unsubscribed": True}
-
-        if op == "incoming":
-            acc_idx = action["acc"]
-            acc = self.accounts[acc_idx]
-            chat = action["chat"]
-            mid = self.next_msg_id
-            self.next_msg_id += 1
-            from_id = 1 if action["from_me"] else chat
-            row: dict[str, Any] = {
-                "chat_id": chat,
-                "id": mid,
-                "date": _iso(),
-                "from_id": from_id,
-                "from": "Me" if action["from_me"] else "Masha",
-                "text": "" if action["voice"] else f"hello-{mid}",
-            }
-            if action["voice"]:
-                row["media"] = "voice"
-            acc.log.add([row], live=True)
-            if self.active_sub_id is not None and not action["from_me"] and chat != 777000:
-                self.expected_new_ids.add(f"tg_{acc.alias}_{chat}_{mid}_new")
-            if action["voice"]:
-                self.added_voices.append((acc_idx, chat, mid))
-            else:
-                self.added_texts.append((acc_idx, chat, mid))
-            return {"acc": acc.alias, "chat": chat, "mid": mid}
-
-        if op == "transcribe":
-            acc_idx, chat, mid = action["acc"], action["chat"], action["mid"]
-            acc = self.accounts[acc_idx]
-            if (acc_idx, chat, mid) in self.added_voices:
-                self.added_voices.remove((acc_idx, chat, mid))
-                acc.log.heard((chat, mid), f"spoken-{mid}", "whisper")
-                if self.active_sub_id is not None and chat != 777000:
-                    self.expected_heard_ids.add(f"tg_{acc.alias}_{chat}_{mid}_heard")
-            return {"transcribed": mid}
-
-        if op == "edit":
-            acc_idx, chat, mid = action["acc"], action["chat"], action["mid"]
-            acc = self.accounts[acc_idx]
-            acc.log.add(
-                [
-                    {
-                        "chat_id": chat,
-                        "id": mid,
-                        "date": _iso(),
-                        "from_id": chat,
-                        "from": "Masha",
-                        "text": f"edit-{mid}",
-                        "edited": _iso(5),
-                    }
-                ],
-                live=True,
-            )
-            return {"edited": mid}
-
-        if op == "set_status":
-            self.webhook_status = action["status"]
-            self.fail_chat_101 = bool(action.get("fail_101", False))
-            return {"status": self.webhook_status, "fail_101": self.fail_chat_101}
-
-        if op == "step":
-            before = len(self.delivered)
-            for sid in list(self.ev.subs):
-                await self.ev.step(sid)
-            return {"sent": len(self.delivered) - before, "failed": bool(self.ev.failed)}
-
-        if op == "restart":
-            if self.ev.failed or any(self.ev.told.values()):
-                self.had_replay_window = True
-            self._reload_events()
-            return {"restarted": True, "subs": len(self.ev.subs)}
-
-        raise ValueError(f"unknown op: {op}")
+        res = getattr(self, f"_op_{action['op']}")(action)
+        return await res if hasattr(res, "__await__") else res
 
     async def check(self) -> None:
         assert_that(self.signature_ok, "valid-webhook-signature", "webhook HMAC signature verification failed")

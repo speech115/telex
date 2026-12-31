@@ -111,86 +111,58 @@ class LocalJointModel(TearModel):
                 out.append(choice({"op": "finish", "key": k, "outcome": "ok"}, weight=4))
                 out.append(choice({"op": "finish", "key": k, "outcome": "flood"}, weight=2))
                 out.append(choice({"op": "finish", "key": k, "outcome": "err"}, weight=2))
-        for r in self.receipts[:4]:
-            out.append(choice({"op": "ack", "receipt": r}, weight=3))
+        out.extend(choice({"op": "ack", "receipt": r}, weight=3) for r in self.receipts[:4])
         out.append(choice({"op": "send_no_once", "text": "msg"}, weight=1))
         return out
 
+    async def _send_named(self, k: str, words: list[str], cwd: str = "/tmp") -> dict[str, Any]:
+        code, receipt, body = await _door_call(self.port, self.password, words, cwd=cwd)
+        if receipt:
+            self.receipts.append(receipt)
+        if code == 0:
+            self.confirmed_once.add(k)
+        return {"code": code, "has_receipt": bool(receipt), "still": "not be done twice" in body}
+
+    async def _op_send_once(self, action: Any) -> dict[str, Any]:
+        k, mode = action["key"], action["mode"]
+        if mode == "slow" and (k not in self.in_flight or self.in_flight[k].done()):
+            self.in_flight[k] = asyncio.get_running_loop().create_future()
+        elif mode == "fast" and k in self.in_flight and self.in_flight[k].done():
+            del self.in_flight[k]
+        return await self._send_named(k, [f"--once={k}", "send", "chat=@masha", f"text={k}"])
+
+    async def _op_send_once_plain(self, action: Any) -> dict[str, Any]:
+        k = action["key"]
+        return await self._send_named(k, ["--plain", f"--once={k}", "send", "chat=@masha", f"text={k}"])
+
+    async def _op_send_once_other_cwd(self, action: Any) -> dict[str, Any]:
+        k = action["key"]
+        return await self._send_named(k, ["send", "chat=@masha", f"text={k}", f"--once={k}"], cwd=str(self.tmp))
+
+    async def _op_finish(self, action: Any) -> dict[str, Any]:
+        k = action["key"]
+        fut = self.in_flight.get(k)
+        if fut is not None and not fut.done():
+            fut.set_result(action["outcome"])
+            await asyncio.sleep(0.01)
+        return {"finished": k, "outcome": action["outcome"]}
+
+    async def _op_ack(self, action: Any) -> dict[str, Any]:
+        r = action["receipt"]
+        if r in self.receipts:
+            self.receipts.remove(r)
+        await _door_call(self.port, self.password, ["--taken", r])
+        await asyncio.sleep(0.005)
+        return {"acked": True}
+
+    async def _op_send_no_once(self, action: Any) -> dict[str, Any]:
+        code, receipt, _ = await _door_call(self.port, self.password, ["send", "chat=@masha", f"text={action['text']}"])
+        if receipt:
+            self.receipts.append(receipt)
+        return {"code": code, "has_receipt": bool(receipt)}
+
     async def act(self, action: Any) -> Any:
-        op = action["op"]
-
-        if op == "send_once":
-            k = action["key"]
-            mode = action["mode"]
-            if mode == "slow" and (k not in self.in_flight or self.in_flight[k].done()):
-                self.in_flight[k] = asyncio.get_running_loop().create_future()
-            elif mode == "fast" and k in self.in_flight and self.in_flight[k].done():
-                del self.in_flight[k]
-            code, receipt, body = await _door_call(
-                self.port,
-                self.password,
-                [f"--once={k}", "send", "chat=@masha", f"text={k}"],
-            )
-            if receipt:
-                self.receipts.append(receipt)
-            if code == 0:
-                self.confirmed_once.add(k)
-            return {"code": code, "has_receipt": bool(receipt), "still": "not be done twice" in body}
-
-        if op == "send_once_plain":
-            k = action["key"]
-            code, receipt, body = await _door_call(
-                self.port,
-                self.password,
-                ["--plain", f"--once={k}", "send", "chat=@masha", f"text={k}"],
-            )
-            if receipt:
-                self.receipts.append(receipt)
-            if code == 0:
-                self.confirmed_once.add(k)
-            return {"code": code, "has_receipt": bool(receipt), "still": "not be done twice" in body}
-
-        if op == "send_once_other_cwd":
-            k = action["key"]
-            code, receipt, body = await _door_call(
-                self.port,
-                self.password,
-                ["send", "chat=@masha", f"text={k}", f"--once={k}"],
-                cwd=str(self.tmp),
-            )
-            if receipt:
-                self.receipts.append(receipt)
-            if code == 0:
-                self.confirmed_once.add(k)
-            return {"code": code, "has_receipt": bool(receipt), "still": "not be done twice" in body}
-
-        if op == "finish":
-            k = action["key"]
-            fut = self.in_flight.get(k)
-            if fut is not None and not fut.done():
-                fut.set_result(action["outcome"])
-                await asyncio.sleep(0.01)
-            return {"finished": k, "outcome": action["outcome"]}
-
-        if op == "ack":
-            r = action["receipt"]
-            if r in self.receipts:
-                self.receipts.remove(r)
-            await _door_call(self.port, self.password, ["--taken", r])
-            await asyncio.sleep(0.005)
-            return {"acked": True}
-
-        if op == "send_no_once":
-            code, receipt, _ = await _door_call(
-                self.port,
-                self.password,
-                ["send", "chat=@masha", f"text={action['text']}"],
-            )
-            if receipt:
-                self.receipts.append(receipt)
-            return {"code": code, "has_receipt": bool(receipt)}
-
-        raise ValueError(f"unknown op: {op}")
+        return await getattr(self, f"_op_{action['op']}")(action)
 
     async def round(self, actions: list[Any]) -> list[Any]:
         return list(await asyncio.gather(*(self.act(a) for a in actions)))
