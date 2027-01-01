@@ -1,6 +1,6 @@
 [project]
 name = "telex"
-version = "1.1.0"
+version = "1.0.2"
 description = "The best Telegram for AI agents. Claude, Codex, Gemini or any other can read your chats, find anything and reply for you."
 readme = "README.md"
 license = "MIT"
