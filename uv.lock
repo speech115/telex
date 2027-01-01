@@ -897,7 +897,7 @@ wheels = [
 
 [[package]]
 name = "telex"
-version = "1.0.1"
+version = "1.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "cryptg", marker = "platform_machine == 'arm64' or (platform_machine != 'ARM64' and platform_machine != 'arm64' and sys_platform != 'darwin')" },
