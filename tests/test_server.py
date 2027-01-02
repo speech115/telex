@@ -5,6 +5,8 @@ import json
 import re
 import secrets
 import socket
+import threading
+from types import SimpleNamespace
 
 import httpx2 as httpx
 import pyotp
@@ -18,8 +20,8 @@ from mcp.server.mcpserver import MCPServer
 from telethon import errors
 from telethon.tl import functions as f
 
+from telex import news, tg
 from telex import server as srv
-from telex import tg
 from telex.auth import Owner
 
 
@@ -398,3 +400,25 @@ async def test_an_account_without_login_does_not_stop_the_rest(monkeypatch):
     assert not accounts
     with pytest.raises(srv.api.Refused, match="telex setup"):
         app.account(None)
+
+
+def test_a_request_that_never_ends_does_not_hold_the_stop(monkeypatch):
+    monkeypatch.setattr(news, "LEAVING", asyncio.Event())
+    monkeypatch.setattr(srv, "MOST_LEAVING", 1)
+    app, asked = SimpleNamespace(), threading.Event()
+
+    async def endless(scope, receive, send):
+        if scope["type"] == "http":
+            asked.set()
+            await asyncio.Event().wait()
+
+    with socket.create_server(("127.0.0.1", 0)) as door:
+        web = threading.Thread(target=srv.run_web, daemon=True,
+                               args=(app, uvicorn.Config(endless, log_level="critical", lifespan="off"), [door]))  # fmt: skip
+        web.start()
+        with socket.create_connection(door.getsockname()) as wire:
+            wire.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            assert asked.wait(10)
+            app.leave()
+            web.join(8)
+            assert not web.is_alive()
