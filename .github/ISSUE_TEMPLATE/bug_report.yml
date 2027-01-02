@@ -11,7 +11,7 @@ body:
     attributes:
       label: Version
       description: The output of `telex --version`.
-      placeholder: "1.0.2"
+      placeholder: "1.0.3"
     validations:
       required: true
   - type: dropdown
