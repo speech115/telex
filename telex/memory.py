@@ -76,6 +76,7 @@ class Hole(NamedTuple):
         return self.above > 0
 
 
+@functools.lru_cache(maxsize=4096)
 def tag(sign: str, what) -> str:
     """The index knows letters and digits alone: a minus and an underscore would part a word in two."""
     return sign + re.sub(r"[\W_]", "", str(what).replace("-", "m"))
@@ -283,6 +284,8 @@ class Memory:
     def span(self, chat: int, low: int, high: int) -> None:
         near = self.db.execute("SELECT low, high FROM spans WHERE peer_id=? AND low<=? AND high>=?",
                                (chat, high + 1, low - 1)).fetchall()  # fmt: skip
+        if len(near) == 1 and near[0][0] <= low and near[0][1] >= high:
+            return
         self.db.executemany("DELETE FROM spans WHERE peer_id=? AND low=?", [(chat, a) for a, _ in near])
         self.db.execute("INSERT INTO spans VALUES(?,?,?)",
                         (chat, min([low, *(a for a, _ in near)]), max([high, *(b for _, b in near)])))  # fmt: skip
@@ -294,8 +297,8 @@ class Memory:
         where = "*" if chat_id is None else chat_id if chat_id < -1000000000000 else 0
         return self.db.execute("SELECT max(value) FROM facts WHERE name GLOB ? AND value>?", (f"unchecked {where}", since)).fetchone()[0]
 
-    def news_were_skipped_in(self) -> set[int]:
-        return {int(name[8:]) for (name,) in self.db.execute("SELECT name FROM facts WHERE name GLOB 'skipped *'")}
+    def news_were_skipped_in(self, what: str = "skipped") -> set[int]:
+        return {int(name[len(what) + 1:]) for (name,) in self.db.execute("SELECT name FROM facts WHERE name GLOB ?", (f"{what} *",))}
 
     def grown(self, chat: int, id: int) -> None:
         if chat in self.follow:

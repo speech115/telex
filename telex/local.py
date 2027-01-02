@@ -66,10 +66,11 @@ class Server(MCPServer):
     state: Path
 
     async def call_tool(self, name, arguments, context=None):
-        takes = {t.name: list(t.parameters["properties"]) for t in self._tool_manager.list_tools()}
-        with noted(self.state, name if name in takes else "unknown"):
-            if odd := [k for k in arguments if k not in takes.get(name, arguments)]:  # else it is dropped in silence
-                raise ToolError(f"nothing was done: {name} has no {', '.join(odd)}; it takes {', '.join(takes[name])}")
+        tool = self._tool_manager.get_tool(name)
+        with noted(self.state, name if tool else "unknown"):
+            takes = tool.parameters["properties"] if tool else arguments
+            if odd := [k for k in arguments if k not in takes]:  # else it is dropped in silence
+                raise ToolError(f"nothing was done: {name} has no {', '.join(odd)}; it takes {', '.join(takes)}")
             return await super().call_tool(name, arguments, context)
 
 

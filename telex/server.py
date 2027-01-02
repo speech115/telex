@@ -140,7 +140,15 @@ class Telex:
         self.ended = ""
         self.room = 0  # for files that wait to be fetched or sent; 0: as much as the disk has
 
+    @staticmethod
+    def remembers() -> bool:
+        """Whether what this answer shows counts as seen: a batch is counted once, as a whole."""
+        return bool(get_access_token()) and not SHARE_OF_A_BATCH.get()
+
     def tops(self) -> dict[str, dict[int, int]]:
+        """The newest message of every chat before the work began, for `told`."""
+        if not self.remembers():
+            return {}
         return {a.alias: {chat: last[1] for chat, last in a.latest.items()} for a in self.accounts}
 
     def saw(self, alias: str, chat: int, ids: set[int], before: int, sent: bool = False) -> None:
@@ -151,14 +159,14 @@ class Telex:
             if sent:
                 self.sent[key] |= ids
 
-    def told(self, alias: str, before: dict[str, dict[int, int]], text: str) -> str:
-        if get_access_token() and not SHARE_OF_A_BATCH.get():
+    def told(self, alias: str, before: dict[str, dict[int, int]], answer: "Shown") -> str:
+        if self.remembers():
             found = collections.defaultdict(set)
-            for whose, chat, id in ids_in(json.loads(local.bare(text)), alias):
+            for whose, chat, id in ids_in(answer.result, alias):
                 found[whose, chat].add(id)
             for (whose, chat), ids in found.items():
                 self.saw(whose, chat, ids, max(before.get(whose, {}).get(chat, 0), *ids))
-        return text
+        return answer.text
 
     async def unchanged(self, a: tg.Account, peer, chat: int, seen: int, do: str = "send", done: str = "sent") -> None:
         token = get_access_token()
@@ -181,7 +189,7 @@ class Telex:
             top, new = seen, new or [{"id": last, "chat_id": chat, "text": "not read yet"}] * (last > seen and last not in known)
         if new:
             a.log.add([m for m in new if m.get("date")])
-            held = self.told(a.alias, {}, out((OLDER if len(new) > NEWS else {}) | lay(a, new[:NEWS])))
+            held = self.told(a.alias, {}, shown((OLDER if len(new) > NEWS else {}) | lay(a, new[:NEWS])))
             raise api.Refused(f"nothing was {done}: this came to the chat and you have not seen it. Decide again; if the message "
                               f"still fits, {do} it with seen={new[0]['id']}: {held}")  # fmt: skip
         if key in self.no_news_up_to:
@@ -196,8 +204,40 @@ class Telex:
         return {"unchecked": f"Telegram skipped some news before {at}: what the log has from before then may have been corrected "
                              "or deleted, and messages may be missing. Without `local` Telegram is asked"}  # fmt: skip
 
+    def trusted(self, a: tg.Account, chats: set[int]) -> set[int]:
+        """Those of the chats whose log can answer instead of Telegram."""
+        if not (fresh := a.fresh(chats)):
+            return fresh
+        lane, unsure = self.lanes.get(a.alias), a.log.news_were_skipped_in("unchecked")
+        place = lambda chat: chat if chat < -1000000000000 else tg.ALL_CHATS
+        return {chat for chat in fresh if place(chat) not in unsure or lane and lane.whole_chat(chat)}
+
     def trusted_log(self, a: tg.Account, chat_id: int) -> bool:
-        return a.log_is_fresh(chat_id) and not self.unchecked(a, chat_id, [], None)
+        return bool(self.trusted(a, {chat_id}))
+
+    async def recent(self, a: tg.Account, rows: list[dict], few: int) -> None:
+        """Puts the last messages of each chat into its row: from the log those that it can vouch for, in one trip."""
+        want, turn = min(few * 4, 100), asyncio.Semaphore(8)
+        trusted = self.trusted(a, {row["id"] for row in rows})
+        tops = {row["id"]: (row.get("last") or {}).get("id") or a.latest.get(row["id"], (None, 0))[1]
+                for row in rows if row["id"] in trusted}  # fmt: skip
+        pages = await a.log.aloof("fresh_reads", want, tops) if tops else {}
+
+        async def fill(row: dict) -> None:
+            if kept := pages.get(row["id"]):
+                got = kept.rows
+                a.log.mark_asked(got)
+            else:
+                async with turn:
+                    live_page, more_page = await a.page(row["id"], want)
+                got = [tg.brief(m) for m in live_page]
+                a.record_top_page(row["id"], got, more_page, asked=True)
+                got = await a.log.aloof("voiced", got)
+            row |= {"messages": lay(a, folded(got)[:few])["messages"]}
+            row |= {"seen": got[0]["id"]} if got else {}
+            row.pop("last", None)
+
+        await asyncio.gather(*map(fill, rows))
 
     async def newest(self, a: tg.Account, peer, chat_id: int, limit: int, live: bool) -> tuple[list[dict], bool]:
         """Telegram tells the newest page. What is older comes from the log, if it has all of it."""
@@ -302,7 +342,7 @@ class Doubts:
 
     def about(self, rows: list[dict]) -> dict[tuple[int, int], dict]:
         doubt = {k: r for r in rows if not r.get("deleted") and (k := (r["chat_id"], r["id"])) not in self.asked}
-        trusted = {chat for chat in {chat for chat, _ in doubt} if self.app.trusted_log(self.a, chat)}
+        trusted = self.app.trusted(self.a, {chat for chat, _ in doubt})
         for key in self.a.log.covered([k for k in doubt if k[0] in trusted]):
             del doubt[key]
         return doubt
@@ -378,7 +418,7 @@ def lay(account: tg.Account, rows: list[dict], chat_id: int = 0) -> dict:
     for row in rows:
         told = {"chat_id"} if len(chats) == 1 else set()
         told |= {"from_id", "username"} if row.get("from") in people else set()
-        item = {k: v for k, v in row.items() if v not in (None, False, "") and k not in told}
+        item = {k: v for k, v in row.items() if (v or v == [] or v == {}) and k not in told}
         if not item.get("out") and (signs := signs_in(said_in(item))):
             item["suspicious"] = signs
         slim.append(item)
@@ -448,17 +488,26 @@ def seen(found: re.Match) -> str:
 
 
 def signs_in(text: str | None) -> list[str]:
-    return view.orders(re.sub(f"[\u200d{JOINER}]", "", _sanitize(text))) if text else []
+    return view.orders(_sanitize(text).replace("\u200d", "").replace(JOINER, "")) if text else []
+
+
+class Shown(NamedTuple):
+    result: Any  # what is left of it after the cut
+    text: str
 
 
 def out(result: Any) -> str:
-    result, cut = _fit(result)
+    return shown(result).text
+
+
+def shown(result: Any) -> Shown:
+    result, cut, encoded = _fitted(result)
     if cut:
         result = {"truncated": cut, "result": result}
     if picked := tg.PICKED.get():
-        result = {"several_chats_with_this_name": picked} | (result if isinstance(result, dict) else {"result": result})
+        result, encoded = {"several_chats_with_this_name": picked} | (result if isinstance(result, dict) else {"result": result}), ""
     nonce = secrets.token_hex(3)
-    return f"⟦{nonce}⟧{_sanitize(_COMPACT(result))}⟦/{nonce}⟧"
+    return Shown(result, f"⟦{nonce}⟧{_sanitize(encoded or _COMPACT(result))}⟦/{nonce}⟧")
 
 
 def event(a: tg.Account, row: dict) -> dict:
@@ -521,16 +570,26 @@ def parts_of(text: str) -> list[str]:
     return parts
 
 
-def _fit(result: Any, most: int = MAX_CHARS) -> tuple[Any, str]:
-    if local_call() or (size := len(encoded := _COMPACT(result))) <= most:
-        return result, ""
+def _fit(result: Any, most: int) -> tuple[Any, str]:
+    return _fitted(result, most)[:2]
+
+
+def _fitted(result: Any, most: int = MAX_CHARS) -> tuple[Any, str, str]:
+    """What fits, what was cut off, and the JSON of it if it had to be made."""
+    if local_call():
+        return result, "", ""
+    encoded = _COMPACT(result)
+    return (result, "", encoded) if len(encoded) <= most else (*_cut(result, encoded, most), "")
+
+
+def _cut(result: Any, encoded: str, most: int) -> tuple[Any, str]:
     lists = {k: v for k, v in result.items() if isinstance(v, list) and v} if isinstance(result, dict) else {}
     if isinstance(result, list):
         lists = {"": result}
     if not lists:
         return encoded[:most], "cut mid-object"
     key = max(lists, key=lambda k: len(_COMPACT(lists[k])))
-    rows, spare = lists[key], most - size
+    rows, spare = lists[key], most - len(encoded)
     keep = len(rows)
     while keep > 1 and spare < 0:
         keep -= 1
@@ -660,24 +719,7 @@ def register(server: MCPServer, app: Telex, public: bool = False) -> None:  # no
             if kind not in ("", "person", "bot", "group", "channel"):
                 raise api.Refused("kind is person, bot, group or channel")
             limit = min(limit, 25) if messages > 1 else limit
-            few, turn, now = min(messages, 30), asyncio.Semaphore(8), app.tops()
-
-            async def recent(row):
-                top_id = (row.get("last") or {}).get("id") or a.latest.get(row["id"], (None, 0))[1]
-                want = min(few * 4, 100)
-                trusted = app.trusted_log(a, row["id"])
-                if kept := trusted and await a.log.aloof("fresh_read", row["id"], want, 0, 0, 0, "", "", top_id):
-                    got = kept.rows
-                    a.log.mark_asked(got)
-                else:
-                    async with turn:
-                        live_page, more_page = await a.page(row["id"], want)
-                    got = [tg.brief(m) for m in live_page]
-                    a.record_top_page(row["id"], got, more_page, asked=True)
-                    got = await a.log.aloof("voiced", got)
-                row |= {"messages": lay(a, folded(got)[:few])["messages"]}
-                row |= {"seen": got[0]["id"]} if got else {}
-                row.pop("last", None)
+            few, now = min(messages, 30), app.tops()
 
             if query:
                 found = [{"id": i, "name": a.names[i][1]} for i in a.candidates(query)]
@@ -685,8 +727,8 @@ def register(server: MCPServer, app: Telex, public: bool = False) -> None:  # no
                     raw = await a.invoke("contacts.search", {"q": query}, write=False)
                     return out({"from": "all of Telegram", **raw})
                 if messages > 1:
-                    await asyncio.gather(*map(recent, found[:limit]))
-                return app.told(a.alias, now, out((MANY if len(found) > limit else {}) | {"chats": found[:limit]}))
+                    await app.recent(a, found[:limit], few)
+                return app.told(a.alias, now, shown((MANY if len(found) > limit else {}) | {"chats": found[:limit]}))
             rows, more, seen = [], False, 0
             source = a.waiting(limit) if unanswered else a.iter_dialogs(limit=limit)
             if not unanswered and (unread or kind):
@@ -701,20 +743,19 @@ def register(server: MCPServer, app: Telex, public: bool = False) -> None:  # no
                     continue
                 if more := len(rows) == limit:
                     break
-                last = tg.brief(d.message) if d.message else {}
+                last = view.glance(d.message) if d.message else {}
                 row = {"id": d.id, "name": d.name, "kind": view.sort(d.entity),
                        "username": getattr(d.entity, "username", None),
                        "unread": d.unread_count, "mentions": d.unread_mentions_count,
                        "marked_unread": d.dialog.unread_mark or None,
-                       "last": {k: last[k] for k in ("id", "date", "from", "out", "text", "media")
-                                if k in last}}  # fmt: skip
+                       "last": last}  # fmt: skip
                 if not last.get("out") and (signs := signs_in(last.get("text"))):
                     row["last"]["suspicious"] = signs
                 rows.append({k: v for k, v in row.items() if v is not None})
             more = more or (getattr(source, "total", None) or 0) > seen
             if messages > 1:
-                await asyncio.gather(*map(recent, rows))
-            return app.told(a.alias, now, out((MANY if more else {}) | {"chats": rows}))
+                await app.recent(a, rows, few)
+            return app.told(a.alias, now, shown((MANY if more else {}) | {"chats": rows}))
 
     @tool(READ)
     async def read(chat: Chat, limit: int = 30, before_id: int = 0, after_id: int = 0,
@@ -748,7 +789,7 @@ def register(server: MCPServer, app: Telex, public: bool = False) -> None:  # no
                     rows = after_rows + rows
                 doubt = app.unchecked(a, chat_id, rows if len(rows) >= limit else [], first)
                 found = (OLDER if len(rows) >= limit and not around_id else {}) | doubt | await made(rows, lay, a, rows)
-                return app.told(a.alias, now, await made(rows, out, found))
+                return app.told(a.alias, now, await made(rows, shown, found))
             kept = None
             if not live and not topic and (before_id or around_id or since or until) and app.trusted_log(a, chat_id):
                 top_id = a.latest.get(chat_id, (None, 0))[1]
@@ -781,7 +822,7 @@ def register(server: MCPServer, app: Telex, public: bool = False) -> None:  # no
                 kept = a.log.read(chat_id, 1, around_id + 1, around_id - 1)
                 gone = kept and kept[0].get("deleted")
                 found = {f"message_{around_id}": f"deleted, noticed {gone} UTC" if gone else "not in this chat"} | found
-            return app.told(a.alias, now, await made(rows, out, (OLDER if more and not around_id else {}) | found))
+            return app.told(a.alias, now, await made(rows, shown, (OLDER if more and not around_id else {}) | found))
 
     @tool(READ)
     async def search(  # noqa: C901
@@ -820,8 +861,14 @@ def register(server: MCPServer, app: Telex, public: bool = False) -> None:  # no
             now = app.tops()
             doubts = Doubts(app, a)
 
+            last: tuple[int, list[dict]] = -1, []
+
             async def logged() -> list[dict]:
-                return await a.log.aloof("search", query, chat_id, limit + 1, who, *map(stamp, (first, end)), kind)
+                """Asked again only if something was written since: Telegram may have changed nothing that the log found."""
+                nonlocal last
+                if (at := a.log.db.total_changes) != last[0]:
+                    last = at, await a.log.aloof("search", query, chat_id, limit + 1, who, *map(stamp, (first, end)), kind)
+                return last[1]
 
             fresh, more = {}, False
             if not local and (peer or (query.strip() and not author)):  # Telegram finds a sender only in one chat
@@ -853,7 +900,7 @@ def register(server: MCPServer, app: Telex, public: bool = False) -> None:  # no
                 found = app.unchecked(a, chat_id, newest if longer else [], first) | found
             if not rows and query.strip():
                 found = {"note": nothing(local)} | found
-            return app.told(a.alias, now, await made(newest, out, found))
+            return app.told(a.alias, now, await made(newest, shown, found))
 
     async def tally_search(a: tg.Account, chat_id: int | None, who: int | None,
                            query: str, first, end, kind: str, cap: int) -> dict:  # fmt: skip
@@ -904,7 +951,7 @@ def register(server: MCPServer, app: Telex, public: bool = False) -> None:  # no
                     result = {"next": news.cursor(begun), "more": "the next one is too long for its share of a batch: ask alone with `next`", "news": []}
                 break
             limit, wait = max(1, len(rows) // 2), 0
-        return app.told(accounts[0].alias, now, out(result))
+        return app.told(accounts[0].alias, now, shown(result))
 
     @tool(READ)
     async def file(chat: str = "", message_id: int = 0, album: bool = False,
@@ -975,7 +1022,7 @@ def register(server: MCPServer, app: Telex, public: bool = False) -> None:  # no
             async with app.turns[a.alias, here]:
                 if not comment_on:
                     await app.unchanged(a, peer, here, seen)
-                before = app.tops()[a.alias].get(here)
+                before = a.latest[here][1] if here in a.latest else None
                 with in_doubt(lambda: comment_on or a.log.invalidate(here)):
                     if media:
                         sent = await a.send_file(peer, media if len(media) > 1 else media[0], caption=text, **common)
@@ -1042,7 +1089,7 @@ def register(server: MCPServer, app: Telex, public: bool = False) -> None:  # no
             answers = await several.ask(server, readers, calls, _fit, MAX_CHARS)
         finally:
             SHARE_OF_A_BATCH.reset(turn)
-        return app.told(app.default, now, out({"answers": answers}))
+        return app.told(app.default, now, shown({"answers": answers}))
 
     @tool(READ)
     async def about(chat: Chat, what: str = "info", query: str = "", message_id: int = 0,

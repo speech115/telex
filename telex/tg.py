@@ -230,16 +230,18 @@ class Log(Memory):
         _close_pool(self._ro_pool, self._ro_lock)
 
     def add(self, rows: list[dict], *, asked: bool = False, live: bool = False) -> None:
+        before = self.db.total_changes
         with self.db:
             self.put(rows, asked=asked, live=live)
             if live:
                 [self.grown(m["chat_id"], m["id"]) for m in rows]
-        if rows:
+        if self.db.total_changes != before:
             self.changed.notify()
 
     def page(self, chat: int, rows: list[dict], low: int, high: int, *, asked: bool = False) -> None:
+        before = self.db.total_changes
         super().page(chat, rows, low, high, asked=asked)
-        if rows:
+        if rows and self.db.total_changes != before:
             self.changed.notify()
 
     def pictured(self, version: tuple[int, int, str | None], name: str, read: tuple[str, str] | None = None) -> None:
@@ -281,24 +283,26 @@ class Log(Memory):
                                 "media_kind, media_attempts, media_status) "
                                 "VALUES(?,?,'pending',0,datetime('now'),?,0,'pending')", (*key, m["media"]))  # fmt: skip
                 if asked:
-                    self.db.execute("UPDATE transcripts SET media_status='asked' WHERE peer_id=? AND message_id=?", key)
+                    self.db.execute("UPDATE transcripts SET media_status='asked' WHERE peer_id=? AND message_id=? "
+                                    "AND media_status IS NOT 'asked'", key)  # fmt: skip
         self.index(touched)
 
-    def _fts_segments(self) -> int:
-        return self.db.execute("SELECT count(DISTINCT segid) FROM word_index_idx").fetchone()[0]
+    def in_pieces(self) -> bool:
+        """The first and the last of them are at the ends of the key; to count them all would walk over the whole index."""
+        return bool(self.db.execute("SELECT (SELECT min(segid) FROM word_index_idx)<(SELECT max(segid) FROM word_index_idx)").fetchone()[0])
 
     async def tidy(self) -> None:
         """The word index grows by pieces that have to be joined, and what is written has to be carried from the journal to
         the file. SQLite does both inside of a write, while everybody waits: here it is done after it and little by little."""
         for step in itertools.count(1):
             if self.pieces:
-                if self._fts_segments() <= 1:
+                if not self.in_pieces():
                     self.pieces = False
                 else:
                     before = self.db.total_changes
                     with self.db:
                         self.db.execute("INSERT INTO word_index(word_index, rank) VALUES('merge', 64)")
-                    self.pieces = self.db.total_changes - before > 1 and self._fts_segments() > 1
+                    self.pieces = self.db.total_changes - before > 1 and self.in_pieces()
                     await asyncio.sleep(0.02)
             if self.path and self.carried != self.db.total_changes and (not self.pieces or step % 64 == 0):
                 self.carried = self.db.total_changes
@@ -531,6 +535,10 @@ class Log(Memory):
             return None
         return Page([{k: v for k, v in r.items() if k not in VOLATILE} for r in rows], more)
 
+    def fresh_reads(self, limit: int, tops: dict[int, int]) -> dict[int, Page | None]:
+        """The newest page of many chats in one trip: a thread for each would have them wait for one another."""
+        return {chat: self.fresh_read(chat, limit, 0, 0, 0, "", "", top) for chat, top in tops.items()}
+
     async def aside(self, question: str, values: dict) -> list[tuple]:
         """The answer to a question that may take minutes, from a thread and a line of its own: on the usual line
         every other command would wait for it. One at a time, so that they do not fight for the disk."""
@@ -692,7 +700,7 @@ def recall(peer_id, from_id, payload, deleted, spoken, pictured=None) -> dict:
     if isinstance(first, dict) and first.get("id") == api.SERVICE_PEER:
         row["text"] = CLOSED
     row |= {"deleted": deleted, "transcript": spoken, "picture_text": pictured}
-    return {k: v for k, v in row.items() if v not in (None, False, [])}
+    return {k: v for k, v in row.items() if v or v == "" or v == {}}
 
 
 # How it looks in Telegram under Settings > Devices; every client on this login must say it.
@@ -919,16 +927,20 @@ class Account(Client):
     def online(self) -> bool:
         return self.is_connected() and self._sender._transport_connected()
 
-    def can_follow(self, chat_id: int) -> bool:
-        box, skipped = self._message_box, self.log.news_were_skipped_in()
-        heard = [ENTRY_ACCOUNT, *([-chat_id - 1000000000000] if chat_id < -1000000000000 else [])]
-        return (not self.behind() and not self.torn and not self.mending.locked() and not box.is_empty()
-                and all(entry in box.map and entry not in box.getting_diff_for for entry in heard)
-                and ALL_CHATS not in skipped and chat_id not in skipped
-                and (self.kinds.get(chat_id) != "channel" or chat_id in self.log.channels))  # fmt: skip
+    def fresh(self, chats: set[int]) -> set[int]:
+        """Those of the chats about which the log knows all that Telegram said."""
+        box = self._message_box
+        if not (chats := chats & self.log.follow) or self.behind() or self.torn or self.mending.locked() or box.is_empty():
+            return set()
+        heard = lambda entry: entry in box.map and entry not in box.getting_diff_for
+        skipped = self.log.news_were_skipped_in()
+        if not heard(ENTRY_ACCOUNT) or ALL_CHATS in skipped:
+            return set()
+        return {chat for chat in chats - skipped if (chat >= -1000000000000 or heard(-chat - 1000000000000))
+                and (self.kinds.get(chat) != "channel" or chat in self.log.channels)}  # fmt: skip
 
     def log_is_fresh(self, chat_id: int) -> bool:
-        return chat_id in self.log.follow and self.can_follow(chat_id)
+        return bool(self.fresh({chat_id}))
 
     def _keep(self, m) -> bool:
         """Posts of channels that nobody asked to keep stay out of the log."""
@@ -1066,9 +1078,8 @@ class Account(Client):
         for d in everyone:
             self._learn(d.entity)
             self._note(d)
-            if d.is_user and d.message and d.id != api.SERVICE_PEER:
+            if d.is_user and d.message and d.id != api.SERVICE_PEER and 1000 * d.message.date.timestamp() < self.log.begun:
                 tops.append(brief(d.message))
-        tops = [m for m in tops if millis(m["date"]) < self.log.begun]
         self.log.add(self.log.missing(tops))
         for user in (await self(functions.contacts.GetContactsRequest(hash=0))).users:
             self._learn(user)
