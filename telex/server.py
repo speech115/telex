@@ -1346,6 +1346,9 @@ def in_public(app: Telex, config: dict, url: str) -> None:
     ))
 
 
+MOST_LEAVING = 10  # seconds a stop waits for open requests: after 90 systemd kills the server before it says goodbye to Telegram
+
+
 def run_web(app: Telex, config, sockets=None) -> None:
     import uvicorn
 
@@ -1354,6 +1357,7 @@ def run_web(app: Telex, config, sockets=None) -> None:
             news.LEAVING.set()
             super().handle_exit(sig, frame)
 
+    config.timeout_graceful_shutdown = MOST_LEAVING
     web = Web(config)
     app.leave = lambda: web.handle_exit(signal.SIGTERM, None)
     web.run(sockets)
