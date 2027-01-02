@@ -137,6 +137,14 @@ def reactions(m) -> dict | None:
             r.count for r in found} or None  # fmt: skip
 
 
+def glance(m) -> dict:
+    """What a list of chats shows of the last message: the same words as in `brief`, which takes the whole of it apart."""
+    sender = m.sender
+    row = {"id": m.id, "date": m.date.isoformat(timespec="seconds"), "from": utils.get_display_name(sender) if sender else None,
+           "out": m.out, "text": body(m), "media": kind(m)}  # fmt: skip
+    return {k: v for k, v in row.items() if v or v == ""}
+
+
 def brief(m) -> dict:
     sender, reply, action, rich = (getattr(m, name, None) for name in ("sender", "reply_to", "action", "rich_message"))
     media, what, file = m.media, kind(m), getattr(m, "file", None) if m.media else None
@@ -177,7 +185,7 @@ def brief(m) -> dict:
                          if isinstance(e, types.MessageEntityCustomEmoji)} if decorated else None,
         "fact_check": essence(getattr(m, "factcheck", None)),
     }  # fmt: skip
-    return {k: v for k, v in row.items() if v not in (None, False, {}, [])}
+    return {k: v for k, v in row.items() if v or v == ""}
 
 
 SIGNALS = tuple(
@@ -208,9 +216,15 @@ SIGNALS = tuple(
 )  # fmt: skip
 
 
+NEEDED = frozenset(word for _, needs, _ in SIGNALS for word in needs)
+
+
 def orders(text: str | None) -> list[str]:
     if not text:
         return []
     low = text.replace("İ", "i").casefold().replace("ı", "i")
+    there = {word for word in NEEDED if word in low}
+    if not there:
+        return []
     return sorted({name for name, needs, sign in SIGNALS
-                   if any(word in low for word in needs) and (sign.search(text) or sign.search(low))})  # casefold may make it longer
+                   if not there.isdisjoint(needs) and (sign.search(text) or sign.search(low))})  # casefold may make it longer
